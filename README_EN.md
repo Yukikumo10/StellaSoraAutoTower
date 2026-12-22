@@ -5,7 +5,7 @@
 
 [中文](README.md) | **English**
 
-An automated, preset-driven Tower 8 endgame record farming extension for **MaaStellaSora** (CN `1280×720` 16:9 client). Installed non-destructively alongside stock MaaStellaSora files, so upstream client updates never conflict—simply re-run the one-click installer after updating MaaStellaSora.
+An automated, preset-driven Tower 8 endgame record farming extension for **MaaStellaSora** (CN). Installed non-destructively alongside stock MaaStellaSora files, so upstream client updates never conflict—simply re-run the one-click installer after updating MaaStellaSora.
 
 ---
 
