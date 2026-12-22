@@ -2415,8 +2415,8 @@ class Universal650AbortAndDecomposeAction(CustomAction):
 
         exited_tower = False
 
-        # 阶段 A: 退出星塔进入结算页
-        for _ in range(45):
+        # 阶段 A: 退出星塔进入结算页（优先快速模板匹配，合并弹窗 OCR，缩短空等）
+        for _ in range(55):
             if context.tasker.stopping:
                 return False
             img = _capture(context)
@@ -2426,29 +2426,29 @@ class Universal650AbortAndDecomposeAction(CustomAction):
                 logger.info("[通用650] 已退回星塔外入口")
                 break
 
-            if self._is_settlement_page(context, img):
+            save_btn_fast = context.run_recognition("星塔_保存记录_agent", img)
+            if save_btn_fast and save_btn_fast.hit:
                 logger.info("[通用650] 已进入结算页，准备分解/放弃纪录")
                 break
 
             if self._dismiss_reward_popup(context, img):
-                time.sleep(0.45)
+                time.sleep(0.25)
                 continue
 
-            if self._click_confirm_if_present(context, img):
-                time.sleep(0.75)
-                continue
-
-            give_up = _ocr_region(
+            # 单次弹窗区 OCR 同时识别「放弃」与「确认」，省去每帧重复扫大区域
+            modal_hits = _ocr_region(
                 context,
                 img,
                 roi=[150, 220, 980, 460],
-                expected=[r"^放\s*弃$", r"放弃探索", r"放弃速通", r"结束探索"],
+                expected=[r"^放\s*弃$", r"放弃探索", r"放弃速通", r"结束探索", r"^确\s*认$", r"^确\s*定$"],
                 threshold=0.55,
             )
-            if give_up:
-                logger.info(f"[通用650] 点击放弃按钮: {give_up[0].text}")
-                _click_box_center(context, give_up[0].box)
-                time.sleep(0.65)
+            if modal_hits:
+                give_up_hit = next((h for h in modal_hits if "放弃" in h.text or "结束" in h.text), None)
+                hit_use = give_up_hit or modal_hits[0]
+                logger.info(f"[通用650] 点击弹窗按钮: {hit_use.text}")
+                _click_box_center(context, hit_use.box)
+                time.sleep(0.35)
                 continue
 
             # 新版 UI：选潜能弹窗自带左上角退出，直接点退出弹放弃菜单
@@ -2458,24 +2458,28 @@ class Universal650AbortAndDecomposeAction(CustomAction):
                 target_box = back_btn if back_btn is not None else [46, 20, 36, 36]
                 logger.info(f"[通用650] 早退途中处于潜能选卡界面，直接点击左上角退出 {target_box}")
                 _click_box_center(context, target_box)
-                time.sleep(0.7)
+                time.sleep(0.35)
                 continue
+
+            if self._is_settlement_page(context, img):
+                logger.info("[通用650] 已进入结算页，准备分解/放弃纪录")
+                break
 
             auto_running_box = self._find_auto_advance_running(context, img)
             if auto_running_box is not None:
                 logger.info(f"[通用650] 检测到右下角「自动前进中」，点击暂停自动前进 {auto_running_box}")
                 _click_box_center(context, auto_running_box)
-                time.sleep(0.25)
+                time.sleep(0.2)
                 continue
 
             if self._clear_blocking_overlay_for_abort(context, img):
-                time.sleep(0.5)
+                time.sleep(0.3)
                 continue
 
             if self._can_click_top_left_exit(context, img):
                 fresh_img = _capture(context)
                 if self._dismiss_reward_popup(context, fresh_img):
-                    time.sleep(0.45)
+                    time.sleep(0.25)
                     continue
                 note_banner = _ocr_region(
                     context,
@@ -2486,7 +2490,7 @@ class Universal650AbortAndDecomposeAction(CustomAction):
                 )
                 if note_banner:
                     _click_box_center(context, [640, 645, 40, 20])
-                    time.sleep(0.5)
+                    time.sleep(0.25)
                     continue
                 if self._find_auto_advance_running(context, fresh_img) is not None:
                     continue
@@ -2495,15 +2499,15 @@ class Universal650AbortAndDecomposeAction(CustomAction):
                 target_box = back_btn if back_btn is not None else [46, 20, 36, 36]
                 logger.info(f"[通用650] 自动前进已停止(或商店层)，点击左上角退出 {target_box}")
                 _click_box_center(context, target_box)
-                time.sleep(0.7)
+                time.sleep(0.35)
                 continue
 
-            time.sleep(0.45)
+            time.sleep(0.25)
 
         # 阶段 B: 结算页高分自动解锁 + 销毁/分解纪录
         if not exited_tower:
             trash_clicks = 0
-            for _ in range(20):
+            for _ in range(25):
                 if context.tasker.stopping:
                     return False
                 img = _capture(context)
@@ -2513,25 +2517,12 @@ class Universal650AbortAndDecomposeAction(CustomAction):
                     break
 
                 if self._dismiss_reward_popup(context, img):
-                    time.sleep(0.5)
+                    time.sleep(0.25)
                     continue
 
                 if self._click_confirm_if_present(context, img):
                     trash_clicks = 0
-                    time.sleep(0.75)
-                    continue
-
-                decomp = _ocr_region(
-                    context,
-                    img,
-                    roi=[0, 500, 1020, 220],
-                    expected=[r"放弃[纪紀]录", r"放弃保存", r"^分\s*解$", r"分解[纪紀]录", r"解散[纪紀]录"],
-                    threshold=0.5,
-                )
-                if decomp:
-                    logger.info(f"[通用650] 点击分解/放弃纪录按钮: {decomp[0].text}")
-                    _click_box_center(context, decomp[0].box)
-                    time.sleep(0.75)
+                    time.sleep(0.35)
                     continue
 
                 save_btn = context.run_recognition("星塔_保存记录_agent", img)
@@ -2547,12 +2538,12 @@ class Universal650AbortAndDecomposeAction(CustomAction):
                         logger.info(f"[通用650] 检测到高分纪录自动「{locked_hits[0].text}」，先点击解锁再销毁")
                         _click_box_center(context, locked_hits[0].box)
                         trash_clicks = 0
-                        time.sleep(0.55)
+                        time.sleep(0.3)
                         continue
                     if trash_clicks >= 2:
                         _click_box_center(context, [60, 638, 110, 34])
                         trash_clicks = 0
-                        time.sleep(0.55)
+                        time.sleep(0.3)
                         continue
 
                     pref_hits = _ocr_region(
@@ -2570,10 +2561,23 @@ class Universal650AbortAndDecomposeAction(CustomAction):
                     logger.info(f"[通用650] 点击结算页销毁纪录垃圾桶图标 {trash_box}")
                     _click_box_center(context, trash_box)
                     trash_clicks += 1
-                    time.sleep(0.8)
+                    time.sleep(0.4)
                     continue
 
-                time.sleep(0.5)
+                decomp = _ocr_region(
+                    context,
+                    img,
+                    roi=[0, 500, 1020, 220],
+                    expected=[r"放弃[纪紀]录", r"放弃保存", r"^分\s*解$", r"分解[纪紀]录", r"解散[纪紀]录"],
+                    threshold=0.5,
+                )
+                if decomp:
+                    logger.info(f"[通用650] 点击分解/放弃纪录按钮: {decomp[0].text}")
+                    _click_box_center(context, decomp[0].box)
+                    time.sleep(0.35)
+                    continue
+
+                time.sleep(0.25)
 
         Universal650State.aborted_this_run = True
         Universal650State.aborted_runs += 1
@@ -3436,6 +3440,12 @@ class Universal650ChoosePotentialRecognition(ChoosePotentialRecognition):
                 if Universal650State.enable_650_abort:
                     Universal650State.need_early_abort = True
                     Universal650State.abort_reason = reason
+                    # 原地直接点左上角退出，把「放弃」确认框提前弹出来，省去回到主循环后再二次识别的 2~3 秒
+                    try:
+                        if hasattr(context.tasker.controller, "post_click"):
+                            _click_box_center(context, [46, 20, 36, 36])
+                    except Exception:
+                        pass
                     return CustomRecognition.AnalyzeResult(box=None, detail={})
 
         return super().analyze(context, argv)
