@@ -577,6 +577,7 @@ class Universal650State:
     optional_level_map: dict[str, int] = {}
     forbidden_names: set[str] = set()
     name_to_trekker: dict[str, str] = {}
+    generated_priority_list: list[dict[str, Any]] = []
 
     # 自动从开打前秘纹编队屏 / 星塔背包识别的 3 主秘纹、6 协奏与开局初始音符（同会话跨局复用缓存）
     concertos_discovered: bool = False
@@ -1393,6 +1394,8 @@ class Universal650PreparationAction(CustomAction):
             f19_max_refreshes=f19_max_refreshes,
         )
 
+        Universal650State.generated_priority_list = list(priority_list)
+
         # 加载事件规则
         event_rules_file = str(attach.get("event_rules", "ascension_event_universal650_cn.json"))
         event_path = (Path(__file__).resolve().parents[2] / "agent_config" / event_rules_file).with_suffix(".json")
@@ -1401,21 +1404,21 @@ class Universal650PreparationAction(CustomAction):
             logger.error(f"[通用650] 事件规则加载失败: {event_path}")
             return False
 
-        overrides: dict[str, Any] = {
-            U650_SHOP_ABORT_NODE: {"enabled": False},
-            "星塔_节点_选择潜能_agent": {
-                "attach": {
-                    "priority_list": priority_list,
-                    "max_refresh_count": Universal650State.max_refresh_general,
-                }
-            },
-            "星塔_节点_进行对话选择_agent": {
-                "attach": {
-                    "rules": event_rules,
-                }
-            },
+        # 注意：必须先合并 FAST_POTENTIAL_PIPELINE_OVERRIDES 再往「星塔_节点_选择潜能_agent」写入 attach，
+        # 绝不能用 overrides.update(FAST_POTENTIAL_PIPELINE_OVERRIDES) 浅覆盖把 priority_list 冲掉！
+        overrides: dict[str, Any] = {k: dict(v) for k, v in FAST_POTENTIAL_PIPELINE_OVERRIDES.items()}
+        overrides[U650_SHOP_ABORT_NODE] = {"enabled": False}
+        pot_node_override = dict(overrides.get("星塔_节点_选择潜能_agent") or {})
+        pot_node_override["attach"] = {
+            "priority_list": priority_list,
+            "max_refresh_count": Universal650State.max_refresh_general,
         }
-        overrides.update(FAST_POTENTIAL_PIPELINE_OVERRIDES)
+        overrides["星塔_节点_选择潜能_agent"] = pot_node_override
+        overrides["星塔_节点_进行对话选择_agent"] = {
+            "attach": {
+                "rules": event_rules,
+            }
+        }
 
         # 按主控属性自动切换属性塔
         tower_info = ELEMENT_TO_TOWER.get(decoded["element"])
@@ -1618,6 +1621,9 @@ def _evaluate_650_from_coins_u650(coins_now: int, *, after_popup: bool = False) 
 
     before = Universal650State.gamble_650_coins_before
     if before >= 0:
+        # 防弹窗过渡期 OCR 截断误读（例如 530 -> 8）：650 赌输只扣 200 币，不可能瞬掉 >300 币
+        if before >= 300 and coins_now < max(50, before - 300):
+            return None, ""
         delta = coins_now - before
         if delta >= 400:
             Universal650State.gamble_650_won = True
@@ -3309,6 +3315,8 @@ class Universal650ChoosePotentialRecognition(ChoosePotentialRecognition):
     @staticmethod
     def _get_params(context: Context, node_name: str):
         params = ChoosePotentialRecognition._get_params(context, node_name)
+        if not params.priority_list and Universal650State.generated_priority_list:
+            object.__setattr__(params, "priority_list", list(Universal650State.generated_priority_list))
         if params.potential_source == "specified_drink":
             # 定向特饮不可切角色，收尾期卡池极窄，保持 3 次刷新止损防烧穿 20 层经济
             cap = min(int(params.max_refresh_count), Universal650State.max_refresh_specified_drink)
@@ -3325,6 +3333,14 @@ class Universal650ChoosePotentialRecognition(ChoosePotentialRecognition):
             data.initial_coin = interactor.get_current_coin()
             data.current_coin = data.initial_coin
             data.refresh_cost = interactor.get_refresh_cost()
+            if (
+                data.initial_coin >= 0
+                and Universal650State.gamble_650_triggered
+                and not Universal650State.gamble_650_resolved
+            ):
+                won, reason = _evaluate_650_from_coins_u650(data.initial_coin, after_popup=False)
+                if won is True:
+                    logger.info(f"[通用650] 选牌界面复核确认 {reason}，继续爬塔！")
         else:
             data.initial_coin = data.current_coin = data.refresh_cost = -1
         if data.core_potential:
