@@ -22,6 +22,7 @@ INTERFACE_IMPORT = "interface/tasks/climb_tower_universal650.json"
 INIT_IMPORT_LINE = "from .universal_650_script import *"
 INIT_ALL_SYMBOLS = [
     "Universal650PreparationAction",
+    "Universal650SelectPartyAction",
     "Universal650ReadSetupAndStartAction",
     "Universal650PopupClickAction",
     "Universal650EarlyAbortRecognition",

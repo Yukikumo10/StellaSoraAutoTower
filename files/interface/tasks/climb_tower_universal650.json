@@ -13,6 +13,7 @@
             ],
             "option": [
                 "新版爬塔_开始位置",
+                "通用650_队伍选择",
                 "通用650_潜能预设码",
                 "通用650_禁抓陷阱卡",
                 "通用650_目标完整局数",
@@ -43,8 +44,17 @@
                         "f12_min_coins": 1600,
                         "f12_min_core_notes": 60,
                         "f12_max_junk_cards": 1,
+                        "target_party": 0,
                         "enable_telemetry_upload": false,
                         "record_log_path": "logs/auto_tower_ex/爬塔纪录日志.txt"
+                    }
+                },
+                "星塔_编队角色_选择队伍_agent": {
+                    "action": {
+                        "type": "Custom",
+                        "param": {
+                            "custom_action": "u650_select_party"
+                        }
                     }
                 },
                 "星塔_编队秘纹_agent": {
@@ -163,6 +173,102 @@
         }
     ],
     "option": {
+        "通用650_队伍选择": {
+            "type": "select",
+            "label": "选择队伍",
+            "description": "编队界面自动切换到指定队伍（1~6），也可按预设码自动匹配或保持当前队伍。",
+            "default_case": "Keep",
+            "cases": [
+                {
+                    "name": "Keep",
+                    "label": "保持当前",
+                    "pipeline_override": {
+                        "星塔_入口_agent": {
+                            "attach": {
+                                "target_party": 0
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Auto",
+                    "label": "自动匹配预设",
+                    "pipeline_override": {
+                        "星塔_入口_agent": {
+                            "attach": {
+                                "target_party": -1
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Party1",
+                    "label": "队伍 1",
+                    "pipeline_override": {
+                        "星塔_入口_agent": {
+                            "attach": {
+                                "target_party": 1
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Party2",
+                    "label": "队伍 2",
+                    "pipeline_override": {
+                        "星塔_入口_agent": {
+                            "attach": {
+                                "target_party": 2
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Party3",
+                    "label": "队伍 3",
+                    "pipeline_override": {
+                        "星塔_入口_agent": {
+                            "attach": {
+                                "target_party": 3
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Party4",
+                    "label": "队伍 4",
+                    "pipeline_override": {
+                        "星塔_入口_agent": {
+                            "attach": {
+                                "target_party": 4
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Party5",
+                    "label": "队伍 5",
+                    "pipeline_override": {
+                        "星塔_入口_agent": {
+                            "attach": {
+                                "target_party": 5
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Party6",
+                    "label": "队伍 6",
+                    "pipeline_override": {
+                        "星塔_入口_agent": {
+                            "attach": {
+                                "target_party": 6
+                            }
+                        }
+                    }
+                }
+            ]
+        },
         "通用650_潜能预设码": {
             "type": "input",
             "label": "潜能预设码",

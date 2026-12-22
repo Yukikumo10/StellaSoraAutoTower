@@ -163,6 +163,18 @@ SETUP_MAIN_DISC_ROIS: tuple[list[int], ...] = (
     [318, 498, 290, 44],
     [612, 498, 290, 44],
 )
+# 编队界面 1280×720 下顶部 6 个队伍圆点中心（当前队伍为高亮白点，其余为暗点）与左右切换箭头坐标
+PARTY_DOT_CENTERS: tuple[tuple[int, int], ...] = (
+    (619, 66),
+    (627, 66),
+    (635, 66),
+    (644, 66),
+    (652, 66),
+    (660, 66),
+)
+PARTY_TITLE_ROI: list[int] = [560, 18, 160, 38]
+PARTY_LEFT_ARROW: tuple[int, int] = (38, 345)
+PARTY_RIGHT_ARROW: tuple[int, int] = (1245, 345)
 
 ALL_MELODY_CN_NAMES: tuple[tuple[str, str], ...] = (
     ("melody_of_aqua", "水之音"),
@@ -579,6 +591,7 @@ class Universal650State:
     enable_650_abort: bool = True
     enable_12f_abort: bool = True
     god_roll_mode: bool = True
+    target_party: int = 0  # 0=保持当前, 1..6=指定队伍1~6, -1=按预设码自动匹配队伍
     enable_telemetry_upload: bool = False
     telemetry_endpoint: str = U650_TELEMETRY_ENDPOINT
     log_file_path: str = U650_DEFAULT_LOG_PATH
@@ -625,6 +638,7 @@ class Universal650State:
         enable_650_abort: bool = True,
         enable_12f_abort: bool = True,
         god_roll_mode: bool = True,
+        target_party: int = 0,
         enable_telemetry_upload: bool = False,
         telemetry_endpoint: str | None = None,
         log_file_path: str = U650_DEFAULT_LOG_PATH,
@@ -701,6 +715,7 @@ class Universal650State:
         cls.enable_650_abort = bool(enable_650_abort)
         cls.enable_12f_abort = bool(enable_12f_abort)
         cls.god_roll_mode = bool(god_roll_mode)
+        cls.target_party = int(target_party)
         cls.enable_telemetry_upload = bool(enable_telemetry_upload)
         cls.telemetry_endpoint = (
             str(telemetry_endpoint).strip()
@@ -1353,6 +1368,7 @@ class Universal650PreparationAction(CustomAction):
             f12_skew_max_note_sum = max(f12_skew_max_note_sum, 100)
         f19_refresh_min_net_coins = int(attach.get("f19_refresh_min_net_coins", 1550))
         f19_max_refreshes = int(attach.get("f19_max_refreshes", 1))
+        target_party = int(attach.get("target_party", 0))
         enable_telemetry_upload = bool(attach.get("enable_telemetry_upload", False))
         telemetry_endpoint = attach.get("telemetry_endpoint")
         log_path = str(attach.get("record_log_path", U650_DEFAULT_LOG_PATH) or U650_DEFAULT_LOG_PATH)
@@ -1363,6 +1379,7 @@ class Universal650PreparationAction(CustomAction):
             enable_650_abort=enable_650_abort,
             enable_12f_abort=enable_12f_abort,
             god_roll_mode=god_roll_mode,
+            target_party=target_party,
             enable_telemetry_upload=enable_telemetry_upload,
             telemetry_endpoint=telemetry_endpoint,
             log_file_path=log_path,
@@ -1424,6 +1441,135 @@ class Universal650PreparationAction(CustomAction):
             f"模式={'冲大毕业' if god_roll_mode else '常规'} | 12层体检={'开启' if enable_12f_abort else '关闭'} | "
             f"禁抓={sorted(forbidden) or '无'} | 规则数={len(priority_list)}"
         )
+        return True
+
+
+def _detect_current_party_from_image(image) -> int | None:
+    """从编队界面 1280×720 截图读取当前队伍编号 1~6：
+    通过顶部 6 个圆点的亮度极差（当前队伍为高亮白点 ~240，其余为暗点 ~62）零 OCR 精准定位，不受自定义队伍改名影响。
+    """
+    if image is None or getattr(image, "ndim", 0) < 3:
+        return None
+    h, w = image.shape[:2]
+    if (h, w) != (720, 1280):
+        try:
+            from custom.climb_tower_neural.note_ocr import normalize_image
+            image = normalize_image(image)
+            h, w = image.shape[:2]
+        except Exception:
+            pass
+    if h < 75 or w < 670:
+        return None
+
+    lums: list[float] = []
+    for cx, cy in PARTY_DOT_CENTERS:
+        patch = image[cy - 2 : cy + 3, cx - 2 : cx + 3, :3]
+        if patch.size == 0:
+            lums.append(0.0)
+            continue
+        # OpenCV/MaaFramework 默认 BGR，亮度近似用均通道或 BGR 权重均可（白点三通道均 >230，暗点均 <90）
+        lums.append(float(patch.mean()))
+
+    ranked = sorted(enumerate(lums, start=1), key=lambda kv: kv[1], reverse=True)
+    best_idx, best_lum = ranked[0]
+    second_lum = ranked[1][1]
+    if best_lum >= 165.0 and (best_lum - second_lum) >= 45.0:
+        return best_idx
+    return None
+
+
+@AgentServer.custom_action("u650_select_party")
+class Universal650SelectPartyAction(CustomAction):
+    """编队界面自动切换队伍：
+    - target_party == 0 : 保持当前队伍不动；
+    - target_party in 1..6 : 零 OCR 圆点定位（OCR 兜底），自动点击左右箭头精准切到目标队伍 1~6；
+    - target_party == -1 : 按预设码解码出的 3 名旅人自动匹配对应队伍。
+    """
+
+    NAME_ROIS: dict[str, list[int]] = {
+        "main": [574, 500, 170, 55],
+        "sub1": [235, 466, 170, 55],
+        "sub2": [910, 466, 170, 55],
+    }
+
+    @staticmethod
+    def _detect_party_with_fallback(context: Context, image) -> int | None:
+        idx = _detect_current_party_from_image(image)
+        if idx is not None:
+            return idx
+        try:
+            hits = _ocr_region(context, image, roi=PARTY_TITLE_ROI, expected=[r"队\s*伍\s*[1-6]", r"[1-6]"], threshold=0.5)
+            for hit in hits:
+                m = re.search(r"([1-6])", hit.text or "")
+                if m:
+                    return int(m.group(1))
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _clean_name(txt: str) -> str:
+        return re.sub(r"[\W_ー]+", "", txt or "")
+
+    def _match_preset_party(self, context: Context) -> bool:
+        order = Universal650State.trekker_order
+        if len(order) < 3:
+            return True
+        want_main = self._clean_name(order[0])
+        want_subs = {self._clean_name(order[1]), self._clean_name(order[2])}
+        for step in range(6):
+            if context.tasker.stopping:
+                return False
+            img = _capture(context)
+            hits_ok = 0
+            for pos, roi in self.NAME_ROIS.items():
+                ocr_res = _ocr_region(context, img, roi=roi, threshold=0.55)
+                rec = self._clean_name("".join(r.text for r in ocr_res))
+                if not rec:
+                    continue
+                if pos == "main":
+                    if rec == want_main or want_main in rec or rec in want_main:
+                        hits_ok += 1
+                else:
+                    if any(rec == ws or ws in rec or rec in ws for ws in want_subs if ws):
+                        hits_ok += 1
+            if hits_ok >= 3:
+                cur_idx = _detect_current_party_from_image(img)
+                logger.info(f"[自动毕业爬塔] 已按预设码自动匹配到队伍{cur_idx or '?'} ({'+'.join(order)})")
+                return True
+            if step < 5:
+                context.tasker.controller.post_click(*PARTY_RIGHT_ARROW).wait()
+                time.sleep(0.65)
+        logger.warning(f"[自动毕业爬塔] 遍历 6 个队伍未完全匹配预设({'+'.join(order)})，将沿用当前队伍继续")
+        return True
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        target = int(Universal650State.target_party)
+        if target == 0:
+            return True
+        if target == -1:
+            return self._match_preset_party(context)
+        if not (1 <= target <= 6):
+            return True
+
+        for _ in range(7):
+            if context.tasker.stopping:
+                return False
+            img = _capture(context)
+            cur = self._detect_party_with_fallback(context, img)
+            if cur == target:
+                logger.info(f"[自动毕业爬塔] 已确认位于目标队伍 {target}")
+                return True
+            if cur is None:
+                logger.warning(f"[自动毕业爬塔] 未识别到当前队伍编号，向右尝试切换以寻找队伍 {target}")
+                context.tasker.controller.post_click(*PARTY_RIGHT_ARROW).wait()
+            elif cur < target:
+                context.tasker.controller.post_click(*PARTY_RIGHT_ARROW).wait()
+            else:
+                context.tasker.controller.post_click(*PARTY_LEFT_ARROW).wait()
+            time.sleep(0.55)
+
+        logger.warning(f"[自动毕业爬塔] 切换队伍 {target} 达到重试上限，将沿用当前界面继续")
         return True
 
 
