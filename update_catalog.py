@@ -1,0 +1,313 @@
+"""Standalone, zero-privacy CN catalog updater for MaaStellaSora 650 Packs.
+
+Fetches the latest 7 CN JSON tables from Hiro420/StellaSoraData (GitHub raw with
+automatic jsDelivr CDN fallback and Windows system proxy support) and updates:
+  1) <target>/agent/agent_config/tower8_trekker_catalog.json
+     (all trekkers/potentials + embedded disc/concerto overlay for Universal 650)
+  2) <target>/agent/custom/climb_tower_neural/data/note_rules.json (if present)
+     (adds any newly released discs & concertos without altering existing entries)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+DEFAULT_BASES: tuple[str, ...] = (
+    "https://raw.githubusercontent.com/Hiro420/StellaSoraData/main/CN",
+    "https://cdn.jsdelivr.net/gh/Hiro420/StellaSoraData@main/CN",
+)
+
+REQUIRED_REL_FILES: tuple[str, ...] = (
+    "bin/Disc.json",
+    "bin/SecondarySkill.json",
+    "bin/Character.json",
+    "bin/CharPotential.json",
+    "language/zh_CN/Item.json",
+    "language/zh_CN/Character.json",
+    "language/zh_CN/SecondarySkill.json",
+)
+
+NOTE_ID_TO_MELODY: dict[int, str] = {
+    90011: "melody_of_pummel",
+    90012: "melody_of_luck",
+    90013: "melody_of_burst",
+    90014: "melody_of_stamina",
+    90015: "melody_of_focus",
+    90016: "melody_of_skill",
+    90017: "melody_of_ultimate",
+    90018: "melody_of_aqua",
+    90019: "melody_of_ignis",
+    90020: "melody_of_ventus",
+    90021: "melody_of_terra",
+    90022: "melody_of_lux",
+    90023: "melody_of_umbra",
+}
+
+EET_MAP: dict[int, tuple[str, str]] = {
+    1: ("水", "melody_of_aqua"),
+    2: ("火", "melody_of_ignis"),
+    3: ("地", "melody_of_terra"),
+    4: ("风", "melody_of_ventus"),
+    5: ("光", "melody_of_lux"),
+    6: ("暗", "melody_of_umbra"),
+}
+
+
+def _fetch_json(rel_path: str, bases: list[str], timeout: int = 25) -> dict[str, Any]:
+    last_err: Exception | None = None
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler())
+    for base in bases:
+        url = f"{base.rstrip('/')}/{rel_path}"
+        req = urllib.request.Request(url, headers={"User-Agent": "MaaStellaSora-CatalogUpdater/1.0"})
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8")
+            return json.loads(raw)
+        except Exception as exc:
+            last_err = exc
+    raise RuntimeError(f"下载 {rel_path} 失败（已尝试 {len(bases)} 个源）: {last_err}")
+
+
+def _load_cn_tables(local_cn: Path | None, custom_base: str | None) -> dict[str, dict[str, Any]]:
+    tables: dict[str, dict[str, Any]] = {}
+    if local_cn is not None:
+        print(f"[信息] 从本地目录读取国服底表: {local_cn}")
+        for rel in REQUIRED_REL_FILES:
+            p = local_cn / rel
+            if not p.exists():
+                raise SystemExit(f"[错误] 本地目录缺少文件: {p}")
+            tables[rel] = json.loads(p.read_text(encoding="utf-8"))
+        return tables
+
+    bases = [custom_base] + list(DEFAULT_BASES) if custom_base else list(DEFAULT_BASES)
+    print("[信息] 正在从上游 Hiro420/StellaSoraData 拉取最新国服底表（共 7 个文件，约 1 MB）...")
+    for idx, rel in enumerate(REQUIRED_REL_FILES, start=1):
+        print(f"  ({idx}/{len(REQUIRED_REL_FILES)}) 下载 {rel} ...")
+        tables[rel] = _fetch_json(rel, bases)
+    return tables
+
+
+def _build_disc_data(
+    disc_bin: dict[str, Any],
+    sec_bin: dict[str, Any],
+    item_zh: dict[str, Any],
+    sec_zh: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, dict[str, str]]]:
+    sec_by_group: dict[int, list[dict[str, Any]]] = {}
+    for s in sec_bin.values():
+        gid = s.get("GroupId")
+        if gid:
+            sec_by_group.setdefault(int(gid), []).append(s)
+
+    discs: list[dict[str, Any]] = []
+    concerto_groups: dict[str, list[dict[str, Any]]] = {}
+    concerto_names: dict[str, dict[str, str]] = {}
+
+    for did_str, d in sorted(disc_bin.items(), key=lambda kv: int(kv[0])):
+        did = int(did_str)
+        if not d.get("Visible", True):
+            continue
+        nm = str(item_zh.get(f"Item.{did}.1", "")).strip()
+        if not nm:
+            continue
+        gids = [
+            int(g)
+            for g in (d.get("SecondarySkillGroupId1", 0), d.get("SecondarySkillGroupId2", 0))
+            if g
+        ]
+        discs.append({"id": did, "name_zh": nm, "secondary_group_ids": gids})
+        for gid in gids:
+            gid_s = str(gid)
+            rows = sorted(sec_by_group.get(gid, []), key=lambda x: int(x.get("Level", 0)))
+            if not rows:
+                continue
+            concerto_groups[gid_s] = [
+                {
+                    "level": int(r["Level"]),
+                    "need": {
+                        NOTE_ID_TO_MELODY[int(k)]: int(v)
+                        for k, v in json.loads(r["NeedSubNoteSkills"]).items()
+                        if int(k) in NOTE_ID_TO_MELODY
+                    },
+                    "score": int(r.get("Score", 120 * int(r["Level"]))),
+                }
+                for r in rows
+            ]
+            hname = str(sec_zh.get(rows[0].get("Name", ""), f"协奏#{gid}")).strip()
+            concerto_names[gid_s] = {"name_zh": hname}
+
+    return discs, concerto_groups, concerto_names
+
+
+def _update_note_rules(
+    nr_path: Path,
+    all_discs: list[dict[str, Any]],
+    concerto_groups: dict[str, list[dict[str, Any]]],
+    concerto_names: dict[str, dict[str, str]],
+) -> list[tuple[int, str, list[str]]]:
+    nr = json.loads(nr_path.read_text(encoding="utf-8"))
+    existing_ids = {int(d["id"]) for d in nr.get("discs") or [] if d.get("id") is not None}
+    added: list[tuple[int, str, list[str]]] = []
+
+    for d in all_discs:
+        did = int(d["id"])
+        if did in existing_ids:
+            continue
+        nm = d["name_zh"]
+        gids = list(d["secondary_group_ids"])
+        nr.setdefault("discs", []).append(
+            {
+                "id": did,
+                "aliases": [],
+                "secondary_group_ids": gids,
+                "name_zh": nm,
+                "name_ja": nm,
+            }
+        )
+        h_names: list[str] = []
+        for gid in gids:
+            gid_s = str(gid)
+            if gid_s in concerto_groups:
+                nr.setdefault("concerto_groups", {})[gid_s] = concerto_groups[gid_s]
+            if gid_s in concerto_names:
+                h_zh = concerto_names[gid_s]["name_zh"]
+                nr.setdefault("concerto_names", {})[gid_s] = {"name_ja": h_zh, "name_zh": h_zh}
+                h_names.append(h_zh)
+        added.append((did, nm, h_names))
+
+    nr["discs"].sort(key=lambda x: int(x["id"]))
+    nr_path.write_text(json.dumps(nr, ensure_ascii=False, indent=4) + "\n", encoding="utf-8")
+    return added
+
+
+def _update_trekker_catalog(
+    tcat_path: Path,
+    char_bin: dict[str, Any],
+    char_zh: dict[str, Any],
+    cp_bin: dict[str, Any],
+    item_zh: dict[str, Any],
+    all_discs: list[dict[str, Any]],
+    concerto_groups: dict[str, list[dict[str, Any]]],
+    concerto_names: dict[str, dict[str, str]],
+) -> tuple[list[tuple[int, str, str]], int, int]:
+    if tcat_path.exists():
+        tcat = json.loads(tcat_path.read_text(encoding="utf-8"))
+    else:
+        tcat = {"version": "cn", "trekkers": {}}
+
+    trekkers = tcat.setdefault("trekkers", {})
+    added_chars: list[tuple[int, str, str]] = []
+
+    for cid_str, c in sorted(char_bin.items(), key=lambda kv: int(kv[0])):
+        cid = int(cid_str)
+        if cid_str not in cp_bin or not c.get("Visible", False) or not c.get("Available", False):
+            continue
+        eet = int(c.get("EET", 0))
+        if eet not in EET_MAP:
+            continue
+        cp = cp_bin[cid_str]
+        elem, mel = EET_MAP[eet]
+        nm = str(char_zh.get(c.get("Name", ""), "")).strip()
+        if not nm:
+            continue
+        m_core_ids = cp.get("MasterSpecificPotentialIds", [])
+        a_core_ids = cp.get("AssistSpecificPotentialIds", [])
+        common_ids = cp.get("CommonPotentialIds", [])
+        m_norm_ids = list(cp.get("MasterNormalPotentialIds", [])) + list(common_ids)
+        a_norm_ids = list(cp.get("AssistNormalPotentialIds", [])) + list(common_ids)
+        all_pids = list(m_core_ids) + list(a_core_ids) + m_norm_ids + a_norm_ids
+        if not all_pids or not all(f"Item.{p}.1" in item_zh for p in all_pids):
+            continue
+        m_cores = [str(item_zh[f"Item.{p}.1"]).strip() for p in m_core_ids]
+        a_cores = [str(item_zh[f"Item.{p}.1"]).strip() for p in a_core_ids]
+        m_norms = [str(item_zh[f"Item.{p}.1"]).strip() for p in m_norm_ids]
+        a_norms = [str(item_zh[f"Item.{p}.1"]).strip() for p in a_norm_ids]
+        is_new = cid_str not in trekkers
+        trekkers[cid_str] = {
+            "id": cid,
+            "name": nm,
+            "eet": eet,
+            "element": elem,
+            "element_melody": mel,
+            "master_cores": m_cores,
+            "assist_cores": a_cores,
+            "master_normals": m_norms,
+            "assist_normals": a_norms,
+        }
+        if is_new:
+            added_chars.append((cid, nm, elem))
+
+    sec_discs = [d for d in all_discs if d.get("secondary_group_ids")]
+    tcat["version"] = f"cn_sync_{datetime.now().strftime('%Y%m%d')}"
+    tcat["disc_catalog"] = {
+        "discs": sec_discs,
+        "concerto_groups": concerto_groups,
+        "concerto_names": concerto_names,
+    }
+    tcat_path.parent.mkdir(parents=True, exist_ok=True)
+    tcat_path.write_text(json.dumps(tcat, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
+    return added_chars, len(trekkers), len(sec_discs)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="从 Hiro420/StellaSoraData 在线更新 MaaStellaSora 角色与秘纹底表。")
+    ap.add_argument("--target", required=True, help="MaaStellaSora 根目录路径（含 interface.json）")
+    ap.add_argument("--local-cn", default=None, help="可选：本地已解包的 CN 目录路径（含 bin/ 与 language/zh_CN/）")
+    ap.add_argument("--base-url", default=None, help="可选：自定义上游镜像前缀（如 GitHub 代理地址）")
+    ap.add_argument("--skip-note-rules", action="store_true", help="仅更新插件底表，不修改本体 note_rules.json")
+    args = ap.parse_args()
+
+    target = Path(args.target).resolve()
+    if not (target / "interface.json").exists():
+        raise SystemExit(f"[错误] 目标目录下未找到 interface.json: {target}")
+
+    local_cn = Path(args.local_cn).resolve() if args.local_cn else None
+    tables = _load_cn_tables(local_cn, args.base_url)
+
+    all_discs, concerto_groups, concerto_names = _build_disc_data(
+        tables["bin/Disc.json"],
+        tables["bin/SecondarySkill.json"],
+        tables["language/zh_CN/Item.json"],
+        tables["language/zh_CN/SecondarySkill.json"],
+    )
+
+    tcat_path = target / "agent" / "agent_config" / "tower8_trekker_catalog.json"
+    added_chars, total_chars, total_sec_discs = _update_trekker_catalog(
+        tcat_path,
+        tables["bin/Character.json"],
+        tables["language/zh_CN/Character.json"],
+        tables["bin/CharPotential.json"],
+        tables["language/zh_CN/Item.json"],
+        all_discs,
+        concerto_groups,
+        concerto_names,
+    )
+    print(f"[完成] 已更新插件底表 tower8_trekker_catalog.json：共 {total_chars} 位旅人、{total_sec_discs} 张带协奏秘纹")
+    if added_chars:
+        print("  新增旅人：" + "、".join(f"{nm}({elem}, ID={cid})" for cid, nm, elem in added_chars))
+    else:
+        print("  旅人列表已是最新（无新增）。")
+
+    nr_path = target / "agent" / "custom" / "climb_tower_neural" / "data" / "note_rules.json"
+    if not args.skip_note_rules and nr_path.exists():
+        added_discs = _update_note_rules(nr_path, all_discs, concerto_groups, concerto_names)
+        if added_discs:
+            print(f"[完成] 已同步本体 note_rules.json：新增 {len(added_discs)} 张秘纹")
+            for did, nm, h_names in added_discs:
+                h_str = " / ".join(h_names) if h_names else "无协奏"
+                print(f"  + {did} {nm} ({h_str})")
+        else:
+            print("[完成] 本体 note_rules.json 秘纹列表已是最新（无新增）。")
+    elif not args.skip_note_rules:
+        print("[提示] 未找到本体 note_rules.json，已跳过本体表同步（不影响通用650内置秘纹覆盖层）。")
+
+    print("\n全部底表同步完成，请重启 MaaStellaSora 使最新角色与秘纹生效。")
+
+
+if __name__ == "__main__":
+    main()

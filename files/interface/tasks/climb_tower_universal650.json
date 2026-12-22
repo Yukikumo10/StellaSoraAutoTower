@@ -1,0 +1,369 @@
+{
+    "task": [
+        {
+            "name": "通用650刷纪录",
+            "resource": [
+                "官服"
+            ],
+            "label": "自动毕业爬塔",
+            "entry": "星塔_入口_agent",
+            "description": "预设标法：Lv.6=必满核心（仅部分打♥时，带♥优先）；Lv.1+♥=只抓1级开机制；其余Lv.1~5=替补（全队共≤6级，不进强化机）。",
+            "group": [
+                "ascension"
+            ],
+            "option": [
+                "新版爬塔_开始位置",
+                "通用650_潜能预设码",
+                "通用650_禁抓陷阱卡",
+                "通用650_目标完整局数",
+                "通用650_刷档模式",
+                "通用650_早退重开开关",
+                "通用650_12层天谴早退开关",
+                "通用650_纪录日志路径",
+                "通用650_匿名日志上传",
+                "新版爬塔_设置爬塔目标"
+            ],
+            "pipeline_override": {
+                "星塔_入口_agent": {
+                    "action": {
+                        "type": "Custom",
+                        "param": {
+                            "custom_action": "u650_prep"
+                        }
+                    },
+                    "attach": {
+                        "preset_share_code": "",
+                        "forbidden_potentials": "",
+                        "event_rules": "ascension_event_universal650_cn.json",
+                        "reset_state": true,
+                        "enable_650_abort": true,
+                        "enable_12f_abort": true,
+                        "god_roll_mode": true,
+                        "f12_min_core_grabs": 20,
+                        "f12_min_coins": 1600,
+                        "f12_min_core_notes": 60,
+                        "f12_max_junk_cards": 1,
+                        "enable_telemetry_upload": false,
+                        "record_log_path": "logs/auto_tower_ex/爬塔纪录日志.txt"
+                    }
+                },
+                "星塔_编队秘纹_agent": {
+                    "action": {
+                        "type": "Custom",
+                        "param": {
+                            "custom_action": "u650_read_setup_and_start"
+                        }
+                    }
+                },
+                "星塔_节点_进入潜能选择_agent": {
+                    "pre_delay": 0,
+                    "post_delay": 60
+                },
+                "星塔_节点_选择潜能_agent": {
+                    "recognition": {
+                        "param": {
+                            "custom_recognition": "u650_choose_potential"
+                        }
+                    },
+                    "pre_delay": 0,
+                    "post_delay": 0,
+                    "post_wait_freezes": 0,
+                    "attach": {
+                        "handler": "json",
+                        "max_refresh_count": 5,
+                        "reserved_coin": 180
+                    }
+                },
+                "星塔_节点_选择潜能_拿走_agent": {
+                    "pre_delay": 0,
+                    "post_delay": 120
+                },
+                "星塔_节点_选择潜能_已确认拿走_agent": {
+                    "pre_delay": 0,
+                    "post_delay": 120
+                },
+                "星塔_节点_进行对话选择_agent": {
+                    "recognition": {
+                        "param": {
+                            "custom_recognition": "u650_event_recognition"
+                        }
+                    }
+                },
+                "星塔_爬塔流程_agent": {
+                    "next": [
+                        "[JumpBack]星塔_点击空白处关闭_agent",
+                        "通用650_检测早退",
+                        "星塔_节点_进入商店_agent",
+                        "[JumpBack]星塔_节点_进入潜能选择_agent",
+                        "[JumpBack]星塔_节点_进入对话_agent"
+                    ]
+                },
+                "星塔_点击空白处关闭_agent": {
+                    "action": {
+                        "type": "Custom",
+                        "param": {
+                            "custom_action": "u650_popup_click"
+                        }
+                    },
+                    "post_delay": 0
+                },
+                "星塔_节点_商店_商店主流程_agent": {
+                    "action": {
+                        "type": "Custom",
+                        "param": {
+                            "custom_action": "u650_shop_action"
+                        }
+                    },
+                    "next": [
+                        "通用650_商店早退触发",
+                        "星塔_节点_商店_离开商店_agent",
+                        "星塔_节点_商店_离开星塔_agent"
+                    ],
+                    "attach": {
+                        "drink_discount_threshold": 0.8,
+                        "melody_5_discount_threshold": 1.0,
+                        "melody_15_discount_threshold": 0.5,
+                        "melody_5_discount_threshold_final": 1.0,
+                        "melody_15_discount_threshold_final": 0.8,
+                        "regular_shop_refresh_threshold": 9999,
+                        "full_price_buy_reserve_base": 360,
+                        "max_enhancement_cost": 180,
+                        "initial_enhancement_cost": 60,
+                        "buy_assist_melody": false,
+                        "buy_assist_before_unlock": false,
+                        "buy_melody_at_final_only": false
+                    }
+                },
+                "星塔_记录界面_读取数值_agent": {
+                    "action": {
+                        "type": "Custom",
+                        "param": {
+                            "custom_action": "u650_record_log"
+                        }
+                    }
+                },
+                "星塔_循环用节点_agent": {
+                    "action": {
+                        "type": "Custom",
+                        "param": {
+                            "custom_action": "u650_loop"
+                        }
+                    },
+                    "next": [
+                        "[JumpBack]星塔_确认_agent",
+                        "通用_返回主页",
+                        "星塔_快速战斗按钮_agent",
+                        "星塔_进入星塔按钮_agent",
+                        "星塔_属性塔选择_agent",
+                        "星塔_星塔探索按钮_agent",
+                        "星塔_出发_agent"
+                    ]
+                }
+            }
+        }
+    ],
+    "option": {
+        "通用650_潜能预设码": {
+            "type": "input",
+            "label": "潜能预设码",
+            "description": "粘贴游戏内导出的潜能预设码（支持新版含秘纹/♥心标及旧版预设码，自动选塔与识秘纹）。",
+            "inputs": [
+                {
+                    "name": "预设码",
+                    "label": "预设码",
+                    "pipeline_type": "string",
+                    "default": ""
+                }
+            ],
+            "pipeline_override": {
+                "星塔_入口_agent": {
+                    "attach": {
+                        "preset_share_code": "{预设码}"
+                    }
+                }
+            }
+        },
+        "通用650_禁抓陷阱卡": {
+            "type": "input",
+            "label": "禁抓潜能（可选）",
+            "description": "可留空；填负收益卡名（逗号或空格分隔），全程避开且12层误抓早退。",
+            "inputs": [
+                {
+                    "name": "禁抓卡",
+                    "label": "禁抓卡名",
+                    "pipeline_type": "string",
+                    "default": ""
+                }
+            ],
+            "pipeline_override": {
+                "星塔_入口_agent": {
+                    "attach": {
+                        "forbidden_potentials": "{禁抓卡}"
+                    }
+                }
+            }
+        },
+        "通用650_目标完整局数": {
+            "type": "input",
+            "label": "目标完整局数",
+            "description": "仅计完整通关并保存的局数，早退分解不扣次数。",
+            "inputs": [
+                {
+                    "name": "完整局数",
+                    "label": "完整局数",
+                    "pipeline_type": "int",
+                    "default": "5",
+                    "verify": "^[1-9]\\d*$",
+                    "pattern_msg": "请输入大于0的整数"
+                }
+            ],
+            "pipeline_override": {
+                "星塔_循环用节点_agent": {
+                    "attach": {
+                        "loop_count": "{完整局数}"
+                    }
+                }
+            }
+        },
+        "通用650_刷档模式": {
+            "type": "switch",
+            "label": "刷档模式",
+            "description": "冲大毕业会提高12层体检标准，前期金币充裕时主动刷新搏核心；过12层均打完。",
+            "default_case": "GodRoll",
+            "cases": [
+                {
+                    "name": "GodRoll",
+                    "label": "冲大毕业",
+                    "pipeline_override": {
+                        "星塔_入口_agent": {
+                            "attach": {
+                                "god_roll_mode": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Standard",
+                    "label": "常规",
+                    "pipeline_override": {
+                        "星塔_入口_agent": {
+                            "attach": {
+                                "god_roll_mode": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "通用650_早退重开开关": {
+            "type": "switch",
+            "label": "赌650/5层早退",
+            "description": "650币赌局事件未中，或到5层商店仍未遇到时，自动退出分解重开。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "label": "开启",
+                    "pipeline_override": {
+                        "星塔_入口_agent": {
+                            "attach": {
+                                "enable_650_abort": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "label": "关闭",
+                    "pipeline_override": {
+                        "星塔_入口_agent": {
+                            "attach": {
+                                "enable_650_abort": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "通用650_12层天谴早退开关": {
+            "type": "switch",
+            "label": "12层体检早退",
+            "description": "12层进店体检不达标或踩禁抓潜能时直接退出分解重开。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "label": "开启",
+                    "pipeline_override": {
+                        "星塔_入口_agent": {
+                            "attach": {
+                                "enable_12f_abort": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "label": "关闭",
+                    "pipeline_override": {
+                        "星塔_入口_agent": {
+                            "attach": {
+                                "enable_12f_abort": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "通用650_纪录日志路径": {
+            "type": "input",
+            "label": "纪录日志路径",
+            "description": "通关后追加潜能/音符/协奏明细的文本路径（支持相对或绝对路径）。",
+            "inputs": [
+                {
+                    "name": "日志路径",
+                    "label": "日志路径",
+                    "pipeline_type": "string",
+                    "default": "logs/auto_tower_ex/爬塔纪录日志.txt"
+                }
+            ],
+            "pipeline_override": {
+                "星塔_入口_agent": {
+                    "attach": {
+                        "record_log_path": "{日志路径}"
+                    }
+                }
+            }
+        },
+        "通用650_匿名日志上传": {
+            "type": "switch",
+            "label": "上传匿名日志",
+            "description": "开启后每局结束将去隐私的选牌/商店/结算轨迹上传以协助优化，不含UID与本地路径。",
+            "default_case": "No",
+            "cases": [
+                {
+                    "name": "No",
+                    "label": "关闭",
+                    "pipeline_override": {
+                        "星塔_入口_agent": {
+                            "attach": {
+                                "enable_telemetry_upload": false
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Yes",
+                    "label": "开启",
+                    "pipeline_override": {
+                        "星塔_入口_agent": {
+                            "attach": {
+                                "enable_telemetry_upload": true
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    }
+}
