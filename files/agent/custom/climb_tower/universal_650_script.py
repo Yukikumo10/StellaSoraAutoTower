@@ -1818,6 +1818,46 @@ def _current_core_note_counts_u650(data) -> dict[str, int]:
     return counts
 
 
+def _missing_core_levels_u650() -> int:
+    """计算全队当前仍缺的必满 Lv.6 核心 + 必抓 1 级机制核总等级数；无预设或未读到潜能时返回 -1."""
+    if not Universal650State.trekker_core_targets and not Universal650State.trekker_lv1_must_targets:
+        return -1
+    if not State.owned_potentials:
+        return -1
+    missing = 0
+    for tk, targets in Universal650State.trekker_core_targets.items():
+        for c in targets:
+            lv = max(
+                State.owned_potentials.find_level(c, mode="EXACT", trekker_name=tk),
+                State.owned_potentials.find_level(c, mode="CONTAINS"),
+            )
+            missing += max(0, 6 - max(0, int(lv)))
+    for tk, must1 in Universal650State.trekker_lv1_must_targets.items():
+        for c in must1:
+            lv = max(
+                State.owned_potentials.find_level(c, mode="EXACT", trekker_name=tk),
+                State.owned_potentials.find_level(c, mode="CONTAINS"),
+            )
+            if lv < 1:
+                missing += 1
+    return missing
+
+
+def _urgent_remaining_drink_u650(items: list, data) -> Any:
+    """20层最终商店最后一页：仅当全队核心缺口仍 >= 4 级时，才将剩余特饮提到精确协奏求解之前."""
+    if _missing_core_levels_u650() < 4:
+        return None
+    return shop_pipeline.remaining_drink(items, data)
+
+
+URGENT_REMAINING_DRINKS_STRATEGY = shop_pipeline.BuyPipeline(
+    name="核心缺口紧急特饮策略",
+    sorter=shop_pipeline.sort_drink,
+    filterer=_urgent_remaining_drink_u650,
+    buyer=shop_pipeline.buy_general,
+)
+
+
 def _harmony_sum_with_edit_slack_u650(note_counts: dict[str, int], slack: int = 5) -> int:
     boosted = dict(note_counts)
     for mid in Universal650State.core_note_ids:
@@ -1950,6 +1990,9 @@ def _universal650_select_melody_item(items: list, data) -> Any:
     max_partner = max((counts.get(p, 0) for p in backbone_partners), default=master_cnt)
     backbone_vals = sorted(counts.get(m, 0) for m in ([master_id] + backbone_partners))
     second_lowest = backbone_vals[1] if len(backbone_vals) >= 2 else backbone_vals[0]
+    missing_core_lvs = _missing_core_levels_u650()
+    # 常规商店在全队核心未满时，为后续爬塔 40 币刷牌保留 200 币安全垫，但仅限制原价音符，绝不拦 5 折/8 折主干音符
+    full_price_cushion = 200 if (data.shop_type == "regular" and missing_core_lvs != 0) else 0
     eligible: list[Any] = []
 
     for it in core_items:
@@ -1960,6 +2003,8 @@ def _universal650_select_melody_item(items: list, data) -> Any:
         disc = it.discount
         qty = int(it.quantity)
         if cur >= 75:
+            continue
+        if disc > 0.85 and (budget - it.price) < full_price_cushion:
             continue
         freq = int(freq_map.get(mid, 2 if not has_backbone else 1))
         is_fringe = has_backbone and freq <= 1 and mid != master_id
@@ -1983,13 +2028,9 @@ def _universal650_select_melody_item(items: list, data) -> Any:
                 elif data.shop_type == "final" and disc <= 0.85 and cur <= min(55, max(40, max_partner + 5)):
                     eligible.append(it)
         elif is_fringe:
-            # 单协奏边缘音符（如 6 核暗队里 freq=1 的技巧/暴发）：阶段一不原价追买，仅低价折扣或极缺解锁时顺手补，留钱给高复用主干音符与最终页精确求解
+            # 单协奏边缘音符（如 6 核暗队里 freq=1 的技巧/暴发）：阶段一只买 5 折，省下 8 折/原价预算给核心潜能与主干音符，剩余交由 20 层尾页精确求解与改档兜底
             if qty == 5:
                 if disc <= 0.55 and cur <= min(master_cnt + 5, 55):
-                    eligible.append(it)
-                elif disc <= 0.85 and cur <= min(master_cnt, 40):
-                    eligible.append(it)
-                elif cur < 15:
                     eligible.append(it)
             elif qty == 15:
                 if disc <= 0.55 and cur <= min(master_cnt, 45):
@@ -2047,8 +2088,9 @@ class Universal650ShopHandler(ShopHandler):
 
     strategies = [
         shop_pipeline.DRINK_BUY_STRATEGY,
-        UNIVERSAL650_MELODY_STRATEGY,
         shop_pipeline.HIGH_PRICE_DRINKS_STRATEGY,
+        URGENT_REMAINING_DRINKS_STRATEGY,
+        UNIVERSAL650_MELODY_STRATEGY,
         shop_pipeline.REMAINING_DRINKS_STRATEGY,
         shop_pipeline.FINAL_REMAINDER_STRATEGY,
     ]
@@ -2198,6 +2240,14 @@ class Universal650ShopHandler(ShopHandler):
         self._sync_notes_to_state()
 
     def _mask_unneeded_specified_drinks(self) -> None:
+        if _missing_core_levels_u650() == 0:
+            for item in self.data.items:
+                if item.internal_name == "potential_drink" and not item.bought:
+                    item.bought = True
+                    logger.info(
+                        f"[通用650] 全队核心潜能已全满，跳过潜能特饮 (格子 {item.grid_num}, {item.price}币)"
+                    )
+            return
         if not self._is_main_trekker_fully_maxed():
             return
         for item in self.data.items:
