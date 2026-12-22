@@ -5,7 +5,7 @@
 
 **中文** | [English](README_EN.md)
 
-基于 [MaaStellaSora](https://github.com/MaaStellaSora/MaaStellaSora) 的星塔旅人塔 8 自动毕业爬塔扩展（国服 `1280×720` 16:9 客户端）。采用非覆盖增量安装方式，不影响 MaaStellaSora 原生功能，本体更新后重新导入一次即可无缝恢复。
+基于 [MaaStellaSora](https://github.com/MaaStellaSora/MaaStellaSora) 的星塔旅人塔 8 自动毕业爬塔扩展（国服）。采用非覆盖增量安装方式，不影响 MaaStellaSora 原生功能，本体更新后重新导入一次即可无缝恢复。
 
 ---
 
