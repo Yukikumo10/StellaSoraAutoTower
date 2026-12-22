@@ -787,7 +787,7 @@ class Universal650State:
             },
             "checkpoint_12f": cls.checkpoint_12f_record,
             "summary": summary or {},
-            "trace": list(cls.run_trace),
+            "trace": list(cls.run_trace) or [{"t": datetime.now().strftime("%H:%M:%S"), "k": "run_end", "outcome": outcome}],
         }
 
     @classmethod
@@ -813,25 +813,32 @@ class Universal650State:
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
         def _post() -> bool:
-            try:
-                opener = urllib.request.build_opener(urllib.request.ProxyHandler())
-                req = urllib.request.Request(
-                    endpoint,
-                    data=body,
-                    method="POST",
-                    headers={
-                        "Content-Type": "application/json; charset=utf-8",
-                        "User-Agent": f"AutoTowerEX/{U650_SCRIPT_VERSION}",
-                    },
-                )
-                with opener.open(req, timeout=6) as resp:
-                    ok = 200 <= int(getattr(resp, "status", 200)) < 300
-                if ok:
-                    logger.info(f"[自动毕业爬塔] 已匿名上传本局轨迹({outcome}, {len(body)}B)")
-                return ok
-            except Exception as exc:
-                logger.debug(f"[自动毕业爬塔] 匿名日志上传跳过(不影响本地记录): {exc}")
-                return False
+            # 优先直连自定义域（规避部分本地代理 TLS 波动），失败则自动回退系统代理；全程后台线程不阻塞爬塔
+            openers = [
+                urllib.request.build_opener(urllib.request.ProxyHandler({})),
+                urllib.request.build_opener(urllib.request.ProxyHandler()),
+            ]
+            last_exc: Exception | None = None
+            for opener in openers:
+                try:
+                    req = urllib.request.Request(
+                        endpoint,
+                        data=body,
+                        method="POST",
+                        headers={
+                            "Content-Type": "application/json; charset=utf-8",
+                            "User-Agent": f"AutoTowerEX/{U650_SCRIPT_VERSION}",
+                        },
+                    )
+                    with opener.open(req, timeout=15) as resp:
+                        ok = 200 <= int(getattr(resp, "status", 200)) < 300
+                    if ok:
+                        logger.info(f"[自动毕业爬塔] 已匿名上传本局轨迹({outcome}, {len(body)}B)")
+                        return True
+                except Exception as exc:
+                    last_exc = exc
+            logger.debug(f"[自动毕业爬塔] 匿名日志上传跳过(不影响本地记录): {last_exc}")
+            return False
 
         if sync:
             return _post()
