@@ -62,7 +62,11 @@ from utils import logger as logger_module
 logger = logger_module.get_logger(__name__)
 
 FAST_POTENTIAL_PIPELINE_OVERRIDES: dict[str, Any] = {
-    "星塔_节点_进入潜能选择_agent": {"pre_delay": 0, "post_delay": 60},
+    "星塔_节点_进入潜能选择_agent": {
+        "pre_delay": 0,
+        "post_delay": 60,
+        "next": ["通用650_潜能早退跳出", "星塔_节点_选择潜能_agent"],
+    },
     "星塔_节点_选择潜能_agent": {"pre_delay": 0, "post_delay": 0, "post_wait_freezes": 0},
     "星塔_节点_选择潜能_拿走_agent": {"pre_delay": 0, "post_delay": 120},
     "星塔_节点_选择潜能_已确认拿走_agent": {"pre_delay": 0, "post_delay": 120},
@@ -1323,13 +1327,13 @@ def u650_trade_notes_for_coins_if_needed(
 ) -> Choice | None:
     if not matched_choices:
         return None
-    if Universal650State.shop_visits >= 2:
+    if Universal650State.shop_visits >= 1:
         img = getattr(context.tasker.controller, "cached_image", None)
         if img is None:
             img = _capture(context)
         coins = _read_wallet_coins(context, img) if img is not None else -1
         if coins >= 1800:
-            logger.info(f"[通用650] 后期金币充裕({coins}>=1800且已过12层店)，跳过5随机音符换150币改保音符")
+            logger.info(f"[通用650] 金币充裕({coins}>=1800且已过5层店)，跳过5随机音符换150币改保音符")
             return None
     return matched_choices[0]
 
@@ -1708,15 +1712,20 @@ class Universal650EarlyAbortRecognition(CustomRecognition):
 # ---------------- 5. 12 层通用体检与动态商店决策 ----------------
 
 def _scaled_f12_note_thresholds(num_core_notes: int) -> tuple[int, int]:
-    """按塔8实际掉落概率 (80%主池 + 20%×n/8随机 + 商店货架覆盖) 平缓缩放 12 层音符门槛（以 4 核为基准 1.00）：
-    - 每增减 1 种核心音符约 ±4%（而非线性的 ±17%，避免 5/6 核队门槛虚高误杀正常局）：
-    - n=3 -> 0.96x (冲顶 82 / 常规 58，偏科上限 96 / 86)
-    - n=4 -> 1.00x (冲顶 85 / 常规 60，偏科上限 100 / 90)
-    - n=5 -> 1.04x (冲顶 88 / 常规 62，偏科上限 104 / 94)
-    - n=6 -> 1.08x (冲顶 92 / 常规 65，偏科上限 108 / 97)
+    """按核心音符种数缩放 12 层音符门槛（以 4 核为基准 1.00）：
+    - n<=3: 0.96x (冲顶 82 / 常规 58，偏科上限 96 / 86)
+    - n==4: 1.00x (冲顶 85 / 常规 60，偏科上限 100 / 90)
+    - n>=5 (多核协奏互搏队，掉落分散且边缘音符前期控支出): 按每多 1 核下调 6% (下限 0.88x)
+      - n=5 -> 0.94x (冲顶 80 / 常规 56，偏科上限 94 / 85)
+      - n=6 -> 0.88x (冲顶 75 / 常规 53，偏科上限 88 / 79)
     """
     n = max(1, int(num_core_notes))
-    scale = min(1.16, max(0.88, 1.0 + 0.04 * (n - 4)))
+    if n < 4:
+        scale = max(0.88, 1.0 - 0.04 * (4 - n))
+    elif n > 4:
+        scale = max(0.88, 1.0 - 0.06 * (n - 4))
+    else:
+        scale = 1.0
     min_notes = int(round(Universal650State.f12_min_core_notes * scale))
     skew_cap = int(round(Universal650State.f12_skew_max_note_sum * scale))
     return min_notes, skew_cap
@@ -1758,13 +1767,17 @@ def _evaluate_12f_checkpoint_universal(
     core_note_sum = sum(core_note_vals)
     eff_min_notes, eff_skew_cap = _scaled_f12_note_thresholds(n_core) if core_ids else (0, 0)
 
-    # 偏科检查对象：n<=4 时查全部核心音符；n>=5 时优先查出现在 >=2 个协奏里的主干核心音符，避免单个 1 协奏边缘音符误杀高胡局
+    # 偏科检查对象：n<=4 时查全部核心音符（单色<=5触发）；n>=5 多核互搏队查主干音符且至少 2 种主干 <=5 才触发，避免单色未掉误杀
     if n_core >= 5 and Universal650State.core_note_freq:
         skew_ids = [m for m in core_ids if Universal650State.core_note_freq.get(m, 0) >= 2] or core_ids
     else:
         skew_ids = core_ids
     skew_pairs = [(m, int(Universal650State.note_counts.get(m, 0))) for m in skew_ids]
-    min_note_id, min_core_note = min(skew_pairs, key=lambda x: x[1]) if skew_pairs else ("", 999)
+    low_skew_pairs = [
+        (m, cnt) for m, cnt in skew_pairs
+        if cnt <= Universal650State.f12_skew_min_single_note
+    ]
+    min_skew_needed = 2 if n_core >= 5 else 1
 
     total_lv6_cores = len(Universal650State.all_core_target_names)
     eff_min_grabs = Universal650State.f12_min_core_grabs
@@ -1784,13 +1797,10 @@ def _evaluate_12f_checkpoint_universal(
     if bag_notes_verified and core_ids:
         if core_note_sum < eff_min_notes:
             reasons.append(f"核心音符崩盘({core_note_sum}<{eff_min_notes}枚, {n_core}核标定)")
-        elif (
-            min_core_note <= Universal650State.f12_skew_min_single_note
-            and core_note_sum < eff_skew_cap
-        ):
-            min_cn = MELODY_ID_TO_CN.get(min_note_id, min_note_id)
+        elif len(low_skew_pairs) >= min_skew_needed and core_note_sum < eff_skew_cap:
+            low_desc = "/".join(f"{MELODY_ID_TO_CN.get(m, m)}{cnt}枚" for m, cnt in low_skew_pairs)
             reasons.append(
-                f"核心音符严重偏科({min_cn}仅{min_core_note}枚且{n_core}核总计{core_note_sum}<{eff_skew_cap}枚)"
+                f"核心音符严重偏科({low_desc}且{n_core}核总计{core_note_sum}<{eff_skew_cap}枚)"
             )
 
     metrics = {
@@ -1984,6 +1994,8 @@ def _universal650_select_melody_item(items: list, data) -> Any:
 
     # 阶段一：常规商店 (5/12/19F) 或最终商店仍有刷新 -> 母本音符天花板 × 折扣分档 × 协奏复用频次优先
     master_cnt = counts.get(master_id, 0)
+    # 防止开局辅助秘纹不送母本音符（例如暗之音前期仅 3~8 枚）把强攻/绝招/幸运等高复用主干音符锁死不买
+    eff_master = max(master_cnt, 30 if Universal650State.shop_visits <= 2 else 35)
     freq_map = Universal650State.core_note_freq or {}
     has_backbone = any(v >= 2 for v in freq_map.values())
     backbone_partners = [p for p in partner_ids if not has_backbone or freq_map.get(p, 1) >= 2] or partner_ids
@@ -2030,30 +2042,30 @@ def _universal650_select_melody_item(items: list, data) -> Any:
         elif is_fringe:
             # 单协奏边缘音符（如 6 核暗队里 freq=1 的技巧/暴发）：阶段一只买 5 折，省下 8 折/原价预算给核心潜能与主干音符，剩余交由 20 层尾页精确求解与改档兜底
             if qty == 5:
-                if disc <= 0.55 and cur <= min(master_cnt + 5, 55):
+                if disc <= 0.55 and cur <= min(eff_master + 5, 55):
                     eligible.append(it)
             elif qty == 15:
-                if disc <= 0.55 and cur <= min(master_cnt, 45):
+                if disc <= 0.55 and cur <= min(eff_master, 45):
                     eligible.append(it)
         else:
             lead_cap_80 = 4 if Universal650State.shop_visits >= 3 else 2
             if qty == 5:
                 if disc <= 0.55:
-                    if cur <= master_cnt + 10:
+                    if cur <= eff_master + 10:
                         eligible.append(it)
                 elif disc <= 0.85:
-                    if cur <= master_cnt + lead_cap_80:
+                    if cur <= eff_master + lead_cap_80:
                         eligible.append(it)
                 else:
-                    if cur < master_cnt:
+                    if cur < eff_master:
                         if Universal650State.shop_visits >= 3 or cur < 30 or cur <= second_lowest:
                             eligible.append(it)
             elif qty == 15:
                 if disc <= 0.55:
-                    if cur <= master_cnt + 8 and cur < 68:
+                    if cur <= eff_master + 8 and cur < 68:
                         eligible.append(it)
                 elif data.shop_type == "final" and disc <= 0.85:
-                    if cur < master_cnt + lead_cap_80 and cur < 65:
+                    if cur < eff_master + lead_cap_80 and cur < 65:
                         eligible.append(it)
 
     if not eligible:
@@ -2061,7 +2073,7 @@ def _universal650_select_melody_item(items: list, data) -> Any:
     eligible.sort(
         key=lambda it: (
             1 if (has_backbone and int(freq_map.get(it.internal_name, 1)) <= 1 and it.internal_name != master_id) else 0,
-            0 if counts.get(it.internal_name, 0) < master_cnt else 1,
+            0 if counts.get(it.internal_name, 0) < eff_master else 1,
             it.price / max(1, int(it.quantity)),
             -int(freq_map.get(it.internal_name, 1)),
             counts.get(it.internal_name, 0),
@@ -3400,6 +3412,34 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
 
 @AgentServer.custom_recognition("u650_choose_potential")
 class Universal650ChoosePotentialRecognition(ChoosePotentialRecognition):
+    def analyze(
+        self,
+        context: Context,
+        argv: CustomRecognition.AnalyzeArg,
+    ) -> CustomRecognition.AnalyzeResult:
+        if Universal650State.need_early_abort and not Universal650State.aborted_this_run:
+            return CustomRecognition.AnalyzeResult(box=None, detail={})
+
+        # 650 赌输时不会弹奖励提示窗，下一次选潜能就是最早结算节点：立刻读币判负并原地触发早退，绝不白刷或拿牌
+        if Universal650State.gamble_650_triggered and not Universal650State.gamble_650_resolved:
+            img = getattr(argv, "image", None)
+            if img is None:
+                img = getattr(context.tasker.controller, "cached_image", None)
+            if img is None:
+                img = _capture(context)
+            coins_now = _read_wallet_coins(context, img) if img is not None else -1
+            won, reason = _evaluate_650_from_coins_u650(coins_now, after_popup=True)
+            if won is True:
+                logger.info(f"[通用650] 选牌界面复核确认 {reason}，继续爬塔！")
+            elif won is False:
+                logger.info(f"[通用650] 选牌界面复核确认 {reason}，不拿卡直接退出分解")
+                if Universal650State.enable_650_abort:
+                    Universal650State.need_early_abort = True
+                    Universal650State.abort_reason = reason
+                    return CustomRecognition.AnalyzeResult(box=None, detail={})
+
+        return super().analyze(context, argv)
+
     @staticmethod
     def _get_params(context: Context, node_name: str):
         params = ChoosePotentialRecognition._get_params(context, node_name)
@@ -3421,14 +3461,6 @@ class Universal650ChoosePotentialRecognition(ChoosePotentialRecognition):
             data.initial_coin = interactor.get_current_coin()
             data.current_coin = data.initial_coin
             data.refresh_cost = interactor.get_refresh_cost()
-            if (
-                data.initial_coin >= 0
-                and Universal650State.gamble_650_triggered
-                and not Universal650State.gamble_650_resolved
-            ):
-                won, reason = _evaluate_650_from_coins_u650(data.initial_coin, after_popup=False)
-                if won is True:
-                    logger.info(f"[通用650] 选牌界面复核确认 {reason}，继续爬塔！")
         else:
             data.initial_coin = data.current_coin = data.refresh_cost = -1
         if data.core_potential:

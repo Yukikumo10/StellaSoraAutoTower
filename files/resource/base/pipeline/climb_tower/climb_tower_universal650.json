@@ -13,6 +13,18 @@
             "通用650_中止自动过层并退出分解"
         ]
     },
+    "通用650_潜能早退跳出": {
+        "recognition": {
+            "type": "Custom",
+            "param": {
+                "custom_recognition": "u650_early_abort_check"
+            }
+        },
+        "action": {
+            "type": "DoNothing"
+        },
+        "next": []
+    },
     "通用650_商店早退触发": {
         "enabled": false,
         "recognition": {

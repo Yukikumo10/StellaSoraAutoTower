@@ -67,7 +67,11 @@
                 },
                 "星塔_节点_进入潜能选择_agent": {
                     "pre_delay": 0,
-                    "post_delay": 60
+                    "post_delay": 60,
+                    "next": [
+                        "通用650_潜能早退跳出",
+                        "星塔_节点_选择潜能_agent"
+                    ]
                 },
                 "星塔_节点_选择潜能_agent": {
                     "recognition": {
