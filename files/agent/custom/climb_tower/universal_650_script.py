@@ -881,10 +881,14 @@ class Universal650State:
             for mid in seen_in_h:
                 freq[mid] = freq.get(mid, 0) + 1
         elem_mel = str(cls.decoded_preset.get("master_melody") or "")
-        if elem_mel and elem_mel in freq:
+        if freq:
+            # 最高协奏复用频次优先定母本，同频时主控属性音符优先（适配跨属性混搭主秘纹）
+            cls.master_note = max(
+                freq.keys(),
+                key=lambda m: (freq[m], 1 if m == elem_mel else 0, m),
+            )
+        elif elem_mel:
             cls.master_note = elem_mel
-        elif freq:
-            cls.master_note = max(freq.keys(), key=lambda m: (freq[m], m))
         # 按母本优先 + 出现频次排序核心音符列表
         ordered = sorted(
             freq.keys(),
@@ -1240,8 +1244,10 @@ def u650_pick_lowest_core_note(
 
     master_id = Universal650State.master_note
     master_cnt = counts.get(master_id, 0) if master_id else 0
+    freq_map = Universal650State.core_note_freq or {}
+    has_backbone = any(v >= 2 for v in freq_map.values())
 
-    candidates: list[tuple[int, int, str, Choice]] = []
+    candidates: list[tuple[int, int, int, int, str, Choice]] = []
     for ch in matched_choices:
         cons = ch.consequence or ""
         is_paid = "消耗" in cons
@@ -1253,18 +1259,24 @@ def u650_pick_lowest_core_note(
         if not matched_id or matched_id not in core_set:
             continue
         cur = counts.get(matched_id, 0)
+        freq = int(freq_map.get(matched_id, 2 if not has_backbone else 1))
+        is_fringe = has_backbone and freq <= 1
         if is_paid and counts:
+            if is_fringe and cur >= 40:
+                continue
             if matched_id != master_id and master_cnt > 0 and (cur >= master_cnt + 10 or cur >= 68):
                 continue
             if matched_id == master_id and cur >= 70:
                 continue
         order_idx = active_core.index(matched_id) if matched_id in active_core else 99
-        candidates.append((cur, order_idx, matched_id, ch))
+        # 优先补喂多个协奏的主干音符 (freq>=2)，同档按库存最少、再按协奏复用频次高者优先
+        tier = 1 if is_fringe else 0
+        candidates.append((tier, cur, -freq, order_idx, matched_id, ch))
 
     if not candidates:
         return None
-    candidates.sort(key=lambda x: (x[0], x[1]))
-    cur_cnt, _, best_id, best_choice = candidates[0]
+    candidates.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+    _, cur_cnt, _, _, best_id, best_choice = candidates[0]
     m_add = re.search(r"获得\s*(\d+)\s*个", best_choice.consequence or "")
     add_n = int(m_add.group(1)) if m_add else 0
     if add_n > 0:
@@ -1696,14 +1708,15 @@ class Universal650EarlyAbortRecognition(CustomRecognition):
 # ---------------- 5. 12 层通用体检与动态商店决策 ----------------
 
 def _scaled_f12_note_thresholds(num_core_notes: int) -> tuple[int, int]:
-    """按队伍核心音符种数 n 动态缩放 12 层音符门槛（以 4 核为基准 1.00）：
-    - 主属性音符固定贡献较高基线（开局辅位 + 商店主买），其余 n-1 种辅核按每多/少 1 种约 ±17% 调整；
-    - n=3 -> 0.83x (冲顶 71 / 常规 50，偏科上限 83 / 75)
-    - n=4 -> 1.00x (冲顶 85 / 常规 60，偏科上限 100 / 90，与水队标定完全一致)
-    - n=5 -> 1.17x (冲顶 99 / 常规 70，偏科上限 117 / 105)
+    """按塔8实际掉落概率 (80%主池 + 20%×n/8随机 + 商店货架覆盖) 平缓缩放 12 层音符门槛（以 4 核为基准 1.00）：
+    - 每增减 1 种核心音符约 ±4%（而非线性的 ±17%，避免 5/6 核队门槛虚高误杀正常局）：
+    - n=3 -> 0.96x (冲顶 82 / 常规 58，偏科上限 96 / 86)
+    - n=4 -> 1.00x (冲顶 85 / 常规 60，偏科上限 100 / 90)
+    - n=5 -> 1.04x (冲顶 88 / 常规 62，偏科上限 104 / 94)
+    - n=6 -> 1.08x (冲顶 92 / 常规 65，偏科上限 108 / 97)
     """
     n = max(1, int(num_core_notes))
-    scale = min(1.45, max(0.65, 1.0 + 0.17 * (n - 4)))
+    scale = min(1.16, max(0.88, 1.0 + 0.04 * (n - 4)))
     min_notes = int(round(Universal650State.f12_min_core_notes * scale))
     skew_cap = int(round(Universal650State.f12_skew_max_note_sum * scale))
     return min_notes, skew_cap
@@ -1753,13 +1766,19 @@ def _evaluate_12f_checkpoint_universal(
     skew_pairs = [(m, int(Universal650State.note_counts.get(m, 0))) for m in skew_ids]
     min_note_id, min_core_note = min(skew_pairs, key=lambda x: x[1]) if skew_pairs else ("", 999)
 
+    total_lv6_cores = len(Universal650State.all_core_target_names)
+    eff_min_grabs = Universal650State.f12_min_core_grabs
+    if 0 < total_lv6_cores < 12:
+        # 对 9~11 核瘦身队按每少 1 核适度下调 2 抓，避免按 12~13 核标定的 28 抓门槛误杀瘦身队
+        eff_min_grabs = max(14, eff_min_grabs - (12 - total_lv6_cores) * 2)
+
     reasons: list[str] = []
     if forbidden_hit:
         reasons.append(f"误抓禁抓陷阱卡({', '.join(forbidden_hit)})")
     if len(junk_cards) > Universal650State.f12_max_junk_cards:
         reasons.append(f"废卡污染({len(junk_cards)}张: {', '.join(junk_cards)})")
-    if State.owned_potentials and core_grabs < Universal650State.f12_min_core_grabs:
-        reasons.append(f"有效核心进度过低({core_grabs}<{Universal650State.f12_min_core_grabs}抓)")
+    if State.owned_potentials and core_grabs < eff_min_grabs:
+        reasons.append(f"有效核心进度过低({core_grabs}<{eff_min_grabs}抓)")
     if 0 <= coins < Universal650State.f12_min_coins:
         reasons.append(f"金币过少({coins}<{Universal650State.f12_min_coins})")
     if bag_notes_verified and core_ids:
@@ -1923,11 +1942,14 @@ def _universal650_select_melody_item(items: list, data) -> Any:
         logger.info("[通用650] 最终页精确协奏求解：货架音符均无直接或改档冲档价值，跳过音符省钱给特饮/强化")
         return None
 
-    # 阶段一：常规商店 (5/12/19F) 或最终商店仍有刷新 -> 母本音符天花板 × 折扣分档
+    # 阶段一：常规商店 (5/12/19F) 或最终商店仍有刷新 -> 母本音符天花板 × 折扣分档 × 协奏复用频次优先
     master_cnt = counts.get(master_id, 0)
-    max_partner = max((counts.get(p, 0) for p in partner_ids), default=master_cnt)
-    sorted_vals = sorted(counts.values())
-    second_lowest = sorted_vals[1] if len(sorted_vals) >= 2 else sorted_vals[0]
+    freq_map = Universal650State.core_note_freq or {}
+    has_backbone = any(v >= 2 for v in freq_map.values())
+    backbone_partners = [p for p in partner_ids if not has_backbone or freq_map.get(p, 1) >= 2] or partner_ids
+    max_partner = max((counts.get(p, 0) for p in backbone_partners), default=master_cnt)
+    backbone_vals = sorted(counts.get(m, 0) for m in ([master_id] + backbone_partners))
+    second_lowest = backbone_vals[1] if len(backbone_vals) >= 2 else backbone_vals[0]
     eligible: list[Any] = []
 
     for it in core_items:
@@ -1939,6 +1961,8 @@ def _universal650_select_melody_item(items: list, data) -> Any:
         qty = int(it.quantity)
         if cur >= 75:
             continue
+        freq = int(freq_map.get(mid, 2 if not has_backbone else 1))
+        is_fringe = has_backbone and freq <= 1 and mid != master_id
 
         if mid == master_id:
             if Universal650State.shop_visits <= 2:
@@ -1957,6 +1981,18 @@ def _universal650_select_melody_item(items: list, data) -> Any:
                 if disc <= 0.55 and cur <= cap_15:
                     eligible.append(it)
                 elif data.shop_type == "final" and disc <= 0.85 and cur <= min(55, max(40, max_partner + 5)):
+                    eligible.append(it)
+        elif is_fringe:
+            # 单协奏边缘音符（如 6 核暗队里 freq=1 的技巧/暴发）：阶段一不原价追买，仅低价折扣或极缺解锁时顺手补，留钱给高复用主干音符与最终页精确求解
+            if qty == 5:
+                if disc <= 0.55 and cur <= min(master_cnt + 5, 55):
+                    eligible.append(it)
+                elif disc <= 0.85 and cur <= min(master_cnt, 40):
+                    eligible.append(it)
+                elif cur < 15:
+                    eligible.append(it)
+            elif qty == 15:
+                if disc <= 0.55 and cur <= min(master_cnt, 45):
                     eligible.append(it)
         else:
             lead_cap_80 = 4 if Universal650State.shop_visits >= 3 else 2
@@ -1983,8 +2019,10 @@ def _universal650_select_melody_item(items: list, data) -> Any:
         return None
     eligible.sort(
         key=lambda it: (
+            1 if (has_backbone and int(freq_map.get(it.internal_name, 1)) <= 1 and it.internal_name != master_id) else 0,
             0 if counts.get(it.internal_name, 0) < master_cnt else 1,
             it.price / max(1, int(it.quantity)),
+            -int(freq_map.get(it.internal_name, 1)),
             counts.get(it.internal_name, 0),
             it.grid_num,
         )
