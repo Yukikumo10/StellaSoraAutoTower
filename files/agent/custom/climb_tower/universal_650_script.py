@@ -151,9 +151,9 @@ def _sanitize_shop_item_price(item) -> None:
         )
         item.price = fixed
 
-U650_SCRIPT_VERSION = "1.0.0"
-# 匿名战绩日志中转地址（部署 telemetry-worker/worker.js 到 Cloudflare Workers 后填于此处；留空则仅本地记录不上传）
-U650_TELEMETRY_ENDPOINT = ""
+U650_SCRIPT_VERSION = "1.0.1"
+# 匿名战绩日志中转地址（Cloudflare Worker -> 私有日志库；用户默认关闭，仅手动开启后后台静默上传）
+U650_TELEMETRY_ENDPOINT = "https://logs.yukikumo.top"
 U650_DEFAULT_LOG_PATH = "logs/auto_tower_ex/爬塔纪录日志.txt"
 U650_SHOP_ABORT_NODE = "通用650_商店早退触发"
 CATALOG_PATH = Path(__file__).resolve().parents[2] / "agent_config" / "tower8_trekker_catalog.json"
