@@ -1,0 +1,137 @@
+[
+  {
+    "description": "[0 Quiz] Pick official correct answer when consequence mentions Choose the correct answer",
+    "choices": [
+      "Twelve o.clock",
+      "Balanced Diet",
+      "Carpe diem",
+      "follow it through",
+      "always three options",
+      "veg things",
+      "governed by desire",
+      "aims high",
+      "^1024",
+      "sit too long",
+      "^12[?？]",
+      "^6[?？]"
+    ],
+    "consequences": [
+      "Choose the correct answer"
+    ]
+  },
+  {
+    "description": "[1 650 Gamble] Always gamble for 650 coins and track outcome",
+    "custom": "u650_track_650_gamble",
+    "consequences": [
+      "chance to obtain\\s*[^0-9]{0,6}650"
+    ]
+  },
+  {
+    "description": "[2 Free Potential] Free potential with zero cost",
+    "consequences": [
+      "^Obtain random .*Potential"
+    ]
+  },
+  {
+    "description": "[3a HP for Rare Potential] Spend 50% HP for guaranteed Rare Potential",
+    "consequences": [
+      "^Spend 50% (Max )?HP to obtain random Rare Potential"
+    ]
+  },
+  {
+    "description": "[3b HP for Potential] Spend HP for guaranteed Potential",
+    "consequences": [
+      "^Spend \\d+% (Max )?HP to obtain random .*Potential"
+    ]
+  },
+  {
+    "description": "[4a Free Rare Potential Gamble]",
+    "consequences": [
+      "^33% chance to obtain (?:random )?Rare Potential"
+    ]
+  },
+  {
+    "description": "[4b 100c Guaranteed Potential] Event101/121 marginal <=200c per potential",
+    "consequences": [
+      "^Spend\\s*[^0-9]{0,6}100\\s+to obtain random .*Potential"
+    ]
+  },
+  {
+    "description": "[4c Free Potential Gamble] Event109/110/122 free 50% beats paid options",
+    "consequences": [
+      "^33% chance to obtain .*Potential",
+      "^50% chance to [^,]*,\\s*50% chance to obtain random .*Potential"
+    ]
+  },
+  {
+    "description": "[4d Free Random Change]",
+    "consequences": [
+      "randomly changes"
+    ]
+  },
+  {
+    "description": "[5a Event102 3-Choice Potential] Default 120c Support; switch to 160c Main after 12F if Main missing core",
+    "custom": "u650_pick_event102_potential",
+    "consequences": [
+      "^Spend\\s*[^0-9]{0,6}120\\s+to obtain random Support Potential",
+      "^Spend\\s*[^0-9]{0,6}160\\s+to obtain random Main Potential"
+    ]
+  },
+  {
+    "description": "[5b Paid Potential] Includes Event104 200c Rare Potential (never sacrifice 10 notes)",
+    "consequences": [
+      "^Spend\\s*[^0-9]{0,6}120\\s+to obtain random .*Potential",
+      "^Spend\\s*[^0-9]{0,6}160\\s+to obtain random .*Potential",
+      "^Spend\\s*[^0-9]{0,6}180\\s+to obtain random .*Potential",
+      "^Spend\\s*[^0-9]{0,6}200\\s+to obtain random .*Potential"
+    ]
+  },
+  {
+    "description": "[6a Event108 140c Specific Note] Dynamically pick lowest backbone core note",
+    "custom": "u650_pick_lowest_core_note",
+    "consequences": [
+      "^Spend\\s*[^0-9]{0,6}140\\s+to obtain Melody of (Pummel|Luck|Burst|Stamina|Focus|Skill|Ultimate|Water|Aqua|Ignis|Terra|Ventus|Lux|Umbra)"
+    ]
+  },
+  {
+    "description": "[6b Event108 90c Random Notes] Buy when junk notes < 20, skip otherwise",
+    "custom": "u650_buy_random_notes_if_junk_low",
+    "consequences": [
+      "^Spend\\s*[^0-9]{0,6}90\\s+to obtain random Musical Note\\s*[×xX]\\s*10"
+    ]
+  },
+  {
+    "description": "[7a Free Specific Core Note] Dynamically pick lowest backbone core note",
+    "custom": "u650_pick_lowest_core_note",
+    "consequences": [
+      "^Obtain Melody of (Pummel|Luck|Burst|Stamina|Focus|Skill|Ultimate|Water|Aqua|Ignis|Terra|Ventus|Lux|Umbra)"
+    ]
+  },
+  {
+    "description": "[7b Free Random Notes]",
+    "consequences": [
+      "^Obtain random Musical Note"
+    ]
+  },
+  {
+    "description": "[8 Event120 Free 50% Note Gamble]",
+    "consequences": [
+      "^50% chance to recover \\d+% HP,\\s*50% chance to obtain random Musical Note"
+    ]
+  },
+  {
+    "description": "[8b Event103 5 Notes -> 150c] Skip and keep notes once post-5F and coins >= 1800",
+    "custom": "u650_trade_notes_for_coins_if_needed",
+    "consequences": [
+      "^Spend random Musical Note\\s*[×xX]\\s*5\\s+to obtain\\s*[^0-9]{0,6}150"
+    ]
+  },
+  {
+    "description": "[9 Fallback] Keep notes; take 30 coins or safe heal/leave",
+    "consequences": [
+      "^Obtain\\s*[^0-9]{0,6}30\\b",
+      "^Recover \\d+%",
+      "Nothing happens"
+    ]
+  }
+]

@@ -5,7 +5,7 @@
 
 [中文](README.md) | **English**
 
-An automated, preset-driven Tower 8 endgame record farming extension for **MaaStellaSora** (CN). Installed non-destructively alongside stock MaaStellaSora files, so upstream client updates never conflict—simply re-run the one-click installer after updating MaaStellaSora.
+An automated, preset-driven Tower 8 endgame record farming extension for **MaaStellaSora** (**CN / TW / EN / JP / KR** auto-detected). Installed non-destructively alongside stock MaaStellaSora files, so upstream client updates never conflict—simply re-run the one-click installer after updating MaaStellaSora.
 
 ---
 
@@ -20,7 +20,8 @@ An automated, preset-driven Tower 8 endgame record farming extension for **MaaSt
 - **Two-Stage High-Efficiency Early-Abort Funnel**: Automatically aborts and decomposes runs (including auto-unlocking `>= 5800` high-score locks and exiting directly from the potential selection modal without consuming target run count) on missed opening 650-coin gamble, no 650 event by 5F shop, or failed 12F checkpoint (dynamically scaled for 3/4/5 core note types). Runs passing 12F always complete through 20F.
 - **Draws and enhancements.** General draws and regular drinks allow up to five rerolls. Directed Main drinks allow three. From floor 12, balanced teams prioritize level gains and heart marks, then finish cards and favor assists within the same tier. Main-heavy builds retain their previous priority order.
 - **Record adjustment planning.** The final shop distinguishes missing cards from levels that can be transferred to acquired cards. It compares the best total Concerto levels before and after each affordable purchase combination, using the same inventory and a shared 15-Note transfer limit. Settlement logs suggest Potential and Note transfers. The script never spends adjustment items.
-- **One-Click Online CN Catalog Updater**: Pulls the latest CN trekker potentials and disc/concerto tables directly from `Hiro420/StellaSoraData` whenever new banners release ahead of MaaStellaSora updates.
+- **All 5 Servers Auto-Adapted + Mid-Run Checkpoint Resume**: Automatically detects the active MaaStellaSora region (`CN / TW / EN / JP / KR`), decodes the same ShareCode into localized trekker/potential/disc names, loads the matching localized event rule pack and UI OCR table, and saves atomic checkpoints so mid-run restarts resume cleanly without losing counters or triggering false early aborts.
+- **One-Click Online 5-Language Catalog Updater**: Pulls the latest CN/TW/EN/JP/KR trekker potentials and disc/concerto tables directly from `Hiro420/StellaSoraData` whenever new banners release ahead of MaaStellaSora updates.
 - **Portable Text Logs & Optional Anonymous Telemetry**: Appends full run summaries (`team`, `discs`, `potentials`, `notes`, `concertos`) to `logs/auto_tower_ex/爬塔纪录日志.txt`. Includes an **opt-in (default OFF)** anonymous run-trace upload switch to help improve strategies and OCR resilience.
 
 ---
@@ -31,7 +32,7 @@ An automated, preset-driven Tower 8 endgame record farming extension for **MaaSt
 2. Double-click **`一键导入到MaaStellaSora.bat`**, drag your MaaStellaSora root folder (the folder containing `interface.json` and `python/`) into the window, and press Enter.
 3. Restart MaaStellaSora, enable **`自动毕业爬塔`** under the Ascension / Star Tower task group, paste your in-game Potential Preset ShareCode into **`潜能预设码`**, and start from the Home screen.
    - *(Optional)* Add any harmful/anti-synergy potential names to **`禁抓潜能（可选）`** (comma or space separated).
-4. **Updating for New Banners**: Double-click **`一键更新秘纹与角色底表.bat`** and drop your MaaStellaSora root folder to sync newly released CN trekkers and discs from `Hiro420/StellaSoraData` (supports Windows system proxy and automatic jsDelivr fallback).
+4. **Updating for New Banners**: Double-click **`一键更新秘纹与角色底表.bat`** and drop your MaaStellaSora root folder to sync newly released trekkers and discs (CN/TW/EN/JP/KR) from `Hiro420/StellaSoraData` (supports Windows system proxy and automatic jsDelivr fallback).
 5. **Uninstalling**: Double-click **`一键卸载.bat`** and drop the same folder to cleanly remove all files and registration patches.
 
 ---

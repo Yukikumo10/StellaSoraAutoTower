@@ -203,6 +203,195 @@ ALL_MELODY_CN_NAMES: tuple[tuple[str, str], ...] = (
 MELODY_CN_TO_ID: dict[str, str] = {cn: mid for mid, cn in ALL_MELODY_CN_NAMES}
 MELODY_ID_TO_CN: dict[str, str] = {mid: cn for mid, cn in ALL_MELODY_CN_NAMES}
 
+SUPPORTED_LANGS: tuple[str, ...] = ("cn", "tw", "en", "jp", "kr")
+
+# 全 5 区服官方音符名称映射（对齐 MaaStellaSora item_translations.json 与各服 EventOptions.json）
+MELODY_NAMES_BY_LANG: dict[str, dict[str, tuple[str, ...]]] = {
+    "cn": {mid: (cn,) for mid, cn in ALL_MELODY_CN_NAMES},
+    "tw": {
+        "melody_of_aqua": ("水之音",),
+        "melody_of_ignis": ("火之音",),
+        "melody_of_terra": ("地之音",),
+        "melody_of_ventus": ("風之音", "风之音"),
+        "melody_of_lux": ("光之音",),
+        "melody_of_umbra": ("暗之音",),
+        "melody_of_pummel": ("強攻之音", "强攻之音"),
+        "melody_of_luck": ("幸運之音", "幸运之音"),
+        "melody_of_ultimate": ("絕招之音", "绝招之音"),
+        "melody_of_skill": ("技巧之音",),
+        "melody_of_burst": ("暴發之音", "爆發之音", "暴发之音"),
+        "melody_of_focus": ("專注之音", "专注之音"),
+        "melody_of_stamina": ("體力之音", "体力之音"),
+    },
+    "en": {
+        "melody_of_aqua": ("Melody of Water", "Melody of Aqua"),
+        "melody_of_ignis": ("Melody of Ignis",),
+        "melody_of_terra": ("Melody of Terra",),
+        "melody_of_ventus": ("Melody of Ventus",),
+        "melody_of_lux": ("Melody of Lux",),
+        "melody_of_umbra": ("Melody of Umbra",),
+        "melody_of_pummel": ("Melody of Pummel",),
+        "melody_of_luck": ("Melody of Luck",),
+        "melody_of_ultimate": ("Melody of Ultimate",),
+        "melody_of_skill": ("Melody of Skill",),
+        "melody_of_burst": ("Melody of Burst",),
+        "melody_of_focus": ("Melody of Focus",),
+        "melody_of_stamina": ("Melody of Stamina",),
+    },
+    "jp": {
+        "melody_of_aqua": ("水の音符",),
+        "melody_of_ignis": ("火の音符",),
+        "melody_of_terra": ("地の音符",),
+        "melody_of_ventus": ("風の音符",),
+        "melody_of_lux": ("光の音符",),
+        "melody_of_umbra": ("闇の音符",),
+        "melody_of_pummel": ("強撃の音符",),
+        "melody_of_luck": ("幸運の音符",),
+        "melody_of_ultimate": ("必殺の音符",),
+        "melody_of_skill": ("器用の音符",),
+        "melody_of_burst": ("爆発の音符",),
+        "melody_of_focus": ("集中の音符",),
+        "melody_of_stamina": ("体力の音符",),
+    },
+    "kr": {
+        "melody_of_aqua": ("물의 소리",),
+        "melody_of_ignis": ("불의 소리",),
+        "melody_of_terra": ("땅의 소리",),
+        "melody_of_ventus": ("바람의 소리",),
+        "melody_of_lux": ("빛의 소리",),
+        "melody_of_umbra": ("어둠의 소리",),
+        "melody_of_pummel": ("강공의 소리",),
+        "melody_of_luck": ("행운의 소리", "운의 소리"),
+        "melody_of_ultimate": ("필살기의 소리",),
+        "melody_of_skill": ("기술의 소리",),
+        "melody_of_burst": ("폭발의 소리",),
+        "melody_of_focus": ("집중의 소리", "집품의 소리"),
+        "melody_of_stamina": ("체력의 소리",),
+    },
+}
+
+LANG_EVENT_KEYWORDS: dict[str, dict[str, tuple[str, ...]]] = {
+    "cn": {"support": ("援护",), "main": ("主控",), "spend": ("消耗",)},
+    "tw": {"support": ("援護", "援护"), "main": ("主控",), "spend": ("消耗",)},
+    "en": {"support": ("Support", "support"), "main": ("Main", "main"), "spend": ("Spend", "spend")},
+    "jp": {"support": ("支援",), "main": ("主力",), "spend": ("消費",)},
+    "kr": {"support": ("지원",), "main": ("메인",), "spend": ("소모",)},
+}
+
+# 全 5 区服官方 UI OCR 正则表（直接提取自各服官方 UIText.json）
+LANG_OCR: dict[str, dict[str, list[str]]] = {
+    "cn": {
+        "party_title": [r"队\s*伍\s*[1-6]", r"[1-6]"],
+        "modal_give_up": [r"^放\s*弃$", r"放弃探索", r"放弃速通", r"结束探索"],
+        "modal_confirm": [r"^确\s*认$", r"^确\s*定$", r"^分\s*解$", r"确认分解", r"确认放弃", r"确认销毁"],
+        "decomp": [r"放弃[纪紀]录", r"放弃保存", r"^分\s*解$", r"分解[纪紀]录", r"解散[纪紀]录"],
+        "locked": [r"已锁", r"已锁定"],
+        "favorite": [r"偏\s*好"],
+        "disc_skills_tab": [r"秘[纹紋]技能"],
+        "note_banner": [r"获得音符", r"得音符"],
+        "auto_running": [r"自动前进中"],
+        "auto_paused": [r"^自动前进$"],
+        "bag_tip": [r"协奏技能可通过收集音符"],
+        "next_skip": [r"下一条", r"跳过"],
+    },
+    "tw": {
+        "party_title": [r"隊\s*伍\s*[1-6]", r"队\s*伍\s*[1-6]", r"[1-6]"],
+        "modal_give_up": [r"^放\s*棄$", r"^放\s*弃$", r"放棄探索", r"放棄速通", r"結束探索"],
+        "modal_confirm": [r"^確\s*認$", r"^確\s*定$", r"^分\s*解$", r"確認分解", r"確認放棄", r"確認銷毀"],
+        "decomp": [r"放棄[紀纪]錄", r"放棄保存", r"^分\s*解$", r"分解[紀纪]錄"],
+        "locked": [r"已鎖", r"已鎖定"],
+        "favorite": [r"偏\s*好"],
+        "disc_skills_tab": [r"[秘祕][纹紋]技能"],
+        "note_banner": [r"獲得音符", r"得音符"],
+        "auto_running": [r"自動前進中"],
+        "auto_paused": [r"^自動前進$"],
+        "bag_tip": [r"協奏技能可透過收集音符"],
+        "next_skip": [r"下一條", r"跳過"],
+    },
+    "en": {
+        "party_title": [r"Squad\s*[1-6]", r"[1-6]"],
+        "modal_give_up": [r"Give\s*Up", r"Abandon"],
+        "modal_confirm": [r"^Confirm$", r"^OK$", r"Dissolve", r"Give\s*Up\s*Record"],
+        "decomp": [r"Give\s*Up\s*Record", r"Dissolve", r"Abandon"],
+        "locked": [r"Locked"],
+        "favorite": [r"Favorite"],
+        "disc_skills_tab": [r"Disc\s*Skills"],
+        "note_banner": [r"Musical\s*Notes?\s*Acquired", r"Notes?\s*Acquired"],
+        "auto_running": [r"Auto[- ]?advance\s*in\s*progress"],
+        "auto_paused": [r"^Auto[- ]?advance$"],
+        "bag_tip": [r"Harmony\s*Skills?"],
+        "next_skip": [r"^Next$", r"^Skip$"],
+    },
+    "jp": {
+        "party_title": [r"チーム\s*[1-6]", r"[1-6]"],
+        "modal_give_up": [r"^撤\s*退$", r"探索.*撤退", r"諦める"],
+        "modal_confirm": [r"^確\s*認$", r"^分\s*解$", r"記録破棄", r"破棄"],
+        "decomp": [r"記録破棄", r"^破\s*棄$", r"^分\s*解$"],
+        "locked": [r"ロック済", r"ロック"],
+        "favorite": [r"登\s*録"],
+        "disc_skills_tab": [r"ロスレコスキル"],
+        "note_banner": [r"音符獲得"],
+        "auto_running": [r"自動前進中"],
+        "auto_paused": [r"^自動前進$"],
+        "bag_tip": [r"アシスト効果"],
+        "next_skip": [r"次へ", r"SKIP", r"スキップ"],
+    },
+    "kr": {
+        "party_title": [r"팀\s*[1-6]", r"[1-6]"],
+        "modal_give_up": [r"^포\s*기$", r"탐색.*포기"],
+        "modal_confirm": [r"^확\s*인$", r"^분\s*해$", r"기록\s*포기"],
+        "decomp": [r"기록\s*포기", r"^분\s*해$"],
+        "locked": [r"잠\s*김"],
+        "favorite": [r"선\s*호"],
+        "disc_skills_tab": [r"레코드\s*스킬"],
+        "note_banner": [r"소리\s*획득"],
+        "auto_running": [r"자동\s*진행\s*중"],
+        "auto_paused": [r"^자동\s*진행$"],
+        "bag_tip": [r"협주\s*스킬"],
+        "next_skip": [r"다음", r"스킵"],
+    },
+}
+
+
+def _normalize_lang(lang: str | None) -> str:
+    v = str(lang or "cn").strip().lower()
+    if v in ("zh_cn", "zh-cn", "cn"):
+        return "cn"
+    if v in ("zh_tw", "zh-tw", "zh_hant", "tw"):
+        return "tw"
+    if v in ("en_us", "en-us", "en"):
+        return "en"
+    if v in ("ja_jp", "ja-jp", "ja", "jp"):
+        return "jp"
+    if v in ("ko_kr", "ko-kr", "ko", "kr"):
+        return "kr"
+    return "cn"
+
+
+def _lang_ocr(key: str, lang: str | None = None) -> list[str]:
+    lg = _normalize_lang(lang if lang is not None else Universal650State.lang)
+    table = LANG_OCR.get(lg) or LANG_OCR["cn"]
+    return list(table.get(key) or LANG_OCR["cn"].get(key) or [])
+
+
+def _match_melody_in_text(text: str, lang: str | None = None) -> str | None:
+    """在事件后果文本中识别音符 ID（先查当前区服，再兜底全 5 区服官方音符名）."""
+    if not text:
+        return None
+    lg = _normalize_lang(lang if lang is not None else Universal650State.lang)
+    order = [lg] + [x for x in SUPPORTED_LANGS if x != lg]
+    text_low = text.lower()
+    for cur_lang in order:
+        mapping = MELODY_NAMES_BY_LANG.get(cur_lang) or {}
+        for mid, aliases in mapping.items():
+            for alias in aliases:
+                if cur_lang == "en":
+                    if alias.lower() in text_low:
+                        return mid
+                elif alias in text:
+                    return mid
+    return None
+
 ELEMENT_TO_TOWER: dict[str, tuple[str, list[str]]] = {
     "水": (
         "ClimbTower_agent/爬塔_水风__384_271_129_39__334_221_229_139.png",
@@ -249,7 +438,7 @@ def parse_forbidden_list(raw: str) -> set[str]:
     return {tok.strip() for tok in re.split(r"[,，、;；\s]+", str(raw)) if tok.strip()}
 
 
-def decode_share_code(code: str, catalog: dict[str, Any] | None = None) -> dict[str, Any]:
+def decode_share_code(code: str, catalog: dict[str, Any] | None = None, lang: str = "cn") -> dict[str, Any]:
     """解码星塔潜能预设码（同时兼容 27 字节旧码与 59 字节新版含秘纹/标记扩展码）：
     - 字节 0..11: 3 个大端 uint32 旅人 ID [主控, 援护1, 援护2]
     - 字节 12..26: 3 × 40 bit 块，每块 = 4 位核心粉卡开关 + 12 × 3 位目标等级(0..6)
@@ -287,6 +476,7 @@ def decode_share_code(code: str, catalog: dict[str, Any] | None = None) -> dict[
     mark_val = int.from_bytes(raw[54:59], "big") if has_heart_section else 0
 
     cat = catalog if catalog is not None else load_trekker_catalog()
+    lang_norm = _normalize_lang(lang)
     trekkers_map = cat.get("trekkers") or {}
     cids = [int.from_bytes(raw[i * 4 : (i + 1) * 4], "big") for i in range(3)]
     bit_val = int.from_bytes(raw[12:27], "big")
@@ -296,10 +486,16 @@ def decode_share_code(code: str, catalog: dict[str, Any] | None = None) -> dict[
         tinfo = trekkers_map.get(str(cid))
         if not tinfo:
             raise ValueError(f"角色底表中未找到旅人 ID={cid}，请更新 tower8_trekker_catalog.json")
+        loc_info = (tinfo.get("i18n") or {}).get(lang_norm) if lang_norm != "cn" else None
+        t_name = str((loc_info or {}).get("name") or tinfo["name"])
         is_main = idx == 0
         blk = (bit_val >> ((2 - idx) * 40)) & ((1 << 40) - 1)
-        core_pool = tinfo["master_cores"] if is_main else tinfo["assist_cores"]
-        norm_pool = tinfo["master_normals"] if is_main else tinfo["assist_normals"]
+        if loc_info:
+            core_pool = loc_info["master_cores"] if is_main else loc_info["assist_cores"]
+            norm_pool = loc_info["master_normals"] if is_main else loc_info["assist_normals"]
+        else:
+            core_pool = tinfo["master_cores"] if is_main else tinfo["assist_cores"]
+            norm_pool = tinfo["master_normals"] if is_main else tinfo["assist_normals"]
 
         pink_cores = [core_pool[i] for i in range(min(4, len(core_pool))) if (blk >> (39 - i)) & 1]
         m12 = (mark_val >> (4 + (2 - idx) * 12)) & 0xFFF if has_heart_section else 0
@@ -324,7 +520,7 @@ def decode_share_code(code: str, catalog: dict[str, Any] | None = None) -> dict[
             "slot": idx,
             "role": "main" if is_main else f"assist{idx}",
             "id": cid,
-            "name": tinfo["name"],
+            "name": t_name,
             "element": tinfo["element"],
             "element_melody": tinfo["element_melody"],
             "pink_cores": pink_cores,
@@ -344,6 +540,7 @@ def decode_share_code(code: str, catalog: dict[str, Any] | None = None) -> dict[
     main_t = parsed_trekkers[0]
     return {
         "code": cleaned,
+        "lang": lang_norm,
         "element": main_t["element"],
         "master_melody": main_t["element_melody"],
         "main_trekker": main_t["name"],
@@ -570,6 +767,7 @@ def build_priority_list_from_decoded(
 
 class Universal650State:
     # 预设码解码结果（整个任务会话持久化）
+    lang: str = "cn"
     share_code: str = ""
     decoded_preset: dict[str, Any] = {}
     main_trekker: str = ""
@@ -663,6 +861,7 @@ class Universal650State:
         f19_refresh_min_net_coins: int = 1550,
         f19_max_refreshes: int = 1,
     ) -> None:
+        cls.lang = _normalize_lang(decoded_preset.get("lang"))
         cls.share_code = str(decoded_preset.get("code") or "")
         cls.decoded_preset = decoded_preset
         cls.main_trekker = str(decoded_preset.get("main_trekker") or "")
@@ -804,6 +1003,7 @@ class Universal650State:
                 "in_progress": True,
                 "saved_at": time.time(),
                 "saved_at_iso": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "lang": cls.lang,
                 "share_code": cls.share_code,
                 "forbidden_names": sorted(cls.forbidden_names),
                 "run_started_at": cls.run_started_at,
@@ -856,6 +1056,8 @@ class Universal650State:
             logger.debug(f"[自动毕业爬塔] 读取断点快照异常，将忽略旧快照: {exc}")
             return False
         if not isinstance(data, dict) or not data.get("in_progress"):
+            return False
+        if _normalize_lang(data.get("lang")) != cls.lang:
             return False
         if str(data.get("share_code") or "") != cls.share_code:
             return False
@@ -965,6 +1167,7 @@ class Universal650State:
             "schema_version": 1,
             "script": "AutoTowerEX",
             "script_version": U650_SCRIPT_VERSION,
+            "lang": cls.lang,
             "started_at": cls.run_started_at,
             "finished_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
             "outcome": outcome,
@@ -1195,44 +1398,72 @@ def _load_merged_disc_rules() -> tuple[dict[int, dict[str, Any]], dict[str, Any]
             if d.get("id") is not None:
                 did = int(d["id"])
                 if did not in disc_by_id:
-                    disc_by_id[did] = d
+                    disc_by_id[did] = dict(d)
+                elif d.get("names"):
+                    merged_d = dict(disc_by_id[did])
+                    merged_d["names"] = dict(d["names"])
+                    disc_by_id[did] = merged_d
         for k, v in (overlay.get("concerto_groups") or {}).items():
             cg_map.setdefault(str(k), v)
         for k, v in (overlay.get("concerto_names") or {}).items():
-            cn_map.setdefault(str(k), v)
+            ks = str(k)
+            if ks not in cn_map:
+                cn_map[ks] = dict(v)
+            elif isinstance(v, dict) and v.get("names"):
+                merged_cn = dict(cn_map[ks])
+                merged_cn["names"] = dict(v["names"])
+                cn_map[ks] = merged_cn
     except Exception:
         pass
 
     return disc_by_id, cg_map, cn_map
 
 
+def _pick_localized_name(obj: dict[str, Any], lang: str | None = None, fallback: str = "") -> str:
+    lg = _normalize_lang(lang if lang is not None else Universal650State.lang)
+    names = obj.get("names")
+    if isinstance(names, dict) and names.get(lg):
+        return str(names[lg]).strip()
+    if lg == "jp" and obj.get("name_ja"):
+        return str(obj["name_ja"]).strip()
+    return str(obj.get("name_zh") or fallback).strip()
+
+
 def _resolve_disc_from_overlay(text: str, disc_by_id: dict[int, dict[str, Any]]) -> dict[str, Any] | None:
-    """当本体 resolve_disc_name 未收录新秘纹时，从合并后的秘纹表按精确/归一化/相似度匹配."""
-    norm_q = re.sub(r"[\s·•,，。!！?？：:（）()\-_~～「」『』]", "", text or "")
+    """当本体 resolve_disc_name 未收录新秘纹或非简中服识别时，从合并后的 5 语秘纹表按精确/归一化/相似度匹配."""
+    norm_q = re.sub(r"[\s·•,，。!！?？：:（）()\-_~～「」『』'\"’]", "", text or "").lower()
     if not norm_q:
         return None
     best: dict[str, Any] | None = None
     best_score = 0.0
     for d in disc_by_id.values():
-        nm = (d.get("name_zh") or "").strip()
-        norm_nm = re.sub(r"[\s·•,，。!！?？：:（）()\-_~～「」『』]", "", nm)
-        if not norm_nm:
-            continue
-        if norm_q == norm_nm:
-            return d
-        if len(norm_q) >= 2 and (norm_q in norm_nm or norm_nm in norm_q):
-            score = min(len(norm_q), len(norm_nm)) / max(len(norm_q), len(norm_nm)) + 0.15
-        else:
-            score = SequenceMatcher(None, norm_q, norm_nm).ratio()
-        if score > best_score:
-            best_score = score
-            best = d
+        cand_names: list[str] = []
+        if d.get("name_zh"):
+            cand_names.append(str(d["name_zh"]))
+        if d.get("name_ja"):
+            cand_names.append(str(d["name_ja"]))
+        if isinstance(d.get("names"), dict):
+            cand_names.extend(str(v) for v in d["names"].values() if v)
+        for nm in cand_names:
+            norm_nm = re.sub(r"[\s·•,，。!！?？：:（）()\-_~～「」『』'\"’]", "", nm).lower()
+            if not norm_nm:
+                continue
+            if norm_q == norm_nm:
+                return d
+            if len(norm_q) >= 2 and (norm_q in norm_nm or norm_nm in norm_q):
+                score = min(len(norm_q), len(norm_nm)) / max(len(norm_q), len(norm_nm)) + 0.15
+            else:
+                score = SequenceMatcher(None, norm_q, norm_nm).ratio()
+            if score > best_score:
+                best_score = score
+                best = d
     return best if best_score >= 0.72 else None
 
 
-def _build_harmonies_spec_from_disc_ids(disc_ids: list[int]) -> tuple[list[str], list[tuple[str, list[tuple[int, dict[str, int]]]]]]:
-    """根据新版 59 字节预设码中的主位秘纹 ID 查合并秘纹表，解析出秘纹中文名与全部 6 协奏 1~5 级精确阈值."""
+def _build_harmonies_spec_from_disc_ids(disc_ids: list[int], lang: str | None = None) -> tuple[list[str], list[tuple[str, list[tuple[int, dict[str, int]]]]]]:
+    """根据新版 59 字节预设码中的主位秘纹 ID 查合并秘纹表，解析出对应区服秘纹名与全部 6 协奏 1~5 级精确阈值."""
     disc_by_id, cg_map, cn_map = _load_merged_disc_rules()
+    lg = _normalize_lang(lang if lang is not None else Universal650State.lang)
 
     matched_names: list[str] = []
     harmonies_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]] = []
@@ -1242,12 +1473,12 @@ def _build_harmonies_spec_from_disc_ids(disc_ids: list[int]) -> tuple[list[str],
             continue
         seen.add(did)
         disc = disc_by_id[did]
-        matched_names.append((disc.get("name_zh") or str(did)).strip())
+        matched_names.append(_pick_localized_name(disc, lg, fallback=str(did)))
         for gid in disc.get("secondary_group_ids") or []:
             gid_str = str(gid)
             rows = cg_map.get(gid_str) or []
             nm_obj = cn_map.get(gid_str) or {}
-            h_name = (nm_obj.get("name_zh") or f"协奏#{gid}").strip()
+            h_name = _pick_localized_name(nm_obj, lg, fallback=f"协奏#{gid}")
             if rows:
                 lv_rows = [
                     (int(r["level"]), {k: int(v) for k, v in (r.get("need") or {}).items()})
@@ -1257,11 +1488,12 @@ def _build_harmonies_spec_from_disc_ids(disc_ids: list[int]) -> tuple[list[str],
     return matched_names, harmonies_spec
 
 
-def _build_harmonies_spec_from_disc_names(raw_names: list[str]) -> tuple[list[str], list[tuple[str, list[tuple[int, dict[str, int]]]]]]:
-    """通过本体 note_setup_reader.resolve_disc_name + 合并最新秘纹覆盖层，将 3 张主秘纹名解析为全部 6 协奏 1~5 级精确阈值."""
+def _build_harmonies_spec_from_disc_names(raw_names: list[str], lang: str | None = None) -> tuple[list[str], list[tuple[str, list[tuple[int, dict[str, int]]]]]]:
+    """通过本体 note_setup_reader.resolve_disc_name + 合并最新 5 语秘纹覆盖层，将 3 张主秘纹名解析为全部 6 协奏 1~5 级精确阈值."""
     from custom.climb_tower_neural.note_setup_reader import resolve_disc_name
 
     disc_by_id, cg_map, cn_map = _load_merged_disc_rules()
+    lg = _normalize_lang(lang if lang is not None else Universal650State.lang)
 
     matched_names: list[str] = []
     harmonies_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]] = []
@@ -1278,12 +1510,12 @@ def _build_harmonies_spec_from_disc_names(raw_names: list[str]) -> tuple[list[st
         if did in seen_disc_ids:
             continue
         seen_disc_ids.add(did)
-        matched_names.append((disc.get("name_zh") or txt).strip())
+        matched_names.append(_pick_localized_name(disc_by_id.get(int(did), disc), lg, fallback=txt.strip()))
         for gid in disc.get("secondary_group_ids") or []:
             gid_str = str(gid)
             rows = cg_map.get(gid_str) or []
             nm_obj = cn_map.get(gid_str) or {}
-            h_name = (nm_obj.get("name_zh") or f"协奏#{gid}").strip()
+            h_name = _pick_localized_name(nm_obj, lg, fallback=f"协奏#{gid}")
             if rows:
                 lv_rows = [
                     (int(r["level"]), {k: int(v) for k, v in (r.get("need") or {}).items()})
@@ -1351,21 +1583,23 @@ def _discover_concertos_from_setup_image(context: Context, norm_img) -> bool:
 
 
 def _discover_concertos_from_bag_image(context: Context, norm_img) -> bool:
-    """复用本体 note_setup_reader.read_bag_skill_page + note_catalog，
+    """复用本体 note_setup_reader.read_bag_skill_page + 合并 5 语秘纹表，
     从当前已打开的星塔背包截图直接读取 3 张主秘纹与全部协奏 1~5 级精确阈值。"""
     try:
-        from custom.climb_tower_neural.note_catalog import load_rules
         from custom.climb_tower_neural.note_setup_reader import read_bag_skill_page
 
         bag_info = read_bag_skill_page(context, norm_img)
-        rules = load_rules()
-        cg_map = rules.get("concerto_groups") or {}
-        cn_map = rules.get("concerto_names") or {}
+        disc_by_id, cg_map, cn_map = _load_merged_disc_rules()
+        lg = Universal650State.lang
 
-        disc_names = [
-            (d.get("name_zh") or d.get("text") or f"秘纹#{d.get('slot', '?')}").strip()
-            for d in (bag_info.get("main_discs") or [])
-        ]
+        disc_names: list[str] = []
+        for d in (bag_info.get("main_discs") or []):
+            did = d.get("id")
+            if did is not None and int(did) in disc_by_id:
+                disc_names.append(_pick_localized_name(disc_by_id[int(did)], lg, fallback=str(d.get("name_zh") or d.get("text") or "")))
+            else:
+                disc_names.append((d.get("name_zh") or d.get("text") or f"秘纹#{d.get('slot', '?')}").strip())
+
         harmonies_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]] = []
         for card in bag_info.get("concertos") or []:
             gid = card.get("group_id")
@@ -1373,7 +1607,7 @@ def _discover_concertos_from_bag_image(context: Context, norm_img) -> bool:
                 gid_str = str(gid)
                 rows = cg_map.get(gid_str) or cg_map.get(gid) or []
                 nm_obj = cn_map.get(gid_str) or cn_map.get(gid) or {}
-                h_name = (nm_obj.get("name_zh") or f"协奏#{card.get('slot', '?')}").strip()
+                h_name = _pick_localized_name(nm_obj, lg, fallback=f"协奏#{card.get('slot', '?')}")
                 if rows:
                     lv_rows = [
                         (int(r["level"]), {k: int(v) for k, v in (r.get("need") or {}).items()})
@@ -1437,8 +1671,11 @@ def u650_pick_event102_potential(
 ) -> Choice | None:
     if not matched_choices:
         return None
-    assist_choice = next((c for c in matched_choices if "援护" in (c.consequence or "")), None)
-    main_choice = next((c for c in matched_choices if "主控" in (c.consequence or "")), None)
+    kw = LANG_EVENT_KEYWORDS.get(Universal650State.lang) or LANG_EVENT_KEYWORDS["cn"]
+    sup_kws = kw["support"] + ("援护", "援護", "Support", "支援", "지원")
+    main_kws = kw["main"] + ("主控", "Main", "主力", "메인")
+    assist_choice = next((c for c in matched_choices if any(k in (c.consequence or "") for k in sup_kws)), None)
+    main_choice = next((c for c in matched_choices if any(k in (c.consequence or "") for k in main_kws)), None)
     if not assist_choice:
         return main_choice or matched_choices[0]
 
@@ -1497,14 +1734,11 @@ def u650_pick_lowest_core_note(
     has_backbone = any(v >= 2 for v in freq_map.values())
 
     candidates: list[tuple[int, int, int, int, str, Choice]] = []
+    spend_kws = ("消耗", "Spend", "spend", "消費", "소모")
     for ch in matched_choices:
         cons = ch.consequence or ""
-        is_paid = "消耗" in cons
-        matched_id = None
-        for mid, cn in ALL_MELODY_CN_NAMES:
-            if cn in cons:
-                matched_id = mid
-                break
+        is_paid = any(sk in cons for sk in spend_kws)
+        matched_id = _match_melody_in_text(cons)
         if not matched_id or matched_id not in core_set:
             continue
         cur = counts.get(matched_id, 0)
@@ -1526,11 +1760,16 @@ def u650_pick_lowest_core_note(
         return None
     candidates.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
     _, cur_cnt, _, _, best_id, best_choice = candidates[0]
-    m_add = re.search(r"获得\s*(\d+)\s*个", best_choice.consequence or "")
+    cons_best = best_choice.consequence or ""
+    m_add = re.search(r"(?:获得|獲得)\s*(\d+)", cons_best)
+    if not m_add:
+        m_add = re.search(r"(\d+)\s*(?:個獲得|個\s*獲得|개\s*획득|个|個|개)", cons_best)
+    if not m_add:
+        m_add = re.search(r"[×xX]\s*(\d+)\s*$", cons_best.strip())
     add_n = int(m_add.group(1)) if m_add else 0
     if add_n > 0:
         Universal650State.note_counts[best_id] = cur_cnt + add_n
-    logger.info(f"[通用650] 动态核心音符选择 -> 「{best_choice.consequence}」(原{cur_cnt})")
+    logger.info(f"[通用650] 动态核心音符选择 -> 「{cons_best}」(原{cur_cnt})")
     return best_choice
 
 
@@ -1599,8 +1838,18 @@ class Universal650PreparationAction(CustomAction):
             context.tasker.post_stop()
             return False
 
+        # 自动识别当前资源区服（原生台/国际/日/韩资源包会在对话/商店节点注入 lang_type/lang）
+        ev_node_data = context.get_node_data("星塔_节点_进行对话选择_agent") or {}
+        shop_node_data = context.get_node_data("星塔_节点_商店_商店主流程_agent") or {}
+        lang = _normalize_lang(
+            ev_node_data.get("attach", {}).get("lang_type")
+            or shop_node_data.get("attach", {}).get("lang")
+            or attach.get("lang")
+            or "cn"
+        )
+
         try:
-            decoded = decode_share_code(share_code)
+            decoded = decode_share_code(share_code, lang=lang)
             priority_list = build_priority_list_from_decoded(decoded, forbidden=forbidden)
         except Exception as exc:
             logger.error(f"[通用650] 预设码解析失败，任务中止: {exc}")
@@ -1657,9 +1906,17 @@ class Universal650PreparationAction(CustomAction):
 
         Universal650State.generated_priority_list = list(priority_list)
 
-        # 加载事件规则
+        # 加载事件规则（默认跟随当前区服自动选用对应官方语言规则包，缺失时安全回退 CN）
+        cfg_dir = Path(__file__).resolve().parents[2] / "agent_config"
         event_rules_file = str(attach.get("event_rules", "ascension_event_universal650_cn.json"))
-        event_path = (Path(__file__).resolve().parents[2] / "agent_config" / event_rules_file).with_suffix(".json")
+        if lang != "cn" and event_rules_file in (
+            "ascension_event_universal650_cn.json",
+            "ascension_event_universal650_cn",
+        ):
+            localized_file = f"ascension_event_universal650_{lang}.json"
+            if (cfg_dir / localized_file).exists():
+                event_rules_file = localized_file
+        event_path = (cfg_dir / event_rules_file).with_suffix(".json")
         event_rules = AscensionPreparation._load_event_rules(event_path)
         if not event_rules:
             logger.error(f"[通用650] 事件规则加载失败: {event_path}")
@@ -1678,8 +1935,25 @@ class Universal650PreparationAction(CustomAction):
         overrides["星塔_节点_进行对话选择_agent"] = {
             "attach": {
                 "rules": event_rules,
+                "lang_type": lang,
             }
         }
+        if lang == "kr":
+            # 保留韩服原生「星塔_韩服_开启自动前进_agent」跳回节点，防止任务级 pipeline_override 覆盖丢失
+            flow_node = context.get_node_data("星塔_爬塔流程_agent") or {}
+            flow_next = list(
+                flow_node.get("next")
+                or [
+                    "[JumpBack]星塔_点击空白处关闭_agent",
+                    "通用650_检测早退",
+                    "星塔_节点_进入商店_agent",
+                    "[JumpBack]星塔_节点_进入潜能选择_agent",
+                    "[JumpBack]星塔_节点_进入对话_agent",
+                ]
+            )
+            if "[JumpBack]星塔_韩服_开启自动前进_agent" not in flow_next:
+                flow_next.append("[JumpBack]星塔_韩服_开启自动前进_agent")
+            overrides["星塔_爬塔流程_agent"] = {"next": flow_next}
 
         # 按主控属性自动切换属性塔
         tower_info = ELEMENT_TO_TOWER.get(decoded["element"])
@@ -1726,7 +2000,7 @@ class Universal650PreparationAction(CustomAction):
             for t in decoded["trekkers"]
         )
         logger.info(
-            f"[通用650] 初始化完成 | 队伍={team_desc} | 主控属性={decoded['element']} | "
+            f"[通用650] 初始化完成 | 区服={lang} | 事件包={event_rules_file} | 队伍={team_desc} | 主控属性={decoded['element']} | "
             f"模式={'冲大毕业' if god_roll_mode else '常规'} | 12层体检={'开启' if enable_12f_abort else '关闭'} | "
             f"禁抓={sorted(forbidden) or '无'} | 规则数={len(priority_list)}"
         )
@@ -1787,7 +2061,7 @@ class Universal650SelectPartyAction(CustomAction):
         if idx is not None:
             return idx
         try:
-            hits = _ocr_region(context, image, roi=PARTY_TITLE_ROI, expected=[r"队\s*伍\s*[1-6]", r"[1-6]"], threshold=0.5)
+            hits = _ocr_region(context, image, roi=PARTY_TITLE_ROI, expected=_lang_ocr("party_title"), threshold=0.5)
             for hit in hits:
                 m = re.search(r"([1-6])", hit.text or "")
                 if m:
@@ -2746,11 +3020,15 @@ class Universal650AbortAndDecomposeAction(CustomAction):
                 context,
                 img,
                 roi=[150, 220, 980, 460],
-                expected=[r"^放\s*弃$", r"放弃探索", r"放弃速通", r"结束探索", r"^确\s*认$", r"^确\s*定$"],
+                expected=_lang_ocr("modal_give_up") + _lang_ocr("modal_confirm"),
                 threshold=0.55,
             )
             if modal_hits:
-                give_up_hit = next((h for h in modal_hits if "放弃" in h.text or "结束" in h.text), None)
+                give_up_kws = ("放弃", "放棄", "结束", "結束", "give up", "abandon", "撤退", "諦める", "포기")
+                give_up_hit = next(
+                    (h for h in modal_hits if any(k in (h.text or "").lower() for k in give_up_kws)),
+                    None,
+                )
                 hit_use = give_up_hit or modal_hits[0]
                 logger.info(f"[通用650] 点击弹窗按钮: {hit_use.text}")
                 _click_box_center(context, hit_use.box)
@@ -2791,7 +3069,7 @@ class Universal650AbortAndDecomposeAction(CustomAction):
                     context,
                     fresh_img,
                     roi=[450, 15, 380, 75],
-                    expected=[r"获得音符", r"得音符"],
+                    expected=_lang_ocr("note_banner"),
                     threshold=0.6,
                 )
                 if note_banner:
@@ -2837,7 +3115,7 @@ class Universal650AbortAndDecomposeAction(CustomAction):
                         context,
                         img,
                         roi=[30, 615, 190, 75],
-                        expected=[r"已锁", r"已锁定"],
+                        expected=_lang_ocr("locked"),
                         threshold=0.5,
                     )
                     if locked_hits:
@@ -2856,7 +3134,7 @@ class Universal650AbortAndDecomposeAction(CustomAction):
                         context,
                         img,
                         roi=[200, 620, 160, 70],
-                        expected=[r"偏\s*好"],
+                        expected=_lang_ocr("favorite"),
                         threshold=0.55,
                     )
                     if pref_hits:
@@ -2874,7 +3152,7 @@ class Universal650AbortAndDecomposeAction(CustomAction):
                     context,
                     img,
                     roi=[0, 500, 1020, 220],
-                    expected=[r"放弃[纪紀]录", r"放弃保存", r"^分\s*解$", r"分解[纪紀]录", r"解散[纪紀]录"],
+                    expected=_lang_ocr("decomp"),
                     threshold=0.5,
                 )
                 if decomp:
@@ -2909,7 +3187,7 @@ class Universal650AbortAndDecomposeAction(CustomAction):
                     context,
                     image,
                     roi=[1100, 630, 180, 85],
-                    expected=[r"自动前进中"],
+                    expected=_lang_ocr("auto_running"),
                     threshold=0.65,
                 )
                 if not ocr_hits:
@@ -2932,7 +3210,7 @@ class Universal650AbortAndDecomposeAction(CustomAction):
             context,
             image,
             roi=[1100, 630, 180, 85],
-            expected=[r"^自动前进$"],
+            expected=_lang_ocr("auto_paused"),
             threshold=0.7,
         )
         return bool(stopped_ocr)
@@ -2946,7 +3224,7 @@ class Universal650AbortAndDecomposeAction(CustomAction):
                 context,
                 image,
                 roi=[300, 300, 420, 80],
-                expected=[r"协奏技能可通过收集音符"],
+                expected=_lang_ocr("bag_tip"),
                 threshold=0.6,
             )
         if (bag_title and bag_title.hit) or bag_tip:
@@ -2965,7 +3243,7 @@ class Universal650AbortAndDecomposeAction(CustomAction):
             context,
             image,
             roi=[1100, 650, 180, 70],
-            expected=[r"下一条", r"跳过"],
+            expected=_lang_ocr("next_skip"),
             threshold=0.65,
         )
         if next_line:
@@ -2995,7 +3273,7 @@ class Universal650AbortAndDecomposeAction(CustomAction):
             context,
             image,
             roi=[0, 520, 1020, 200],
-            expected=[r"^分\s*解$", r"放弃[纪紀]录", r"放弃保存"],
+            expected=_lang_ocr("decomp"),
             threshold=0.55,
         )
         return bool(decomp)
@@ -3010,7 +3288,7 @@ class Universal650AbortAndDecomposeAction(CustomAction):
             context,
             image,
             roi=[300, 320, 760, 300],
-            expected=[r"^确\s*认$", r"^确\s*定$", r"^分\s*解$", r"确认分解", r"确认放弃", r"确认销毁"],
+            expected=_lang_ocr("modal_confirm"),
             threshold=0.58,
         )
         if ocr_hits:
@@ -3104,7 +3382,7 @@ class Universal650RecordLogAction(CustomAction):
             context,
             image,
             roi=[835, 45, 400, 60],
-            expected=[r"秘[纹紋]技能"],
+            expected=_lang_ocr("disc_skills_tab"),
             threshold=0.55,
         )
         if tab_hits:
@@ -3334,7 +3612,11 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
                     n_lo, n_hi, l_lo, l_hi = 352.0, 394.0, 394.0, 427.0
                 else:
                     n_lo, n_hi, l_lo, l_hi = 388.0, 429.0, 429.0, 462.0
-                if n_lo <= cy <= n_hi and not txt.startswith("等级") and not re.match(r"^[lL][vV]\.?\s*\d", txt):
+                if (
+                    n_lo <= cy <= n_hi
+                    and not txt.startswith(("等级", "等級", "レベル"))
+                    and not re.match(r"^[lL][vV]\.?\s*\d", txt)
+                ):
                     name_chunks[card_idx].append((by, bx, txt))
                 elif l_lo < cy <= l_hi:
                     level_chunks[card_idx].append((by, bx, txt))
@@ -3358,7 +3640,13 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
         self.data.parsed_priority_list = self._parse_priority_raw_list(
             self.data.params.priority_list, State.owned_potentials
         )
-        if self.data.potential_count != 3 or self.screen is None or getattr(self.screen, "image", None) is None:
+        # 国际服(英文多行断词)与韩服(专用 KoreanPotentialInteractor)直接走原生逐卡识别，避免宽幅单行截断
+        if (
+            Universal650State.lang in ("en", "kr")
+            or self.data.potential_count != 3
+            or self.screen is None
+            or getattr(self.screen, "image", None) is None
+        ):
             self._update_names()
             self._update_levels()
             return
@@ -3377,8 +3665,9 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
         base_name_rois = self.data.core_potential_name_rois if self.data.core_potential else self.data.general_potential_name_rois
         adj_name_rois = self._get_adjusted_rois(base_name_rois)
         adj_level_rois = None if self.data.core_potential else self._get_adjusted_rois(self.data.general_potential_level_rois)
+        max_fast_len = 14 if Universal650State.lang == "jp" else 8
         for i in range(3):
-            if 2 <= len(names[i]) <= 8:
+            if 2 <= len(names[i]) <= max_fast_len:
                 self.data.potentials[i].name = names[i]
             else:
                 self.data.potentials[i].name = self.screen.get_potential_name(adj_name_rois[i])

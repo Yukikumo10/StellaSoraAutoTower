@@ -12,6 +12,10 @@ FILES_DIR = PACK_DIR / "files"
 
 MANAGED_REL_FILES = [
     "agent/agent_config/ascension_event_universal650_cn.json",
+    "agent/agent_config/ascension_event_universal650_tw.json",
+    "agent/agent_config/ascension_event_universal650_en.json",
+    "agent/agent_config/ascension_event_universal650_jp.json",
+    "agent/agent_config/ascension_event_universal650_kr.json",
     "agent/agent_config/tower8_trekker_catalog.json",
     "agent/custom/climb_tower/universal_650_script.py",
     "resource/base/pipeline/climb_tower/climb_tower_universal650.json",

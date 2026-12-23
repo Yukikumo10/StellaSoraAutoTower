@@ -22,6 +22,19 @@ DEFAULT_BASES: tuple[str, ...] = (
     "https://cdn.jsdelivr.net/gh/Hiro420/StellaSoraData@main/CN",
 )
 
+I18N_REGION_SUBPATHS: dict[str, str] = {
+    "tw": "TW/language/zh_TW",
+    "en": "EN/language/en_US",
+    "jp": "JP/language/ja_JP",
+    "kr": "KR/language/ko_KR",
+}
+
+I18N_FILES: tuple[str, ...] = (
+    "Character.json",
+    "Item.json",
+    "SecondarySkill.json",
+)
+
 REQUIRED_REL_FILES: tuple[str, ...] = (
     "bin/Disc.json",
     "bin/SecondarySkill.json",
@@ -92,21 +105,70 @@ def _load_cn_tables(local_cn: Path | None, custom_base: str | None) -> dict[str,
     return tables
 
 
+def _load_i18n_tables(
+    local_i18n: Path | None,
+    custom_base: str | None,
+    include_remote: bool = True,
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """加载多区服 (tw/en/jp/kr) 旅人/潜能/秘纹/协奏官方名称表（单项失败静默降级回退 CN）."""
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    if local_i18n is not None and local_i18n.exists():
+        for lang in I18N_REGION_SUBPATHS:
+            ld = local_i18n / lang
+            if not ld.exists():
+                continue
+            lang_data: dict[str, dict[str, Any]] = {}
+            for fn in I18N_FILES:
+                fp = ld / fn
+                if fp.exists():
+                    lang_data[fn] = json.loads(fp.read_text(encoding="utf-8"))
+            if len(lang_data) == len(I18N_FILES):
+                out[lang] = lang_data
+        return out
+
+    if not include_remote:
+        return out
+
+    root_bases: list[str] = []
+    if custom_base:
+        cb = custom_base.rstrip("/")
+        root_bases.append(cb[:-3] if cb.endswith("/CN") else cb)
+    root_bases.extend([
+        "https://raw.githubusercontent.com/Hiro420/StellaSoraData/main",
+        "https://cdn.jsdelivr.net/gh/Hiro420/StellaSoraData@main",
+    ])
+    for lang, sub in I18N_REGION_SUBPATHS.items():
+        lang_data = {}
+        ok = True
+        for fn in I18N_FILES:
+            try:
+                lang_data[fn] = _fetch_json(f"{sub}/{fn}", root_bases, timeout=20)
+            except Exception as exc:
+                print(f"  [提示] 跳过 {lang}/{fn} 多语表拉取({exc})")
+                ok = False
+                break
+        if ok:
+            out[lang] = lang_data
+    return out
+
+
 def _build_disc_data(
     disc_bin: dict[str, Any],
     sec_bin: dict[str, Any],
     item_zh: dict[str, Any],
     sec_zh: dict[str, Any],
-) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, dict[str, str]]]:
+    i18n_tables: dict[str, dict[str, dict[str, Any]]] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]]]:
     sec_by_group: dict[int, list[dict[str, Any]]] = {}
     for s in sec_bin.values():
         gid = s.get("GroupId")
         if gid:
             sec_by_group.setdefault(int(gid), []).append(s)
 
+    i18n_tables = i18n_tables or {}
     discs: list[dict[str, Any]] = []
     concerto_groups: dict[str, list[dict[str, Any]]] = {}
-    concerto_names: dict[str, dict[str, str]] = {}
+    concerto_names: dict[str, dict[str, Any]] = {}
 
     for did_str, d in sorted(disc_bin.items(), key=lambda kv: int(kv[0])):
         did = int(did_str)
@@ -120,7 +182,15 @@ def _build_disc_data(
             for g in (d.get("SecondarySkillGroupId1", 0), d.get("SecondarySkillGroupId2", 0))
             if g
         ]
-        discs.append({"id": did, "name_zh": nm, "secondary_group_ids": gids})
+        names_map: dict[str, str] = {"cn": nm}
+        for lang, ldata in i18n_tables.items():
+            lnm = str((ldata.get("Item.json") or {}).get(f"Item.{did}.1", "")).strip()
+            if lnm:
+                names_map[lang] = lnm
+        disc_entry: dict[str, Any] = {"id": did, "name_zh": nm, "secondary_group_ids": gids}
+        if len(names_map) > 1:
+            disc_entry["names"] = names_map
+        discs.append(disc_entry)
         for gid in gids:
             gid_s = str(gid)
             rows = sorted(sec_by_group.get(gid, []), key=lambda x: int(x.get("Level", 0)))
@@ -138,8 +208,17 @@ def _build_disc_data(
                 }
                 for r in rows
             ]
-            hname = str(sec_zh.get(rows[0].get("Name", ""), f"协奏#{gid}")).strip()
-            concerto_names[gid_s] = {"name_zh": hname}
+            name_key = rows[0].get("Name", "")
+            hname = str(sec_zh.get(name_key, f"协奏#{gid}")).strip()
+            h_names_map: dict[str, str] = {"cn": hname}
+            for lang, ldata in i18n_tables.items():
+                lh = str((ldata.get("SecondarySkill.json") or {}).get(name_key, "")).strip()
+                if lh:
+                    h_names_map[lang] = lh
+            cn_entry: dict[str, Any] = {"name_zh": hname}
+            if len(h_names_map) > 1:
+                cn_entry["names"] = h_names_map
+            concerto_names[gid_s] = cn_entry
 
     return discs, concerto_groups, concerto_names
 
@@ -193,13 +272,15 @@ def _update_trekker_catalog(
     item_zh: dict[str, Any],
     all_discs: list[dict[str, Any]],
     concerto_groups: dict[str, list[dict[str, Any]]],
-    concerto_names: dict[str, dict[str, str]],
+    concerto_names: dict[str, dict[str, Any]],
+    i18n_tables: dict[str, dict[str, dict[str, Any]]] | None = None,
 ) -> tuple[list[tuple[int, str, str]], int, int]:
     if tcat_path.exists():
         tcat = json.loads(tcat_path.read_text(encoding="utf-8"))
     else:
         tcat = {"version": "cn", "trekkers": {}}
 
+    i18n_tables = i18n_tables or {}
     trekkers = tcat.setdefault("trekkers", {})
     added_chars: list[tuple[int, str, str]] = []
 
@@ -212,7 +293,8 @@ def _update_trekker_catalog(
             continue
         cp = cp_bin[cid_str]
         elem, mel = EET_MAP[eet]
-        nm = str(char_zh.get(c.get("Name", ""), "")).strip()
+        char_name_key = c.get("Name", "")
+        nm = str(char_zh.get(char_name_key, "")).strip()
         if not nm:
             continue
         m_core_ids = cp.get("MasterSpecificPotentialIds", [])
@@ -227,8 +309,24 @@ def _update_trekker_catalog(
         a_cores = [str(item_zh[f"Item.{p}.1"]).strip() for p in a_core_ids]
         m_norms = [str(item_zh[f"Item.{p}.1"]).strip() for p in m_norm_ids]
         a_norms = [str(item_zh[f"Item.{p}.1"]).strip() for p in a_norm_ids]
+
+        i18n_block: dict[str, dict[str, Any]] = {}
+        for lang, ldata in i18n_tables.items():
+            l_char = ldata.get("Character.json") or {}
+            l_item = ldata.get("Item.json") or {}
+            lnm = str(l_char.get(char_name_key, "")).strip()
+            if not lnm or not all(f"Item.{p}.1" in l_item for p in all_pids):
+                continue
+            i18n_block[lang] = {
+                "name": lnm,
+                "master_cores": [str(l_item[f"Item.{p}.1"]).strip() for p in m_core_ids],
+                "assist_cores": [str(l_item[f"Item.{p}.1"]).strip() for p in a_core_ids],
+                "master_normals": [str(l_item[f"Item.{p}.1"]).strip() for p in m_norm_ids],
+                "assist_normals": [str(l_item[f"Item.{p}.1"]).strip() for p in a_norm_ids],
+            }
+
         is_new = cid_str not in trekkers
-        trekkers[cid_str] = {
+        entry_t: dict[str, Any] = {
             "id": cid,
             "name": nm,
             "eet": eet,
@@ -239,6 +337,9 @@ def _update_trekker_catalog(
             "master_normals": m_norms,
             "assist_normals": a_norms,
         }
+        if i18n_block:
+            entry_t["i18n"] = i18n_block
+        trekkers[cid_str] = entry_t
         if is_new:
             added_chars.append((cid, nm, elem))
 
@@ -258,7 +359,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="从 Hiro420/StellaSoraData 在线更新 MaaStellaSora 角色与秘纹底表。")
     ap.add_argument("--target", required=True, help="MaaStellaSora 根目录路径（含 interface.json）")
     ap.add_argument("--local-cn", default=None, help="可选：本地已解包的 CN 目录路径（含 bin/ 与 language/zh_CN/）")
+    ap.add_argument("--local-i18n", default=None, help="可选：本地多语目录路径（含 tw/en/jp/kr 子目录）")
     ap.add_argument("--base-url", default=None, help="可选：自定义上游镜像前缀（如 GitHub 代理地址）")
+    ap.add_argument("--skip-i18n", action="store_true", help="仅更新国服简中底表，不拉取台/国际/日/韩多语表")
     ap.add_argument("--skip-note-rules", action="store_true", help="仅更新插件底表，不修改本体 note_rules.json")
     args = ap.parse_args()
 
@@ -267,13 +370,18 @@ def main() -> None:
         raise SystemExit(f"[错误] 目标目录下未找到 interface.json: {target}")
 
     local_cn = Path(args.local_cn).resolve() if args.local_cn else None
+    local_i18n = Path(args.local_i18n).resolve() if args.local_i18n else None
     tables = _load_cn_tables(local_cn, args.base_url)
+    i18n_tables = {} if args.skip_i18n else _load_i18n_tables(
+        local_i18n, args.base_url, include_remote=(local_cn is None)
+    )
 
     all_discs, concerto_groups, concerto_names = _build_disc_data(
         tables["bin/Disc.json"],
         tables["bin/SecondarySkill.json"],
         tables["language/zh_CN/Item.json"],
         tables["language/zh_CN/SecondarySkill.json"],
+        i18n_tables=i18n_tables,
     )
 
     tcat_path = target / "agent" / "agent_config" / "tower8_trekker_catalog.json"
@@ -286,8 +394,10 @@ def main() -> None:
         all_discs,
         concerto_groups,
         concerto_names,
+        i18n_tables=i18n_tables,
     )
-    print(f"[完成] 已更新插件底表 tower8_trekker_catalog.json：共 {total_chars} 位旅人、{total_sec_discs} 张带协奏秘纹")
+    i18n_str = "/".join(["cn"] + sorted(i18n_tables.keys()))
+    print(f"[完成] 已更新插件底表 tower8_trekker_catalog.json：共 {total_chars} 位旅人、{total_sec_discs} 张带协奏秘纹（语言={i18n_str}）")
     if added_chars:
         print("  新增旅人：" + "、".join(f"{nm}({elem}, ID={cid})" for cid, nm, elem in added_chars))
     else:
