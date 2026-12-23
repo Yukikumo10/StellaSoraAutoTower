@@ -799,6 +799,7 @@ class Universal650State:
     base_note_tier: int = 2
     effective_note_tier: int = 2
     effective_note_tier_reason: str = "base"
+    event_note_tier: int | None = None
     shop_tier_locked_on_page: bool = False
     shop_f19_refreshes_done: int = 0
     bag_notes_verified: bool = False
@@ -973,6 +974,7 @@ class Universal650State:
         cls.base_note_tier = _compute_base_note_tier()
         cls.effective_note_tier = _initial_effective_note_tier(cls.base_note_tier)
         cls.effective_note_tier_reason = "init"
+        cls.event_note_tier = None
         cls.enhance_plus2_count = 0
         cls.new_plus3_count = 0
         cls.note_counts = dict(cls.starting_note_counts)
@@ -1042,6 +1044,8 @@ class Universal650State:
                 "harmonies_spec": harmonies_snap,
                 "checkpoint_12f_record": cls.checkpoint_12f_record,
                 "potentials_reliable": bool(cls.potentials_reliable),
+                "resumed_without_checkpoint": bool(cls.resumed_without_checkpoint),
+                "event_note_tier": cls.event_note_tier,
                 "run_trace": list(cls.run_trace[-200:]),
                 "owned_potentials": pots_snap,
             }
@@ -1165,13 +1169,19 @@ class Universal650State:
             State.owned_potentials.potentials = restored_pots
 
         cls.resumed_from_checkpoint = True
-        cls.resumed_without_checkpoint = False
+        cls.resumed_without_checkpoint = bool(data.get("resumed_without_checkpoint", False))
         cls.potentials_reliable = bool(data.get("potentials_reliable", True))
         cls.bag_notes_verified = False
         cls.verified_note_ids = set()
-        eff_t, eff_reason, _ = _resolve_effective_note_tier(data=None, in_shop=False)
-        cls.effective_note_tier = eff_t
-        cls.effective_note_tier_reason = f"resume:{eff_reason}"
+        raw_ev_tier = data.get("event_note_tier")
+        if raw_ev_tier is not None and int(raw_ev_tier) in NOTE_WEIGHT_PROFILES:
+            cls.event_note_tier = int(raw_ev_tier)
+            cls.effective_note_tier = cls.event_note_tier
+            cls.effective_note_tier_reason = "resume:event_tier"
+        else:
+            cls.event_note_tier = None
+            cls.effective_note_tier = _initial_effective_note_tier(cls.base_note_tier)
+            cls.effective_note_tier_reason = "resume:base"
         return True
 
     @classmethod
@@ -2424,7 +2434,7 @@ def _evaluate_12f_checkpoint_universal(
         reasons.append(f"误抓禁抓陷阱卡({', '.join(forbidden_hit)})")
     if len(junk_cards) > Universal650State.f12_max_junk_cards:
         reasons.append(f"废卡污染({len(junk_cards)}张: {', '.join(junk_cards)})")
-    if State.owned_potentials and core_grabs < eff_min_grabs:
+    if Universal650State.potentials_reliable and State.owned_potentials and core_grabs < eff_min_grabs:
         reasons.append(f"有效核心进度过低({core_grabs}<{eff_min_grabs}抓)")
     if 0 <= coins < Universal650State.f12_min_coins:
         reasons.append(f"金币过少({coins}<{Universal650State.f12_min_coins})")
@@ -2669,7 +2679,7 @@ def _get_stage_baseline_d(
         base_d = float(NOTE_TIER_POST_SHOP_BASELINE_D[(build_key, shop_visits)])
     else:
         return None
-    if in_shop and not enhanced_this_shop and data is not None:
+    if in_shop and data is not None and int(getattr(data, "enhance_error", 0) or 0) == 0:
         enh_cnt = min(4, max(0, int(getattr(data, "total_enhancement_count", 0) or 0)))
         if enh_cnt > 0:
             per_enh = 1.35 if Universal650State.enhance_plus2_count < 5 else 1.0
@@ -2760,8 +2770,9 @@ def _resolve_effective_note_tier(
 
 
 def _get_event_note_profile() -> NoteWeightProfile:
-    """事件节点 (Event 103 / 108) 严格沿用最近一次可信有效档位（未进过店时为初始基础档），绝不拿过期楼层基准现场重判或改写档位."""
-    tier = Universal650State.effective_note_tier
+    """事件节点 (Event 103 / 108) 严格沿用最近一次可信离店档位（未离店或旧快照无值时用初始基础档），绝不拿过期楼层基准现场重判或改写档位."""
+    st = Universal650State
+    tier = st.event_note_tier if st.event_note_tier is not None else _initial_effective_note_tier(st.base_note_tier)
     return NOTE_WEIGHT_PROFILES.get(tier, NOTE_WEIGHT_PROFILES[2])
 
 
@@ -3555,11 +3566,12 @@ class Universal650ShopAction(CustomAction):
             },
         )
         interactor.back_to_main_page()
-        # 离店后按最终潜能状态刷新一次有效档位，供后续事件节点 (Event 103/108) 沿用
+        # 离店后按最终潜能状态刷新并固化事件档位，供后续事件节点 (Event 103/108) 及断点续行稳定沿用
         Universal650State.shop_tier_locked_on_page = False
         eff_t, eff_reason, _ = _resolve_effective_note_tier(data=None, in_shop=False)
         Universal650State.effective_note_tier = eff_t
         Universal650State.effective_note_tier_reason = f"post_shop:{eff_reason}"
+        Universal650State.event_note_tier = eff_t
         Universal650State.save_checkpoint()
         return not interactor.context.tasker.stopping
 
