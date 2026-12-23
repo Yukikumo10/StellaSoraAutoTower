@@ -152,6 +152,14 @@
                         "buy_melody_at_final_only": false
                     }
                 },
+                "星塔_节点_商店_离开商店_agent": {
+                    "action": {
+                        "type": "Custom",
+                        "param": {
+                            "custom_action": "u650_leave_shop"
+                        }
+                    }
+                },
                 "星塔_记录界面_读取数值_agent": {
                     "action": {
                         "type": "Custom",

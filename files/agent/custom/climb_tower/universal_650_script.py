@@ -836,6 +836,8 @@ class Universal650State:
     abort_reason: str = ""
     aborted_this_run: bool = False
     shop_visits: int = 0
+    shop_stage: str = "idle"       # idle=已确认离店/未进店, in_shop=正在店内购物/强化, pending_exit=购物结束待点上楼离开
+    shop_visit_type: str = ""      # 当前/待离开商店类型: "" | "regular" | "final"
     f19_refreshes_used: int = 0
     enhance_plus2_count: int = 0
     new_plus3_count: int = 0
@@ -968,6 +970,8 @@ class Universal650State:
         cls.abort_reason = ""
         cls.aborted_this_run = False
         cls.shop_visits = 0
+        cls.shop_stage = "idle"
+        cls.shop_visit_type = ""
         cls.f19_refreshes_used = 0
         cls.shop_f19_refreshes_done = 0
         cls.shop_tier_locked_on_page = False
@@ -988,6 +992,15 @@ class Universal650State:
         cls.potentials_reliable = True
         cls.bag_notes_verified = False
         cls.verified_note_ids = set()
+
+    @classmethod
+    def confirm_shop_exited(cls, *, save: bool = False) -> None:
+        """确认已离开当前商店进入下一层，清空商店停留状态（保留已固化的离店 event_note_tier）."""
+        if cls.shop_stage != "idle" or cls.shop_visit_type:
+            cls.shop_stage = "idle"
+            cls.shop_visit_type = ""
+            if save:
+                cls.save_checkpoint()
 
     @classmethod
     def checkpoint_path(cls) -> Path:
@@ -1034,6 +1047,8 @@ class Universal650State:
                 "gamble_650_won": cls.gamble_650_won,
                 "gamble_650_resolved": cls.gamble_650_resolved,
                 "shop_visits": cls.shop_visits,
+                "shop_stage": cls.shop_stage,
+                "shop_visit_type": cls.shop_visit_type,
                 "f19_refreshes_used": cls.f19_refreshes_used,
                 "enhance_plus2_count": cls.enhance_plus2_count,
                 "new_plus3_count": cls.new_plus3_count,
@@ -1099,7 +1114,12 @@ class Universal650State:
         cls.gamble_650_won = bool(data.get("gamble_650_won", False))
         cls.gamble_650_resolved = bool(data.get("gamble_650_resolved", False))
         cls.shop_visits = max(0, int(data.get("shop_visits", 0)))
+        raw_stage = data.get("shop_stage")
+        cls.shop_stage = raw_stage if raw_stage in ("idle", "in_shop", "pending_exit") else "idle"
+        raw_vtype = data.get("shop_visit_type")
+        cls.shop_visit_type = raw_vtype if raw_vtype in ("", "regular", "final") else ""
         cls.f19_refreshes_used = max(0, int(data.get("f19_refreshes_used", 0)))
+        cls.shop_f19_refreshes_done = cls.f19_refreshes_used
         cls.enhance_plus2_count = max(0, int(data.get("enhance_plus2_count", 0)))
         cls.new_plus3_count = max(0, int(data.get("new_plus3_count", 0)))
         cls.starting_note_counts = {
@@ -1169,19 +1189,31 @@ class Universal650State:
             State.owned_potentials.potentials = restored_pots
 
         cls.resumed_from_checkpoint = True
-        cls.resumed_without_checkpoint = bool(data.get("resumed_without_checkpoint", False))
         cls.potentials_reliable = bool(data.get("potentials_reliable", True))
+        if "resumed_without_checkpoint" in data:
+            cls.resumed_without_checkpoint = bool(data["resumed_without_checkpoint"])
+        else:
+            # 兼容 070d19a 旧快照：缺该字段、潜能清单明确不可信且尚未进店时，恢复待首次进店校准状态
+            cls.resumed_without_checkpoint = (not cls.potentials_reliable) and (cls.shop_visits == 0)
         cls.bag_notes_verified = False
         cls.verified_note_ids = set()
-        raw_ev_tier = data.get("event_note_tier")
-        if raw_ev_tier is not None and int(raw_ev_tier) in NOTE_WEIGHT_PROFILES:
-            cls.event_note_tier = int(raw_ev_tier)
-            cls.effective_note_tier = cls.event_note_tier
-            cls.effective_note_tier_reason = "resume:event_tier"
-        else:
+        if "event_note_tier" not in data or data["event_note_tier"] is None:
             cls.event_note_tier = None
             cls.effective_note_tier = _initial_effective_note_tier(cls.base_note_tier)
             cls.effective_note_tier_reason = "resume:base"
+        else:
+            parsed_ev_tier = _parse_valid_note_tier(data["event_note_tier"])
+            if parsed_ev_tier is not None:
+                cls.event_note_tier = parsed_ev_tier
+                cls.effective_note_tier = parsed_ev_tier
+                cls.effective_note_tier_reason = "resume:event_tier"
+            else:
+                logger.warning(
+                    f"[自动毕业爬塔] 断点快照中 event_note_tier={data['event_note_tier']!r} 非法，已回退初始基础档"
+                )
+                cls.event_note_tier = None
+                cls.effective_note_tier = _initial_effective_note_tier(cls.base_note_tier)
+                cls.effective_note_tier_reason = "resume:invalid_event_tier_fallback"
         return True
 
     @classmethod
@@ -2590,6 +2622,13 @@ NOTE_TIER_POST_SHOP_BASELINE_D: dict[tuple[tuple[str, tuple[int, ...]], int], fl
 }
 
 
+def _parse_valid_note_tier(raw: Any) -> int | None:
+    """严格校验持久化档位：仅接受有效档位表内的非布尔整数 (0..4)，拒绝 bool / float / str / dict / 越界值."""
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None
+    return raw if raw in NOTE_WEIGHT_PROFILES else None
+
+
 def _current_build_key() -> tuple[str, tuple[int, ...]]:
     """构造当前预设的构筑签名 (主控属性, (主控Lv6核数, 援护1Lv6核数, 援护2Lv6核数))."""
     st = Universal650State
@@ -3166,12 +3205,14 @@ class Universal650ShopHandler(ShopHandler):
     def __init__(self, interactor: ShopInteractor, data):
         super().__init__(interactor, data)
         self.bag_notes_verified: bool = False
-        self.f19_refreshes_done: int = 0
+        self.f19_refreshes_done: int = (
+            int(Universal650State.f19_refreshes_used) if Universal650State.shop_visits == 3 else 0
+        )
         self.enhanced_this_shop: bool = False
         self.page_index: int = 0
         self._page_tier: int | None = None
         self._page_pot_sig: tuple[tuple[str, int], ...] | None = None
-        Universal650State.shop_f19_refreshes_done = 0
+        Universal650State.shop_f19_refreshes_done = self.f19_refreshes_done
         Universal650State.shop_tier_locked_on_page = False
         Universal650State.bag_notes_verified = False
         Universal650State.verified_note_ids = set()
@@ -3307,9 +3348,12 @@ class Universal650ShopHandler(ShopHandler):
 
     def refresh(self):
         super().refresh()
-        if self.data.shop_type == "regular" and Universal650State.shop_visits == 3:
+        stopping = bool(self.interactor and self.interactor.context.tasker.stopping)
+        if not stopping and self.data.shop_type == "regular" and Universal650State.shop_visits == 3:
             self.f19_refreshes_done += 1
+            Universal650State.f19_refreshes_used = self.f19_refreshes_done
             Universal650State.shop_f19_refreshes_done = self.f19_refreshes_done
+            Universal650State.save_checkpoint()
         self._page_tier = None
         Universal650State.shop_tier_locked_on_page = False
 
@@ -3456,7 +3500,28 @@ class Universal650ShopAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         interactor = ShopInteractor(context)
         shop_type = interactor.check_shop_type()
-        Universal650State.shop_visits += 1
+        prev_stage = Universal650State.shop_stage
+        reentering_same_shop = (
+            prev_stage in ("in_shop", "pending_exit")
+            and Universal650State.shop_visit_type == shop_type
+            and Universal650State.shop_visits > 0
+        )
+
+        # 上次已完成本店购物与强化、尚未点「上楼/离开星塔」前中断：重入同一商店直接放行离开，绝不重复计层
+        if reentering_same_shop and prev_stage == "pending_exit":
+            context.override_pipeline({U650_SHOP_ABORT_NODE: {"enabled": False}})
+            logger.info(
+                f"[通用650] 检测到第 {Universal650State.shop_visits} 店({shop_type})已完成购物待离开，跳过重复计次并直接离开商店"
+            )
+            return not context.tasker.stopping
+
+        if not reentering_same_shop:
+            Universal650State.shop_visits += 1
+        else:
+            logger.info(
+                f"[通用650] 断点续行重入同一商店(第 {Universal650State.shop_visits} 店, {shop_type})，"
+                f"保持访问序号与 19F 已用刷新={Universal650State.f19_refreshes_used}"
+            )
         coins_before = interactor.get_current_coin()
 
         cold_resume_shop = Universal650State.resumed_without_checkpoint
@@ -3474,10 +3539,11 @@ class Universal650ShopAction(CustomAction):
                 Universal650State.gamble_650_won = True
                 Universal650State.gamble_650_resolved = True
 
-        # 5F 未命中/未遇 650 跳过购物直接早退分解（无快照塔内冷启动续行时不误杀）
+        # 5F 未命中/未遇 650 跳过购物直接早退分解（无快照塔内冷启动续行或同店重入时不误杀）
         if (
             Universal650State.enable_650_abort
             and not cold_resume_shop
+            and not reentering_same_shop
             and shop_type == "regular"
             and Universal650State.shop_visits == 1
             and not Universal650State.gamble_650_won
@@ -3506,10 +3572,11 @@ class Universal650ShopAction(CustomAction):
             )
             Universal650State.save_checkpoint()
 
-        # 12F 商店进店天谴体检熔断（无 19F 终审，过 12F 全部打完 20F；冷启动续行当前店不误杀）
+        # 12F 商店进店天谴体检熔断（无 19F 终审，过 12F 全部打完 20F；冷启动续行或同店重入时不误杀）
         if (
             Universal650State.enable_12f_abort
             and not cold_resume_shop
+            and not reentering_same_shop
             and shop_type == "regular"
             and Universal650State.shop_visits == 2
         ):
@@ -3539,6 +3606,11 @@ class Universal650ShopAction(CustomAction):
                 f"废卡={len(metrics['junk_cards'])}张 | 核心音符={metrics['core_note_sum']}枚 -> 继续冲刺20层"
             )
 
+        # 标记正式进入本店购物阶段并落盘，确保店内任意时点中断重启重入同一商店均不会重复计层
+        Universal650State.shop_stage = "in_shop"
+        Universal650State.shop_visit_type = shop_type
+        Universal650State.save_checkpoint()
+
         shop_refreshes = 0
         shop_bought: list[dict[str, Any]] = []
         while not interactor.context.tasker.stopping:
@@ -3548,11 +3620,23 @@ class Universal650ShopAction(CustomAction):
             for it in handler.data.items:
                 if it.bought and id(it) not in pre_bought:
                     shop_bought.append({"item": it.display_name or it.internal_name, "qty": it.quantity, "price": it.price})
-            if not handler.can_afford_refresh():
+            if interactor.context.tasker.stopping or not handler.can_afford_refresh():
                 break
             handler.refresh()
             shop_refreshes += 1
+
+        # 若购物期间收到任务停止请求：保留 shop_stage="in_shop" 不提交离店档位，重入同店可继续完成购物与强化
+        if interactor.context.tasker.stopping:
+            Universal650State.shop_tier_locked_on_page = False
+            Universal650State.save_checkpoint()
+            return False
+
         handler.enhance_all()
+        if interactor.context.tasker.stopping:
+            Universal650State.shop_tier_locked_on_page = False
+            Universal650State.save_checkpoint()
+            return False
+
         Universal650State.trace_add(
             "shop",
             {
@@ -3566,14 +3650,27 @@ class Universal650ShopAction(CustomAction):
             },
         )
         interactor.back_to_main_page()
-        # 离店后按最终潜能状态刷新并固化事件档位，供后续事件节点 (Event 103/108) 及断点续行稳定沿用
+        # 购物与强化完整结束，回到商店主界面待离开：固化离店事件档位，标记 pending_exit 等待离开动作确认
         Universal650State.shop_tier_locked_on_page = False
         eff_t, eff_reason, _ = _resolve_effective_note_tier(data=None, in_shop=False)
         Universal650State.effective_note_tier = eff_t
         Universal650State.effective_note_tier_reason = f"post_shop:{eff_reason}"
         Universal650State.event_note_tier = eff_t
+        Universal650State.shop_stage = "pending_exit"
+        Universal650State.shop_visit_type = shop_type
         Universal650State.save_checkpoint()
-        return not interactor.context.tasker.stopping
+        return True
+
+
+@AgentServer.custom_action("u650_leave_shop")
+class Universal650LeaveShopAction(CustomAction):
+    """点击「上楼」离开商店并正式确认本次商店访问已结束，重置 shop_stage 为 idle."""
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        if argv.box:
+            _click_box_center(context, argv.box)
+        Universal650State.confirm_shop_exited(save=True)
+        return True
 
 
 def _infer_cold_resume_shop_visit(coins_before: int) -> int:
@@ -4642,7 +4739,11 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
 
     def cache_potential_data(self, potential):
         super().cache_potential_data(potential)
-        if self.data.params.potential_source == "enhance":
+        pot_src = getattr(self.data.params, "potential_source", "")
+        if pot_src not in ("drink", "specified_drink", "enhance"):
+            # 非商店来源的正常选潜能意味着已离开上一间商店进入后续楼层
+            Universal650State.confirm_shop_exited()
+        if pot_src == "enhance":
             if any(p.level_span >= 2 for p in self.data.potentials):
                 Universal650State.enhance_plus2_count += 1
         elif (
@@ -4766,6 +4867,7 @@ class Universal650EventRecognition(EventRecognition):
     ) -> CustomRecognition.AnalyzeResult:
         res = super().analyze(context, argv)
         if res and res.box is not None:
+            Universal650State.confirm_shop_exited()
             try:
                 attach = (context.get_node_data(argv.node_name) or {}).get("attach", {})
                 Universal650State.trace_add(
