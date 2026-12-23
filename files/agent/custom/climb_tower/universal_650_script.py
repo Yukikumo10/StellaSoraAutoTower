@@ -3,12 +3,12 @@
 
 核心特性：
 1. 仅需输入游戏内「潜能预设码」即可全自动适配任意属性/任意三人配队：
-   - 自动解码 27 字节预设码 -> 提取 3 名旅人、6 张核心粉卡、`Lv.6` 主力核心与 `Lv.1~5` 备选（不满 6 级全算备选，按 5>4>3>2>1 排序）；
+   - 自动解码 27/59 字节预设码，区分粉卡、Lv.6 目标、Lv.1♥ 机制卡与替补；
    - 按主控属性自动切换「水风 / 火暗 / 光土」属性塔；
    - `Lv.1~5` 备选绝不偷吃 `Lv.6` 核心的全局 10 次 +3 额度，全条目 `no_enhance: true` 不抢强化机，平时不占正常抓位，仅在刷满 2 次兜底或该角色 Lv.6 核心全满后解锁（拿到多级可作改档抽血包）。
 2. 零手动填秘纹：5 层商店进店扫背包时，复用本体内置 `note_setup_reader.read_bag_skill_page` + `note_catalog` 在同一张背包截图里自动识别 3 张主秘纹与全部 6 协奏的 Lv.1~5 精确阈值并跨局缓存，驱动：
    - 两阶段动态买音符（防主音符与长板溢出）；
-   - 20 层最终页精确 Δ协奏 + 万籁之音 15 枚改档缺口联合求解；
+   - 20 层最终页比较购前购后共享 15 枚改档的可达协奏上限，结算仅给出建议；
    - Event 107 / 108 动态最短板核心音符与杂音符防溢出。
 3. 两道高效漏斗（650/5 层 + 12 层）：
    - 650 未中领完音符中止自动前进早退分解；5 层无 650 早退分解；12 层进店体检早退分解（均不扣目标局数）；
@@ -21,6 +21,7 @@ from __future__ import annotations
 import base64
 import itertools
 import json
+import os
 import re
 import threading
 import time
@@ -28,7 +29,7 @@ import urllib.request
 from datetime import datetime
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from maa.agent.agent_server import AgentServer
 from maa.context import Context
@@ -155,7 +156,11 @@ def _sanitize_shop_item_price(item) -> None:
         )
         item.price = fixed
 
-U650_SCRIPT_VERSION = "1.0.1"
+U650_SCRIPT_VERSION = "1.1.0"
+# 国服 Config 中的 Build*ModifierPointMax 和 DiscSubNoteSkillMaxLevel。
+POTENTIAL_EDIT_LIMIT = 5
+NOTE_EDIT_LIMIT = 15
+NOTE_COUNT_LIMIT = 99
 # 匿名战绩日志中转地址（Cloudflare Worker -> 私有日志库；用户默认关闭，仅手动开启后后台静默上传）
 U650_TELEMETRY_ENDPOINT = "https://logs.yukikumo.top"
 U650_DEFAULT_LOG_PATH = "logs/auto_tower_ex/爬塔纪录日志.txt"
@@ -630,6 +635,8 @@ class Universal650State:
     run_trace: list[dict[str, Any]] = []
     checkpoint_12f_record: dict[str, Any] | None = None
     trace_uploaded: bool = False
+    resumed_from_checkpoint: bool = False
+    resumed_without_checkpoint: bool = False
 
     completed_runs: int = 0
     aborted_runs: int = 0
@@ -656,7 +663,6 @@ class Universal650State:
         f19_refresh_min_net_coins: int = 1550,
         f19_max_refreshes: int = 1,
     ) -> None:
-        same_code = bool(decoded_preset.get("code")) and decoded_preset.get("code") == cls.share_code
         cls.share_code = str(decoded_preset.get("code") or "")
         cls.decoded_preset = decoded_preset
         cls.main_trekker = str(decoded_preset.get("main_trekker") or "")
@@ -759,6 +765,185 @@ class Universal650State:
         cls.run_trace = []
         cls.checkpoint_12f_record = None
         cls.trace_uploaded = False
+        cls.resumed_from_checkpoint = False
+        cls.resumed_without_checkpoint = False
+
+    @classmethod
+    def checkpoint_path(cls) -> Path:
+        """返回当前对局断点快照路径（与纪录日志同目录，零硬编码私人路径）."""
+        base = Path(cls.log_file_path or U650_DEFAULT_LOG_PATH)
+        return base.with_name("u650_checkpoint.json")
+
+    @classmethod
+    def save_checkpoint(cls) -> bool:
+        """原子写入单局断点快照，供中途暂停/重启/闪退后塔内无损续行."""
+        if not cls.share_code or cls.aborted_this_run:
+            return False
+        try:
+            pots_snap: list[dict[str, Any]] = []
+            for p in State.owned_potentials:
+                tk = getattr(p, "trekker", None)
+                pots_snap.append({
+                    "name": str(getattr(p, "name", "") or ""),
+                    "level": int(getattr(p, "level", 0) or 0),
+                    "recommended_level": int(getattr(p, "recommended_level", 0) or 0),
+                    "trekker_name": str(getattr(tk, "name", "") or "") if tk is not None else "",
+                    "trekker_index": int(getattr(tk, "index", -1)) if tk is not None else -1,
+                    "is_main": bool(getattr(tk, "is_main", False)) if tk is not None else False,
+                    "rarity": str(getattr(p, "rarity", "") or ""),
+                })
+            harmonies_snap = [
+                [
+                    h_name,
+                    [[int(lv), {str(k): int(v) for k, v in need.items()}] for lv, need in lv_rows],
+                ]
+                for h_name, lv_rows in (cls.harmonies_spec or [])
+            ]
+            payload = {
+                "schema_version": 1,
+                "in_progress": True,
+                "saved_at": time.time(),
+                "saved_at_iso": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "share_code": cls.share_code,
+                "forbidden_names": sorted(cls.forbidden_names),
+                "run_started_at": cls.run_started_at,
+                "gamble_650_triggered": cls.gamble_650_triggered,
+                "gamble_650_coins_before": cls.gamble_650_coins_before,
+                "gamble_650_won": cls.gamble_650_won,
+                "gamble_650_resolved": cls.gamble_650_resolved,
+                "shop_visits": cls.shop_visits,
+                "f19_refreshes_used": cls.f19_refreshes_used,
+                "enhance_plus2_count": cls.enhance_plus2_count,
+                "new_plus3_count": cls.new_plus3_count,
+                "note_counts": {str(k): int(v) for k, v in cls.note_counts.items()},
+                "starting_note_counts": {str(k): int(v) for k, v in cls.starting_note_counts.items()},
+                "junk_note_count": int(cls.junk_note_count),
+                "discovered_discs": list(cls.discovered_discs),
+                "harmonies_spec": harmonies_snap,
+                "checkpoint_12f_record": cls.checkpoint_12f_record,
+                "run_trace": list(cls.run_trace[-200:]),
+                "owned_potentials": pots_snap,
+            }
+            cp_path = cls.checkpoint_path()
+            cp_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = cp_path.with_suffix(".json.tmp")
+            tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp_path, cp_path)
+            return True
+        except Exception as exc:
+            logger.debug(f"[自动毕业爬塔] 写入断点快照失败(不影响运行): {exc}")
+            return False
+
+    @classmethod
+    def clear_checkpoint(cls) -> None:
+        """正常结算、早退分解或新局开始时清空断点快照."""
+        try:
+            cp_path = cls.checkpoint_path()
+            if cp_path.exists():
+                cp_path.unlink()
+        except Exception:
+            pass
+
+    @classmethod
+    def try_restore_checkpoint(cls, *, max_age_sec: float = 6 * 3600.0) -> bool:
+        """尝试从本地快照恢复同预设码的未完成对局；超时或预设码变更自动失效."""
+        cp_path = cls.checkpoint_path()
+        if not cp_path.exists():
+            return False
+        try:
+            data = json.loads(cp_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            logger.debug(f"[自动毕业爬塔] 读取断点快照异常，将忽略旧快照: {exc}")
+            return False
+        if not isinstance(data, dict) or not data.get("in_progress"):
+            return False
+        if str(data.get("share_code") or "") != cls.share_code:
+            return False
+        if sorted(str(x) for x in (data.get("forbidden_names") or [])) != sorted(cls.forbidden_names):
+            return False
+        saved_at = float(data.get("saved_at") or 0.0)
+        if saved_at <= 0 or (time.time() - saved_at) > max_age_sec:
+            cls.clear_checkpoint()
+            return False
+
+        cls.run_started_at = str(data.get("run_started_at") or cls.run_started_at)
+        cls.gamble_650_triggered = bool(data.get("gamble_650_triggered", False))
+        cls.gamble_650_coins_before = int(data.get("gamble_650_coins_before", -1))
+        cls.gamble_650_won = bool(data.get("gamble_650_won", False))
+        cls.gamble_650_resolved = bool(data.get("gamble_650_resolved", False))
+        cls.shop_visits = max(0, int(data.get("shop_visits", 0)))
+        cls.f19_refreshes_used = max(0, int(data.get("f19_refreshes_used", 0)))
+        cls.enhance_plus2_count = max(0, int(data.get("enhance_plus2_count", 0)))
+        cls.new_plus3_count = max(0, int(data.get("new_plus3_count", 0)))
+        cls.starting_note_counts = {
+            str(k): int(v) for k, v in (data.get("starting_note_counts") or {}).items()
+        }
+        cls.note_counts = {
+            str(k): int(v) for k, v in (data.get("note_counts") or {}).items()
+        }
+        cls.junk_note_count = max(0, int(data.get("junk_note_count", 0)))
+        cls.checkpoint_12f_record = data.get("checkpoint_12f_record")
+        raw_trace = data.get("run_trace")
+        if isinstance(raw_trace, list):
+            cls.run_trace = [x for x in raw_trace if isinstance(x, dict)][-200:]
+
+        raw_harmonies = data.get("harmonies_spec") or []
+        raw_discs = [str(x) for x in (data.get("discovered_discs") or [])]
+        if raw_harmonies and not cls.concertos_discovered:
+            restored_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]] = []
+            for item in raw_harmonies:
+                if isinstance(item, (list, tuple)) and len(item) == 2:
+                    h_name = str(item[0])
+                    lv_rows = [
+                        (int(lv), {str(k): int(v) for k, v in (need or {}).items()})
+                        for lv, need in (item[1] or [])
+                    ]
+                    if lv_rows:
+                        restored_spec.append((h_name, lv_rows))
+            if restored_spec:
+                cls.set_discovered_concertos(raw_discs, restored_spec)
+
+        # 恢复 State.owned_potentials
+        raw_pots = data.get("owned_potentials")
+        if isinstance(raw_pots, list) and raw_pots:
+            try:
+                import numpy as np
+                empty_img = np.array([])
+            except Exception:
+                empty_img = None
+            from custom.climb_tower.climb_tower_potential.context import Trekker
+            from custom.climb_tower.climb_tower_potential.state import OwnedPotential
+
+            order_map = {tn: i for i, tn in enumerate(cls.trekker_order)}
+            restored_pots: list[OwnedPotential] = []
+            for row in raw_pots:
+                if not isinstance(row, dict):
+                    continue
+                nm = str(row.get("name") or "").strip()
+                lv = int(row.get("level", 0) or 0)
+                if not nm or lv <= 0:
+                    continue
+                tn = str(row.get("trekker_name") or "")
+                if not tn:
+                    tn = cls.name_to_trekker.get(nm, "")
+                t_idx = int(row.get("trekker_index", -1))
+                if t_idx < 0 and tn in order_map:
+                    t_idx = order_map[tn]
+                is_main = bool(row.get("is_main", t_idx == 0))
+                restored_pots.append(
+                    OwnedPotential(
+                        name=nm,
+                        level=lv,
+                        recommended_level=int(row.get("recommended_level", 0) or 0),
+                        trekker=Trekker(index=t_idx, image=empty_img, name=tn, is_main=is_main),
+                        rarity=str(row.get("rarity") or ""),
+                    )
+                )
+            State.owned_potentials.potentials = restored_pots
+
+        cls.resumed_from_checkpoint = True
+        cls.resumed_without_checkpoint = False
+        return True
 
     @classmethod
     def trace_add(cls, kind: str, data: dict[str, Any]) -> None:
@@ -924,6 +1109,65 @@ def _compute_harmony_sum(
     harmonies_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]] | None = None,
 ) -> int:
     return sum(lv for _, lv in _compute_harmonies_from_notes(note_counts, harmonies_spec))
+
+
+class HarmonyPlan(NamedTuple):
+    levels: int
+    moved: int
+    changes: dict[str, int]
+
+
+def _plan_note_edit(
+    note_counts: dict[str, int],
+    harmonies_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]] | None = None,
+) -> HarmonyPlan:
+    """万籁之音：最大化协奏总级数，同级取搬运最少的可行方案。"""
+    spec = Universal650State.harmonies_spec if harmonies_spec is None else harmonies_spec
+    counts = {k: min(NOTE_COUNT_LIMIT, max(0, int(v))) for k, v in note_counts.items()}
+    ids = sorted({k for _, rows in spec for _, need in rows for k in need})
+    stock = tuple(counts.get(k, 0) for k in ids)
+    total = sum(counts.values())
+    # 每个状态是同时满足已处理协奏的最低库存。共享音符取最大需求，不能重复扣。
+    zero = (0,) * len(ids)
+    # 非协奏库存已够转出时，最优解总能保留全部原有核心音符，合并低档状态。
+    lower = stock if total - sum(stock) >= NOTE_EDIT_LIMIT else zero
+    states = {lower: 0}
+    for _, rows in spec:
+        merged = dict(states)  # 允许牺牲某条协奏，给另外几条同时跳档
+        required = zero
+        for level, need in sorted(rows, key=lambda row: row[0]):
+            if not need:
+                break
+            required = tuple(max(prev, need.get(k, 0)) for k, prev in zip(ids, required))
+            if any(n > NOTE_COUNT_LIMIT or n > cur + NOTE_EDIT_LIMIT for n, cur in zip(required, stock)):
+                break
+            for prev, value in states.items():
+                target = tuple(map(max, prev, required))
+                score = value + level
+                if score <= merged.get(target, -1) or sum(target) > total:
+                    continue
+                if sum(n - cur for n, cur in zip(target, stock) if n > cur) <= NOTE_EDIT_LIMIT:
+                    merged[target] = score
+        states = merged
+
+    # sum(target) <= total 保证现有库存里有足够的供体，包含非核心音符。
+    def objective(pair):
+        target, score = pair
+        return score, -sum(n - cur for n, cur in zip(target, stock) if n > cur)
+
+    target, score = max(states.items(), key=objective)
+    floors = dict(zip(ids, target))
+    changes = {k: n - counts.get(k, 0) for k, n in floors.items() if n > counts.get(k, 0)}
+    moved = remaining = sum(changes.values())
+    # 优先转出无关的体力、其他非协奏音符，最后才动有协奏需求的余量。
+    for k in sorted(counts, key=lambda k: (k in floors, k != "melody_of_stamina", -counts[k], k)):
+        if not remaining:
+            break
+        take = min(remaining, counts[k] - floors.get(k, 0))
+        if take > 0:
+            changes[k] = -take
+            remaining -= take
+    return HarmonyPlan(score, moved, changes)
 
 
 def _load_merged_disc_rules() -> tuple[dict[int, dict[str, Any]], dict[str, Any], dict[str, Any]]:
@@ -1179,6 +1423,7 @@ def u650_track_650_gamble(
     Universal650State.gamble_650_coins_before = coins
     Universal650State.gamble_650_won = False
     Universal650State.gamble_650_resolved = False
+    Universal650State.save_checkpoint()
     logger.info(f"[通用650] 检测到 650 赌局事件，赌前金币={coins}，执行下注！")
     return matched_choices[0]
 
@@ -1306,7 +1551,7 @@ def u650_buy_random_notes_if_junk_low(
             inv = read_inventory(context, norm_img, "scene")
             core_set = set(Universal650State.core_note_ids)
             non_core = [int(v) for k, v in (inv.get("counts") or {}).items() if k not in core_set and v is not None]
-            if len(non_core) >= 4:
+            if inv.get("complete") or len(non_core) >= 4:
                 Universal650State.junk_note_count = sum(non_core)
     except Exception:
         pass
@@ -1448,6 +1693,31 @@ class Universal650PreparationAction(CustomAction):
         context.override_pipeline(overrides)
         if attach.get("reset_state", True):
             State.reset()
+
+        # 断点续行：检测「开始位置=进入星塔后」或存在同预设未完成对局快照
+        skip_node = context.get_node_data("星塔_跳过进入星塔流程_agent") or {}
+        is_mid_tower_start = bool(skip_node.get("enabled", False))
+        enable_checkpoint = bool(attach.get("enable_checkpoint_resume", True))
+        restored_cp = enable_checkpoint and Universal650State.try_restore_checkpoint()
+        if restored_cp:
+            g_str = (
+                "已中" if Universal650State.gamble_650_won
+                else ("未中" if Universal650State.gamble_650_resolved else ("待判" if Universal650State.gamble_650_triggered else "未遇"))
+            )
+            if is_mid_tower_start:
+                logger.info(
+                    f"[自动毕业爬塔] 断点续行已恢复本局状态 | 商店={Universal650State.shop_visits}次 | "
+                    f"650={g_str} | 已持潜能={len(State.owned_potentials)}张 | "
+                    f"+3={Universal650State.new_plus3_count}/10 | 强化+2={Universal650State.enhance_plus2_count}/5"
+                )
+            else:
+                logger.info(
+                    f"[自动毕业爬塔] 检测到未完成对局快照（商店={Universal650State.shop_visits}次, "
+                    f"已持潜能={len(State.owned_potentials)}张），若继续塔内对局将自动续行，若全新开局将自动重置"
+                )
+        elif is_mid_tower_start:
+            Universal650State.resumed_without_checkpoint = True
+            logger.info("[自动毕业爬塔] 从星塔内冷启动续行（无匹配断点快照）：已自动关闭误判早退，首次进店将同步音符与楼层阶段")
 
         team_desc = " / ".join(
             f"{t['name']}(Lv6核{len(t['lv6_cores'])}"
@@ -1597,6 +1867,18 @@ class Universal650ReadSetupAndStartAction(CustomAction):
     """在「秘纹组合」（点「开始战斗」前）零点击读取 3 张主位秘纹与开局初始音符，再点击开始战斗进塔."""
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        # 抵达开打前「秘纹组合」屏即确认是全新 1 层开局：清理上次残余断点并从零计局
+        if (
+            Universal650State.resumed_from_checkpoint
+            or Universal650State.resumed_without_checkpoint
+            or Universal650State.shop_visits > 0
+            or bool(State.owned_potentials)
+        ):
+            logger.info("[自动毕业爬塔] 检测到全新开局，已清空旧断点快照并重置单局状态")
+            State.reset()
+            Universal650State.reset_run()
+            Universal650State.clear_checkpoint()
+
         need_discs = not Universal650State.concertos_discovered
         need_supply = not Universal650State.starting_note_counts
         if need_discs or need_supply:
@@ -1623,6 +1905,7 @@ class Universal650ReadSetupAndStartAction(CustomAction):
             except Exception as exc:
                 logger.warning(f"[通用650] 开打前秘纹/供给读取流程异常，直接点击开始战斗: {exc}")
 
+        Universal650State.save_checkpoint()
         target_box = argv.box if argv.box else [1070, 640, 180, 50]
         _click_box_center(context, target_box)
         return True
@@ -1644,20 +1927,24 @@ def _evaluate_650_from_coins_u650(coins_now: int, *, after_popup: bool = False) 
         if delta >= 400:
             Universal650State.gamble_650_won = True
             Universal650State.gamble_650_resolved = True
+            Universal650State.save_checkpoint()
             return True, f"650赌局命中(金币 {before}->{coins_now}, +{delta})"
         if delta <= -100 or (after_popup and delta < 400):
             Universal650State.gamble_650_won = False
             Universal650State.gamble_650_resolved = True
+            Universal650State.save_checkpoint()
             return False, f"650赌局未中(金币 {before}->{coins_now})"
         return None, ""
 
     if coins_now >= 950:
         Universal650State.gamble_650_won = True
         Universal650State.gamble_650_resolved = True
+        Universal650State.save_checkpoint()
         return True, f"当前金币 {coins_now}>=950，判定命中650"
     if coins_now < 750:
         Universal650State.gamble_650_won = False
         Universal650State.gamble_650_resolved = True
+        Universal650State.save_checkpoint()
         return False, f"650赌局未中(当前金币 {coins_now}<750)"
     return None, ""
 
@@ -1746,7 +2033,7 @@ def _evaluate_12f_checkpoint_universal(
     for p in State.owned_potentials:
         nm = (p.name or "").strip()
         if p.core:
-            # 与定制水队版对齐：6 张核心粉卡每张计 1 抓，避免门槛凭空严 6 抓
+            # 只统计当前已拿到的粉卡，每张 1 抓。
             core_grabs += 1
             continue
         if p.level <= 0:
@@ -1810,6 +2097,7 @@ def _evaluate_12f_checkpoint_universal(
         "core_note_count": n_core,
         "eff_min_notes": eff_min_notes,
         "eff_skew_cap": eff_skew_cap,
+        "eff_min_grabs": eff_min_grabs,
         "junk_cards": junk_cards,
     }
     return bool(reasons), "；".join(reasons), metrics
@@ -1828,34 +2116,70 @@ def _current_core_note_counts_u650(data) -> dict[str, int]:
     return counts
 
 
-def _missing_core_levels_u650() -> int:
-    """计算全队当前仍缺的必满 Lv.6 核心 + 必抓 1 级机制核总等级数；无预设或未读到潜能时返回 -1."""
-    if not Universal650State.trekker_core_targets and not Universal650State.trekker_lv1_must_targets:
-        return -1
-    if not State.owned_potentials:
-        return -1
+class CoreProgress(NamedTuple):
+    missing: int
+    unopened: tuple[str, ...]
+    movable: int
+    after_edit: int
+    changes: dict[str, int]
+
+
+def _core_progress(*, suggest: bool = False) -> CoreProgress:
+    """只计算不牺牲其他必需潜能的改档点。结算时额外生成一组转移明细。"""
+    st = Universal650State
+    if not State.owned_potentials or not (st.trekker_core_targets or st.trekker_lv1_must_targets):
+        return CoreProgress(-1, (), 0, -1, {})
     missing = 0
-    for tk, targets in Universal650State.trekker_core_targets.items():
-        for c in targets:
-            lv = max(
-                State.owned_potentials.find_level(c, mode="EXACT", trekker_name=tk),
-                State.owned_potentials.find_level(c, mode="CONTAINS"),
-            )
-            missing += max(0, 6 - max(0, int(lv)))
-    for tk, must1 in Universal650State.trekker_lv1_must_targets.items():
-        for c in must1:
-            lv = max(
-                State.owned_potentials.find_level(c, mode="EXACT", trekker_name=tk),
-                State.owned_potentials.find_level(c, mode="CONTAINS"),
-            )
-            if lv < 1:
-                missing += 1
-    return missing
+    gaps = {}
+    unopened = []
+    for targets, goal in ((st.trekker_core_targets, 6), (st.trekker_lv1_must_targets, 1)):
+        for tk, names in targets.items():
+            for name in names:
+                lv = State.owned_potentials.find_level(name, mode="EXACT", trekker_name=tk)
+                if lv <= 0:
+                    lv = State.owned_potentials.find_level(name, mode="CONTAINS")
+                gap = max(0, goal - max(0, lv))
+                missing += gap
+                if lv <= 0:
+                    unopened.append(name)
+                elif gap:
+                    gaps[name] = gap
+    # 只信已确认的替补和机制卡溢出，OCR 未匹配卡不作为可用供体。
+    donors = st.optional_names | st.all_lv1_must_names
+    surplus = {
+        p.name: min(p.level, 6) - 1 for p in State.owned_potentials
+        if not p.core and p.level > 1 and p.name in donors and p.name not in st.all_core_target_names
+    }
+    movable = min(POTENTIAL_EDIT_LIMIT, sum(surplus.values()))
+    used = min(movable, sum(gaps.values()))
+    changes = {}
+    if suggest and used:
+        # 优先转出机制卡多余等级和低优先级替补，补心标，再按预设顺序补其他目标。
+        left = used
+        for name in sorted(surplus, key=lambda k: st.optional_level_map.get(k, 0)):
+            changes[name] = -min(left, surplus[name])
+            left += changes[name]
+            if not left:
+                break
+        left = used
+        for name in sorted(gaps, key=lambda k: k in st.t1_core_names):
+            changes[name] = min(left, gaps[name])
+            left -= changes[name]
+            if not left:
+                break
+    return CoreProgress(missing, tuple(unopened), movable, missing - used, changes)
+
+
+def _missing_core_levels_u650() -> int:
+    return _core_progress().missing
 
 
 def _urgent_remaining_drink_u650(items: list, data) -> Any:
-    """20层最终商店最后一页：仅当全队核心缺口仍 >= 4 级时，才将剩余特饮提到精确协奏求解之前."""
-    if _missing_core_levels_u650() < 4:
+    """最后一页：未开卡优先；已开卡扣除安全可搬点数再决定是否抢买。"""
+    if data.shop_type != "final" or data.should_refresh:
+        return None
+    progress = _core_progress()
+    if not progress.unopened and progress.after_edit < 4:
         return None
     return shop_pipeline.remaining_drink(items, data)
 
@@ -1868,21 +2192,41 @@ URGENT_REMAINING_DRINKS_STRATEGY = shop_pipeline.BuyPipeline(
 )
 
 
-def _harmony_sum_with_edit_slack_u650(note_counts: dict[str, int], slack: int = 5) -> int:
-    boosted = dict(note_counts)
-    for mid in Universal650State.core_note_ids:
-        boosted[mid] = int(boosted.get(mid, 0)) + slack
-    return _compute_harmony_sum(boosted)
+def _select_final_notes(items: list, counts: dict[str, int], budget: int) -> Any:
+    """按改档后协奏净增、花费、未改档收益选择组合。每次购买后用真实余额重算。"""
+    base = _compute_harmony_sum(counts)
+    before = _plan_note_edit(counts)
+    best_key = None
+    choice = None
+    for size in range(1, len(items) + 1):
+        for group in itertools.combinations(items, size):
+            cost = sum(it.price for it in group)
+            if cost > budget:
+                continue
+            sim = counts.copy()
+            for it in group:
+                mid = it.internal_name
+                sim[mid] = min(NOTE_COUNT_LIMIT, sim.get(mid, 0) + int(it.quantity))
+            raw_gain = _compute_harmony_sum(sim) - base
+            after = _plan_note_edit(sim)
+            gain = after.levels - before.levels
+            if cost > max(raw_gain * 320, gain * 240):
+                continue
+            key = (gain, -cost, raw_gain, -after.moved)
+            if best_key is None or key > best_key:
+                best_key = key
+                # 先买大包，避免单独重算时剩下的昂贵一包被单级预算拦下。
+                choice = min(group, key=lambda it: (-it.price, it.grid_num))
+    if choice is not None:
+        logger.info(
+            f"[通用650] 最终页选中 {choice.display_name}×{choice.quantity}，"
+            f"组合花费{-best_key[1]}币，协奏直接+{best_key[2]}，共享15枚改档后净增+{best_key[0]}"
+        )
+    return choice
 
 
 def _universal650_select_melody_item(items: list, data) -> Any:
-    """通用两阶段动态买音符策略（对接原生 ShopHandler.strategies BuyPipeline）：
-    阶段一 (常规店 5/12/19F 或最终店仍有刷新): 按「母本音符天花板 × 折扣分档」动态过滤，绝不溢买长板；
-    阶段二 (20层最终店最后一页、剩余刷新=0):
-      1) 精确枚举货架核心音符子集，找 Δ协奏 > 0 且单级成本 <= 320 币的最优组合；
-      2) 结合局外万籁之音 15 枚改档（默认按 5 枚安全可补缺口），买能帮短板冲档的音符（单级 <= 240 币）；
-      3) 8 折以内且严重短板 (< 母本-10 且 < 50) 兜底买入留给改档。
-    """
+    """常规页按复用率与折扣控量，最后一页按可行改档方案比较整组货架。"""
     if data.params.buy_melody_at_final_only and data.shop_type != "final":
         return None
 
@@ -1905,92 +2249,13 @@ def _universal650_select_melody_item(items: list, data) -> Any:
     if not core_items:
         return None
 
-    # 阶段二：最终商店最后一页（0 刷新）且已识别 6 协奏 -> 精确 Δ协奏 + 改档可补缺口求解
-    if data.shop_type == "final" and not data.should_refresh and Universal650State.harmonies_spec:
-        base_h = _compute_harmony_sum(counts)
-        best_subset: list | None = None
-        best_key: tuple[int, int] | None = None
-        n = len(core_items)
-        for mask in range(1, 1 << min(n, 8)):
-            subset = [core_items[i] for i in range(min(n, 8)) if (mask >> i) & 1]
-            total_cost = sum(it.price for it in subset)
-            if total_cost > budget:
-                continue
-            sim = dict(counts)
-            for it in subset:
-                sim[it.internal_name] = sim.get(it.internal_name, 0) + int(it.quantity)
-            gain = _compute_harmony_sum(sim) - base_h
-            if gain <= 0 or total_cost > gain * 320:
-                continue
-            key = (gain, -total_cost)
-            if best_key is None or key > best_key:
-                best_key = key
-                best_subset = subset
-        if best_subset:
-            chosen = min(best_subset, key=lambda it: (it.price, it.grid_num))
-            logger.info(
-                f"[通用650] 最终页精确协奏求解：选中 {chosen.display_name}×{chosen.quantity}({chosen.price}币)，"
-                f"整组预计 Δ协奏=+{best_key[0]} (总花费{-best_key[1]}币)"
-            )
-            return chosen
-
-        # 二级求解：结合改档道具 (slack=5) 针对未撞母本天花板的短板音符
-        master_cnt = counts.get(master_id, 0)
-        bridge_items = [
-            it for it in core_items
-            if it.price <= budget
-            and (
-                (it.internal_name == master_id and master_cnt < 70)
-                or (it.internal_name != master_id and counts.get(it.internal_name, 0) < master_cnt)
-            )
-        ]
-        if bridge_items:
-            base_edit = _harmony_sum_with_edit_slack_u650(counts, slack=5)
-            best_edit_subset: list | None = None
-            best_edit_key: tuple[int, int] | None = None
-            m = min(len(bridge_items), 8)
-            for mask in range(1, 1 << m):
-                subset = [bridge_items[i] for i in range(m) if (mask >> i) & 1]
-                total_cost = sum(it.price for it in subset)
-                if total_cost > budget:
-                    continue
-                sim = dict(counts)
-                for it in subset:
-                    sim[it.internal_name] = sim.get(it.internal_name, 0) + int(it.quantity)
-                gain_e = _harmony_sum_with_edit_slack_u650(sim, slack=5) - base_edit
-                if gain_e <= 0 or total_cost > gain_e * 240:
-                    continue
-                key = (gain_e, -total_cost)
-                if best_edit_key is None or key > best_edit_key:
-                    best_edit_key = key
-                    best_edit_subset = subset
-            if best_edit_subset:
-                chosen = min(best_edit_subset, key=lambda it: (it.price, it.grid_num))
-                logger.info(
-                    f"[通用650] 最终页改档冲档求解：选中短板 {chosen.display_name}×{chosen.quantity}({chosen.price}币)，"
-                    f"结合改档预计 Δ协奏=+{best_edit_key[0]} (总花费{-best_edit_key[1]}币)"
-                )
-                return chosen
-
-            disc_short = [
-                it for it in bridge_items
-                if it.internal_name != master_id
-                and it.discount <= 0.85
-                and counts.get(it.internal_name, 0) < master_cnt - 10
-                and counts.get(it.internal_name, 0) < 50
-            ]
-            if disc_short:
-                chosen = min(
-                    disc_short,
-                    key=lambda it: (it.price / max(1, int(it.quantity)), counts.get(it.internal_name, 0), it.grid_num),
-                )
-                logger.info(
-                    f"[通用650] 最终页折扣严重短板保底：买入 {chosen.display_name}×{chosen.quantity}({chosen.price}币) 供改档冲档"
-                )
-                return chosen
-
-        logger.info("[通用650] 最终页精确协奏求解：货架音符均无直接或改档冲档价值，跳过音符省钱给特饮/强化")
-        return None
+    if data.shop_type == "final" and not data.should_refresh and len(Universal650State.harmonies_spec) == 6:
+        # 背包实读的非协奏音符也可转出。不能把未读到的库存当作免费额度。
+        for mid, _ in ALL_MELODY_CN_NAMES:
+            if mid not in core_ids:
+                m = data.melodies.get(mid) if getattr(data, "melodies", None) is not None else None
+                counts[mid] = m.count if m is not None and m.count >= 0 else Universal650State.note_counts.get(mid, 0)
+        return _select_final_notes(core_items, counts, budget)
 
     # 阶段一：常规商店 (5/12/19F) 或最终商店仍有刷新 -> 母本音符天花板 × 折扣分档 × 协奏复用频次优先
     master_cnt = counts.get(master_id, 0)
@@ -2159,7 +2424,10 @@ class Universal650ShopHandler(ShopHandler):
                     _discover_concertos_from_bag_image(ctx, norm_img)
 
                 inv = read_inventory(ctx, norm_img, "bag")
-                parsed = {k: int(v) for k, v in (inv.get("counts") or {}).items() if v is not None}
+                parsed = {
+                    k: int(v) for k, v in (inv.get("counts") or {}).items()
+                    if v is not None and 0 <= int(v) <= NOTE_COUNT_LIMIT
+                }
 
             # 若统一背包读数缺核心音符，原地补扫核心音符
             core_ids = Universal650State.core_note_ids or ([Universal650State.master_note] if Universal650State.master_note else [])
@@ -2167,17 +2435,19 @@ class Universal650ShopHandler(ShopHandler):
             if missing_core:
                 fallback_counts = mscan.scan_melody_counts(ctx, missing_core)
                 for k, v in fallback_counts.items():
-                    if v is not None and v >= 0:
+                    if v is not None and 0 <= v <= NOTE_COUNT_LIMIT:
                         parsed[k] = int(v)
 
             if parsed:
                 Universal650State.note_counts.update(parsed)
                 core_set = set(core_ids)
                 non_core_vals = [cnt for k, cnt in parsed.items() if k not in core_set]
-                if len(non_core_vals) >= 4:
+                if len(non_core_vals) >= 4 or len(parsed) >= 9:
                     Universal650State.junk_note_count = sum(non_core_vals)
-                if core_ids and all(m in parsed for m in core_ids):
-                    self.bag_notes_verified = True
+                self.bag_notes_verified = (
+                    len(Universal650State.harmonies_spec) == 6
+                    and bool(core_ids) and all(m in parsed for m in core_ids)
+                )
         except Exception as exc:
             logger.warning(f"[通用650] 背包音符/协奏统一读取异常: {exc}")
         finally:
@@ -2293,14 +2563,11 @@ class Universal650ShopHandler(ShopHandler):
     def _sync_notes_to_state(self) -> None:
         try:
             core_ids = Universal650State.core_note_ids or ([Universal650State.master_note] if Universal650State.master_note else [])
-            verified_cnt = 0
+            # 本体初始化库存为 0，只有背包实读才能作为早退依据。
             for mid in core_ids:
                 m = self.data.melodies.get(mid)
                 if m is not None and m.count >= 0:
                     Universal650State.note_counts[mid] = int(m.count)
-                    verified_cnt += 1
-            if core_ids and verified_cnt == len(core_ids):
-                self.bag_notes_verified = True
         except Exception:
             pass
 
@@ -2315,6 +2582,14 @@ class Universal650ShopAction(CustomAction):
         Universal650State.shop_visits += 1
         coins_before = interactor.get_current_coin()
 
+        cold_resume_shop = Universal650State.resumed_without_checkpoint
+        if cold_resume_shop and shop_type == "final":
+            Universal650State.shop_visits = max(Universal650State.shop_visits, 4)
+            Universal650State.gamble_650_won = True
+            Universal650State.gamble_650_resolved = True
+            Universal650State.resumed_without_checkpoint = False
+            logger.info("[自动毕业爬塔] 冷启动续行直接命中 20 层最终商店，已自动校准阶段=4并跳过前期早退")
+
         # 若 650 赌局结果仍未定，用进店金币做最终复核
         if Universal650State.gamble_650_triggered and not Universal650State.gamble_650_resolved:
             won, _ = _evaluate_650_from_coins_u650(coins_before, after_popup=True)
@@ -2322,9 +2597,10 @@ class Universal650ShopAction(CustomAction):
                 Universal650State.gamble_650_won = True
                 Universal650State.gamble_650_resolved = True
 
-        # 5F 未命中/未遇 650 跳过购物直接早退分解
+        # 5F 未命中/未遇 650 跳过购物直接早退分解（无快照塔内冷启动续行时不误杀）
         if (
             Universal650State.enable_650_abort
+            and not cold_resume_shop
             and shop_type == "regular"
             and Universal650State.shop_visits == 1
             and not Universal650State.gamble_650_won
@@ -2340,9 +2616,23 @@ class Universal650ShopAction(CustomAction):
         handler = Universal650ShopHandler(interactor, data)
         handler.read_shop_page_info()
 
-        # 12F 商店进店天谴体检熔断（无 19F 终审，过 12F 全部打完 20F）
+        # 无快照塔内冷启动：首次常规店结合背包音符总量与金币安全推断楼层阶段，并放行本层不误早退
+        if cold_resume_shop and shop_type == "regular":
+            inferred_visit = _infer_cold_resume_shop_visit(coins_before)
+            Universal650State.shop_visits = max(Universal650State.shop_visits, inferred_visit)
+            Universal650State.gamble_650_won = True
+            Universal650State.gamble_650_resolved = True
+            Universal650State.resumed_without_checkpoint = False
+            logger.info(
+                f"[自动毕业爬塔] 冷启动续行常规商店阶段校准 -> 第 {Universal650State.shop_visits} 次进店 "
+                f"(金币={coins_before}, 核心音符={sum(Universal650State.note_counts.get(m, 0) for m in Universal650State.core_note_ids)}枚)"
+            )
+            Universal650State.save_checkpoint()
+
+        # 12F 商店进店天谴体检熔断（无 19F 终审，过 12F 全部打完 20F；冷启动续行当前店不误杀）
         if (
             Universal650State.enable_12f_abort
+            and not cold_resume_shop
             and shop_type == "regular"
             and Universal650State.shop_visits == 2
         ):
@@ -2355,6 +2645,9 @@ class Universal650ShopAction(CustomAction):
                 "coins": coins_before,
                 "core_grabs": metrics.get("core_grabs"),
                 "core_note_sum": metrics.get("core_note_sum"),
+                "min_grabs": metrics["eff_min_grabs"],
+                "min_notes": metrics["eff_min_notes"],
+                "notes_verified": handler.bag_notes_verified,
                 "junk_count": len(metrics.get("junk_cards") or []),
             }
             Universal650State.trace_add("checkpoint_12f", dict(Universal650State.checkpoint_12f_record))
@@ -2396,7 +2689,20 @@ class Universal650ShopAction(CustomAction):
             },
         )
         interactor.back_to_main_page()
+        Universal650State.save_checkpoint()
         return not interactor.context.tasker.stopping
+
+
+def _infer_cold_resume_shop_visit(coins_before: int) -> int:
+    """无断点快照从星塔内冷启动首次进入常规商店时，按背包音符总量与金币安全推断楼层阶段 (1=5F, 2=12F, 3=19F)."""
+    core_ids = Universal650State.core_note_ids or ([Universal650State.master_note] if Universal650State.master_note else [])
+    core_sum = sum(int(Universal650State.note_counts.get(m, 0)) for m in core_ids)
+    all_sum = sum(int(v) for v in Universal650State.note_counts.values())
+    if core_sum >= 135 or all_sum >= 180:
+        return 3
+    if core_sum >= 75 or coins_before >= 1650:
+        return 2
+    return 1
 
 
 # ---------------- 6. 独立早退分解状态机与循环控制器 ----------------
@@ -2581,6 +2887,7 @@ class Universal650AbortAndDecomposeAction(CustomAction):
 
         Universal650State.aborted_this_run = True
         Universal650State.aborted_runs += 1
+        Universal650State.clear_checkpoint()
         return True
 
     @staticmethod
@@ -2753,10 +3060,12 @@ class Universal650LoopAction(CustomAction):
             )
             State.reset()
             Universal650State.reset_run()
+            Universal650State.clear_checkpoint()
             context.override_pipeline(HOME_NODE_OFF)
             return True
 
         Universal650State.reset_run()
+        Universal650State.clear_checkpoint()
         node_data = context.get_node_data(argv.node_name) or {}
         attach = node_data.get("attach", {})
         if attach.get("record_level", 0) < 0:
@@ -2806,6 +3115,7 @@ class Universal650RecordLogAction(CustomAction):
         else:
             note_counts, concertos_ocr, panel_score = self._read_settlement_notes_and_concertos(context, image)
 
+        settlement_notes_read = bool(note_counts)
         if not note_counts and Universal650State.note_counts:
             note_counts = dict(Universal650State.note_counts)
 
@@ -2846,6 +3156,28 @@ class Universal650RecordLogAction(CustomAction):
         if not conc_lines:
             conc_lines.append("  (未读取到协奏技能)")
 
+        can_edit = panel_score is None or panel_score >= 5800
+        progress = _core_progress(suggest=True)
+        if not can_edit:
+            conc_lines.append("【改档估算】读取的评分低于 5800，跳过改档建议。")
+        if can_edit and progress.missing >= 0:
+            conc_lines.append(
+                f"【潜能改档估算】目标缺{progress.missing}级，替补及机制卡可转{progress.movable}级，"
+                f"转后仍缺{progress.after_edit}级 | 未开卡：{'、'.join(progress.unopened) or '无'}"
+            )
+            if progress.changes:
+                conc_lines.append("  按预设补级 | " + " / ".join(f"{k}{v:+d}" for k, v in progress.changes.items()))
+        if (
+            can_edit and settlement_notes_read and len(calc_h) == 6
+            and all(mid in note_counts for mid in Universal650State.core_note_ids)
+        ):
+            plan = _plan_note_edit(note_counts)
+            changes = " / ".join(f"{MELODY_ID_TO_CN.get(k, k)}{v:+d}" for k, v in plan.changes.items())
+            conc_lines.append(
+                f"【音符改档估算】按已读库存，协奏总级数 {calc_sum}→{plan.levels}，"
+                f"搬运{plan.moved}/15枚 | {changes or '无需调整'}（仅按总级数，非伤害排名）"
+            )
+
         ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         lv_str = f"Lv.{rec_level}" if rec_level != UNKNOWN else "Lv.?"
         score_str = f"{panel_score}分" if panel_score is not None else "分数未知"
@@ -2870,6 +3202,7 @@ class Universal650RecordLogAction(CustomAction):
         with open(log_path, "a", encoding="utf-8") as f:
             f.write(entry)
         logger.info(f"[通用650] 已保存第 {Universal650State.completed_runs} 条完整文字纪录 -> {log_path}")
+        Universal650State.clear_checkpoint()
 
         pot_summary: dict[str, dict[str, int]] = {}
         for tn, items in grouped.items():
@@ -2902,7 +3235,7 @@ class Universal650RecordLogAction(CustomAction):
             norm_img = image if image.shape[:2] == (720, 1280) else normalize_image(image)
             inv = read_inventory(context, norm_img, "settlement")
             for k, v in (inv.get("counts") or {}).items():
-                if v is not None:
+                if v is not None and 0 <= int(v) <= NOTE_COUNT_LIMIT:
                     note_counts[k] = int(v)
 
             settle = read_settlement(context, norm_img, concerto_order=None)
@@ -3249,8 +3582,15 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
         maxed_cnt = sum(1 for lv in levels if lv >= 6)
         if source == "specified_drink" and trekker == Universal650State.main_trekker and (owned_cnt >= 3 or maxed_cnt >= 2):
             return True
-        if Universal650State.shop_visits >= 2 and owned_cnt >= len(targets) - 1 and maxed_cnt >= max(1, len(targets) - 2):
-            return True
+        if Universal650State.shop_visits >= 2 and owned_cnt >= len(targets) - 1:
+            if maxed_cnt >= max(1, len(targets) - 2):
+                return True
+            # 仅给最后一张心标主核开保险。过早收大量 0→1 会损失后续 0→3 机会。
+            if Universal650State.has_lv6_tier_split and any(
+                AssistantPriorityHandler._match_potential_name(pot_name, name)
+                for name in Universal650State.t0_core_targets.get(trekker, [])
+            ):
+                return True
         return False
 
     def _is_entry_valid(self, entry: dict, potential) -> bool:
@@ -3292,6 +3632,21 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
             return None
         has_plus2 = Universal650State.enhance_plus2_count < 5
         if self.data.params.potential_source == "enhance":
+            st = Universal650State
+            main_count = len(st.trekker_core_targets.get(st.main_trekker, []))
+            if st.shop_visits >= 2 and 0 < main_count <= 5 and main_count <= len(st.all_core_target_names) - main_count:
+                # 同档先腾出满级槽，再扶持无定向特饮的援护。保留 +2 与心标的优先级。
+                def finish_key(p):
+                    tn = p.trekker.name
+                    secondary = st.has_lv6_tier_split and not any(
+                        self._match_potential_name(p.name, name) for name in st.t0_core_targets.get(tn, [])
+                    )
+                    return (
+                        -p.level_span, secondary, p.new_level != 6,
+                        self._enhance_friendly_tier(p) if has_plus2 else 1,
+                        tn == st.main_trekker, -p.old_level, p.rank, p.sub_rank,
+                    )
+                return min(valid, key=finish_key)
             return min(
                 valid,
                 key=lambda p: (
@@ -3412,6 +3767,7 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
                 },
             )
             self._used_fallback = False
+        Universal650State.save_checkpoint()
 
 
 @AgentServer.custom_recognition("u650_choose_potential")

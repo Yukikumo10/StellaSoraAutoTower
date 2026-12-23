@@ -120,7 +120,7 @@
     ]
   },
   {
-    "description": "【8b Event103 5音符换150币】前期净赚120币滚雪球；12层后且金币>=1800时跳过改选30币保音符",
+            "description": "【8b Event103 5音符换150币】相比拿30币多得120币。过5层商店且金币>=1800时改选30币保音符",
     "custom": "u650_trade_notes_for_coins_if_needed",
     "consequences": [
       "^消耗5个随机音符[，,]获得150"
