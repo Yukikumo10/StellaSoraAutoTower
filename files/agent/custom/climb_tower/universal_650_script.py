@@ -795,6 +795,14 @@ class Universal650State:
     core_note_freq: dict[str, int] = {}
     starting_note_counts: dict[str, int] = {}
 
+    # 商店与动态音符档位运行时状态（不持久化连续权重，续行按潜能与楼层重算）
+    base_note_tier: int = 2
+    effective_note_tier: int = 2
+    effective_note_tier_reason: str = "base"
+    shop_tier_locked_on_page: bool = False
+    shop_f19_refreshes_done: int = 0
+    stage_baseline_d_overrides: dict[tuple[int, int], float] = {}
+
     # 开关与配置
     enable_650_abort: bool = True
     enable_12f_abort: bool = True
@@ -943,6 +951,7 @@ class Universal650State:
         cls.f19_max_refreshes = int(f19_max_refreshes)
         cls.completed_runs = 0
         cls.aborted_runs = 0
+        cls.base_note_tier = _compute_base_note_tier()
         cls.reset_run()
 
     @classmethod
@@ -956,6 +965,11 @@ class Universal650State:
         cls.aborted_this_run = False
         cls.shop_visits = 0
         cls.f19_refreshes_used = 0
+        cls.shop_f19_refreshes_done = 0
+        cls.shop_tier_locked_on_page = False
+        cls.base_note_tier = _compute_base_note_tier()
+        cls.effective_note_tier = _initial_effective_note_tier(cls.base_note_tier)
+        cls.effective_note_tier_reason = "init"
         cls.enhance_plus2_count = 0
         cls.new_plus3_count = 0
         cls.note_counts = dict(cls.starting_note_counts)
@@ -1145,6 +1159,9 @@ class Universal650State:
 
         cls.resumed_from_checkpoint = True
         cls.resumed_without_checkpoint = False
+        eff_t, eff_reason, _ = _resolve_effective_note_tier(data=None, in_shop=False)
+        cls.effective_note_tier = eff_t
+        cls.effective_note_tier_reason = f"resume:{eff_reason}"
         return True
 
     @classmethod
@@ -1732,6 +1749,8 @@ def u650_pick_lowest_core_note(
     master_cnt = counts.get(master_id, 0) if master_id else 0
     freq_map = Universal650State.core_note_freq or {}
     has_backbone = any(v >= 2 for v in freq_map.values())
+    profile = _get_active_note_profile()
+    paid_coins = -1
 
     candidates: list[tuple[int, int, int, int, str, Choice]] = []
     spend_kws = ("消耗", "Spend", "spend", "消費", "소모")
@@ -1743,14 +1762,41 @@ def u650_pick_lowest_core_note(
             continue
         cur = counts.get(matched_id, 0)
         freq = int(freq_map.get(matched_id, 2 if not has_backbone else 1))
-        is_fringe = has_backbone and freq <= 1
+        is_fringe = has_backbone and freq <= 1 and matched_id != master_id
         if is_paid and counts:
-            if is_fringe and cur >= 40:
-                continue
-            if matched_id != master_id and master_cnt > 0 and (cur >= master_cnt + 10 or cur >= 68):
-                continue
-            if matched_id == master_id and cur >= 70:
-                continue
+            mode = profile.event108_paid_mode
+            if mode == "strict":
+                if is_fringe:
+                    continue
+                if cur > 30 or (matched_id != master_id and master_cnt > 0 and cur >= master_cnt):
+                    continue
+                if paid_coins < 0 and context is not None:
+                    img_c = getattr(context.tasker.controller, "cached_image", None)
+                    if img_c is not None:
+                        paid_coins = _read_wallet_coins(context, img_c)
+                if 0 <= paid_coins < 1200:
+                    continue
+            elif mode == "backbone_only":
+                if is_fringe:
+                    continue
+                if matched_id != master_id and master_cnt > 0 and (cur >= master_cnt + 5 or cur >= 55):
+                    continue
+                if matched_id == master_id and cur >= 60:
+                    continue
+            elif mode == "aggressive":
+                if is_fringe and cur >= 45:
+                    continue
+                if matched_id != master_id and master_cnt > 0 and (cur >= master_cnt + 10 or cur >= 68):
+                    continue
+                if matched_id == master_id and cur >= 70:
+                    continue
+            else:
+                if is_fringe and cur >= 40:
+                    continue
+                if matched_id != master_id and master_cnt > 0 and (cur >= master_cnt + 10 or cur >= 68):
+                    continue
+                if matched_id == master_id and cur >= 70:
+                    continue
         order_idx = active_core.index(matched_id) if matched_id in active_core else 99
         # 优先补喂多个协奏的主干音符 (freq>=2)，同档按库存最少、再按协奏复用频次高者优先
         tier = 1 if is_fringe else 0
@@ -1794,11 +1840,19 @@ def u650_buy_random_notes_if_junk_low(
                 Universal650State.junk_note_count = sum(non_core)
     except Exception:
         pass
-    if Universal650State.junk_note_count >= 20:
+    profile = _get_active_note_profile()
+    junk_cap = int(profile.event108_junk_cap)
+    if Universal650State.junk_note_count >= junk_cap:
         logger.info(
-            f"[通用650] 当前杂音符已达 {Universal650State.junk_note_count} 枚(>=20，改档15枚上限已溢出)，跳过90币10随机音符"
+            f"[通用650] 当前杂音符已达 {Universal650State.junk_note_count} 枚(>={junk_cap}, 档位={profile.name})，跳过90币10随机音符"
         )
         return None
+    if profile.tier >= 4 and context is not None:
+        img_c = getattr(context.tasker.controller, "cached_image", None)
+        coins = _read_wallet_coins(context, img_c) if img_c is not None else -1
+        if 0 <= coins < 1500:
+            logger.info(f"[通用650] 重核档金币偏紧({coins}<1500)，跳过90币10随机音符保留潜能预算")
+            return None
     return matched_choices[0]
 
 
@@ -1811,13 +1865,17 @@ def u650_trade_notes_for_coins_if_needed(
 ) -> Choice | None:
     if not matched_choices:
         return None
+    profile = _get_active_note_profile()
+    keep_coins = int(profile.event103_keep_coins)
     if Universal650State.shop_visits >= 1:
         img = getattr(context.tasker.controller, "cached_image", None)
         if img is None:
             img = _capture(context)
         coins = _read_wallet_coins(context, img) if img is not None else -1
-        if coins >= 1800:
-            logger.info(f"[通用650] 金币充裕({coins}>=1800且已过5层店)，跳过5随机音符换150币改保音符")
+        if coins >= keep_coins:
+            logger.info(
+                f"[通用650] 金币充裕({coins}>={keep_coins}, 档位={profile.name})，跳过5随机音符换150币改保音符"
+            )
             return None
     return matched_choices[0]
 
@@ -1999,8 +2057,10 @@ class Universal650PreparationAction(CustomAction):
             + f",替补{len(t['optionals'])})"
             for t in decoded["trekkers"]
         )
+        eff_prof = NOTE_WEIGHT_PROFILES.get(Universal650State.effective_note_tier, NOTE_WEIGHT_PROFILES[2])
         logger.info(
             f"[通用650] 初始化完成 | 区服={lang} | 事件包={event_rules_file} | 队伍={team_desc} | 主控属性={decoded['element']} | "
+            f"音符档位={Universal650State.base_note_tier}->{Universal650State.effective_note_tier}({eff_prof.name}) | "
             f"模式={'冲大毕业' if god_roll_mode else '常规'} | 12层体检={'开启' if enable_12f_abort else '关闭'} | "
             f"禁抓={sorted(forbidden) or '无'} | 规则数={len(priority_list)}"
         )
@@ -2448,12 +2508,289 @@ def _missing_core_levels_u650() -> int:
     return _core_progress().missing
 
 
+class NoteWeightProfile(NamedTuple):
+    tier: int                  # 0=已毕业, 1=精简(<=10核), 2=均衡(11~12核), 3=高负载(13核), 4=重核(>=14核)
+    name: str
+    cushion: int               # 常规店潜能安全垫（币）
+    final_raw_cap: int         # 尾页直接升档预算（币/级）
+    final_edit_cap: int        # 尾页改档净增预算（币/级）
+    urgent_drink_gap: int      # 全开卡后尾页剩余特饮优先缺口（改档后）
+    backbone_80_lead: int      # 八折主干相对 eff_master 的允许超前量
+    backbone_full_max: int     # 原价主干上限（0=跳过，-1=沿用 eff_master 均衡基线）
+    fringe_80_max: int         # 八折边缘上限（0=跳过）
+    fringe_50_max: int         # 五折边缘上限
+    fringe_50_cushion: bool    # 45币五折边缘是否受安全垫约束
+    backbone_80_cushion: bool  # 72币八折主干是否受安全垫约束
+    event108_paid_mode: str    # aggressive / normal / backbone_only / strict
+    event108_junk_cap: int     # Event108 90币随机音符杂音符上限
+    event103_keep_coins: int   # Event103 过5层店保留音符金币线
+
+
+NOTE_WEIGHT_PROFILES: dict[int, NoteWeightProfile] = {
+    0: NoteWeightProfile(
+        tier=0, name="已毕业", cushion=0, final_raw_cap=400, final_edit_cap=320, urgent_drink_gap=99,
+        backbone_80_lead=6, backbone_full_max=55, fringe_80_max=45, fringe_50_max=55,
+        fringe_50_cushion=False, backbone_80_cushion=False,
+        event108_paid_mode="aggressive", event108_junk_cap=25, event103_keep_coins=1200,
+    ),
+    1: NoteWeightProfile(
+        tier=1, name="精简", cushion=120, final_raw_cap=360, final_edit_cap=280, urgent_drink_gap=6,
+        backbone_80_lead=4, backbone_full_max=45, fringe_80_max=35, fringe_50_max=55,
+        fringe_50_cushion=False, backbone_80_cushion=False,
+        event108_paid_mode="aggressive", event108_junk_cap=20, event103_keep_coins=1500,
+    ),
+    2: NoteWeightProfile(
+        tier=2, name="均衡", cushion=200, final_raw_cap=320, final_edit_cap=240, urgent_drink_gap=4,
+        backbone_80_lead=2, backbone_full_max=-1, fringe_80_max=0, fringe_50_max=55,
+        fringe_50_cushion=False, backbone_80_cushion=False,
+        event108_paid_mode="normal", event108_junk_cap=20, event103_keep_coins=1800,
+    ),
+    3: NoteWeightProfile(
+        tier=3, name="高负载", cushion=280, final_raw_cap=280, final_edit_cap=200, urgent_drink_gap=3,
+        backbone_80_lead=0, backbone_full_max=28, fringe_80_max=0, fringe_50_max=35,
+        fringe_50_cushion=True, backbone_80_cushion=False,
+        event108_paid_mode="backbone_only", event108_junk_cap=15, event103_keep_coins=2100,
+    ),
+    4: NoteWeightProfile(
+        tier=4, name="重核", cushion=360, final_raw_cap=240, final_edit_cap=160, urgent_drink_gap=2,
+        backbone_80_lead=-4, backbone_full_max=0, fringe_80_max=0, fringe_50_max=25,
+        fringe_50_cushion=True, backbone_80_cushion=True,
+        event108_paid_mode="strict", event108_junk_cap=10, event103_keep_coins=2400,
+    ),
+}
+
+# 同构筑同阶段离店后改档缺口中位数基准（目前仅 13 核经 18 局通关样本标定；其余核数待补采，缺失时自动回退基础档）
+NOTE_TIER_POST_SHOP_BASELINE_D: dict[tuple[int, int], float] = {
+    (13, 2): 41.5,
+    (13, 3): 24.0,
+}
+
+
+def _count_total_lv6_cores() -> int:
+    """按旅人逐张汇总禁抓过滤后的 Lv.6 目标数 N（避免跨旅人同名通用潜能在 set 中被去重少算）."""
+    return sum(len(v) for v in Universal650State.trekker_core_targets.values())
+
+
+def _compute_base_note_tier() -> int:
+    """按禁抓过滤后的全队 Lv.6 核心数 N 决定基础档 (1=<=10, 2=11~12, 3=13, 4=>=14)."""
+    n_lv6 = _count_total_lv6_cores()
+    if n_lv6 <= 0:
+        return 2
+    if n_lv6 <= 10:
+        tier = 1
+    elif n_lv6 <= 12:
+        tier = 2
+    elif n_lv6 == 13:
+        tier = 3
+    else:
+        tier = 4
+    return tier
+
+
+def _is_hypercarry_main_unopened() -> bool:
+    """极端偏主控构筑（主控 >=7 张 Lv.6 核心，如光队尘沙 7/2/1）在主控目标尚未全部开卡前需保护开卡机会，
+    避免按全队总数 <=10 核误走精简档的积极音符策略。"""
+    st = Universal650State
+    main_cores = st.trekker_core_targets.get(st.main_trekker, [])
+    if len(main_cores) < 7:
+        return False
+    if not State.owned_potentials:
+        return True
+    for cname in main_cores:
+        lv = max(
+            State.owned_potentials.find_level(cname, mode="EXACT", trekker_name=st.main_trekker),
+            State.owned_potentials.find_level(cname, mode="CONTAINS"),
+        )
+        if lv <= 0:
+            return True
+    return False
+
+
+def _initial_effective_note_tier(base_tier: int) -> int:
+    if base_tier < 2 and _is_hypercarry_main_unopened():
+        return 2
+    return base_tier
+
+
+def _count_unopened_t0_cores(progress: CoreProgress | None = None) -> int:
+    st = Universal650State
+    if not st.has_lv6_tier_split:
+        return 0
+    prog = progress if progress is not None else _core_progress()
+    if prog.missing < 0 or not prog.unopened:
+        return 0
+    unopened_set = set(prog.unopened)
+    return sum(
+        1
+        for t0s in st.t0_core_targets.values()
+        for cname in t0s
+        if cname in unopened_set
+    )
+
+
+def _get_stage_baseline_d(
+    n_lv6: int,
+    shop_visits: int,
+    data=None,
+    *,
+    in_shop: bool = False,
+    enhanced_this_shop: bool = False,
+) -> float | None:
+    """读取 (核数, 楼层) 同阶段改档缺口基准 D；若在店内尚未强化，加上本店剩余常规强化期望有效增量以对齐时点."""
+    key = (n_lv6, shop_visits)
+    if key in Universal650State.stage_baseline_d_overrides:
+        base_d = float(Universal650State.stage_baseline_d_overrides[key])
+    elif key in NOTE_TIER_POST_SHOP_BASELINE_D:
+        base_d = float(NOTE_TIER_POST_SHOP_BASELINE_D[key])
+    else:
+        return None
+    if in_shop and not enhanced_this_shop and data is not None:
+        enh_cnt = min(4, max(0, int(getattr(data, "total_enhancement_count", 0) or 0)))
+        if enh_cnt > 0:
+            per_enh = 1.35 if Universal650State.enhance_plus2_count < 5 else 1.0
+            base_d += enh_cnt * per_enh
+    return base_d
+
+
+def _resolve_effective_note_tier(
+    data=None,
+    *,
+    in_shop: bool = False,
+    enhanced_this_shop: bool = False,
+) -> tuple[int, str, dict[str, Any]]:
+    """方案 B（4 基础档 + 独立 0 档毕业）：
+    - 仅确认潜能状态可靠、全必需卡已开且 D==0 时进入 0 档；
+    - 极端偏主控 (>=7 核) 在主控未开齐前不降到 1 档；
+    - 5 层保持基础档；12/19 层起存在同阶段基准时，按 L = baseline_D - D 相对基础档平移至多 ±1 档（限制在 1~4，绝不累积、绝不进 0 档）；
+    - 19 层起仍缺 T0 心标主核时，禁止下调放松档位。
+    """
+    st = Universal650State
+    base_tier = _compute_base_note_tier()
+    st.base_note_tier = base_tier
+    n_lv6 = _count_total_lv6_cores()
+    progress = _core_progress()
+    unopened_t0 = _count_unopened_t0_cores(progress)
+    info: dict[str, Any] = {
+        "n_lv6": n_lv6,
+        "base_tier": base_tier,
+        "missing": progress.missing,
+        "after_edit": progress.after_edit,
+        "unopened": len(progress.unopened),
+        "unopened_t0": unopened_t0,
+        "baseline_d": None,
+        "lead": None,
+    }
+
+    # 冷启动/潜能状态缺失：退回基础档（兼顾偏主控保护），绝不误判毕业
+    if progress.missing < 0 or st.resumed_without_checkpoint:
+        eff = _initial_effective_note_tier(base_tier)
+        reason = "hypercarry_guard" if eff != base_tier else "base_unreliable"
+        return eff, reason, info
+
+    # 毕业判定：全必需卡已开且改档后缺口为 0（区分为原生毕业 / 改档可毕业）
+    if not progress.unopened and progress.after_edit == 0:
+        reason = "native_graduated" if progress.missing == 0 else "edit_graduated"
+        return 0, reason, info
+
+    # 极端偏主控构筑主控尚未开齐：保底均衡档 (>=2)
+    hypercarry_guard = _is_hypercarry_main_unopened()
+    if st.shop_visits <= 1:
+        eff = max(2, base_tier) if hypercarry_guard else base_tier
+        return eff, ("hypercarry_guard" if eff != base_tier else "f5_base"), info
+
+    # 12/19 层相对进度平移（20 层沿用 19 层基准或在缺失时回退基础档）
+    stage_visit = min(st.shop_visits, 3)
+    baseline_d = _get_stage_baseline_d(
+        n_lv6,
+        stage_visit,
+        data=data if st.shop_visits in (2, 3) else None,
+        in_shop=in_shop and st.shop_visits in (2, 3),
+        enhanced_this_shop=enhanced_this_shop,
+    )
+    info["baseline_d"] = baseline_d
+    if baseline_d is None:
+        eff = max(2, base_tier) if hypercarry_guard else base_tier
+        return eff, ("hypercarry_guard" if eff != base_tier else "no_baseline"), info
+
+    lead = baseline_d - float(progress.after_edit)
+    info["lead"] = round(lead, 2)
+    if lead >= 3.0:
+        eff = max(1, base_tier - 1)
+        reason = "ahead"
+    elif lead <= -3.0:
+        eff = min(4, base_tier + 1)
+        reason = "behind"
+    else:
+        eff = base_tier
+        reason = "on_pace"
+
+    if st.shop_visits >= 3 and unopened_t0 > 0 and eff < base_tier:
+        eff = base_tier
+        reason = "t0_unopened_guard"
+    if hypercarry_guard and eff < 2:
+        eff = 2
+        reason = "hypercarry_guard"
+    return eff, reason, info
+
+
+def _get_active_note_profile(data=None) -> NoteWeightProfile:
+    """获取当前生效的离散音符权重档位（同页商店锁档时直接沿用已判档，避免连续买音符反复切档）."""
+    st = Universal650State
+    if st.shop_tier_locked_on_page:
+        tier = st.effective_note_tier
+    else:
+        tier, reason, _ = _resolve_effective_note_tier(data=data, in_shop=(data is not None))
+        st.effective_note_tier = tier
+        st.effective_note_tier_reason = reason
+    return NOTE_WEIGHT_PROFILES.get(tier, NOTE_WEIGHT_PROFILES[2])
+
+
+def _is_edit_graduated(progress: CoreProgress | None = None) -> bool:
+    """改档可毕业：目标全开、改档后缺口为 0，但原生仍缺级（允许高收益音符先于原价特饮，仍保留特饮省道具机会）."""
+    if Universal650State.resumed_without_checkpoint:
+        return False
+    prog = progress if progress is not None else _core_progress()
+    return prog.missing > 0 and not prog.unopened and prog.after_edit == 0
+
+
+def _high_price_drink_u650(items: list, data) -> Any:
+    """改档可毕业时让原价特饮暂时让位于高收益音符；其余情况沿用原生高价特饮策略."""
+    if _is_edit_graduated():
+        return None
+    return shop_pipeline.all_drink(items, data)
+
+
+def _post_note_high_price_drink_u650(items: list, data) -> Any:
+    """仅改档可毕业状态下，在音符策略选购完毕后用余钱补买原价特饮以节省改档道具/释放改档点."""
+    if not _is_edit_graduated():
+        return None
+    return shop_pipeline.all_drink(items, data)
+
+
+U650_HIGH_PRICE_DRINKS_STRATEGY = shop_pipeline.BuyPipeline(
+    name="高价特饮策略",
+    sorter=shop_pipeline.sort_drink,
+    filterer=_high_price_drink_u650,
+    buyer=shop_pipeline.buy_general,
+)
+
+U650_POST_NOTE_HIGH_PRICE_DRINKS_STRATEGY = shop_pipeline.BuyPipeline(
+    name="改档毕业后补特饮策略",
+    sorter=shop_pipeline.sort_drink,
+    filterer=_post_note_high_price_drink_u650,
+    buyer=shop_pipeline.buy_general,
+)
+
+
 def _urgent_remaining_drink_u650(items: list, data) -> Any:
-    """最后一页：未开卡优先；已开卡扣除安全可搬点数再决定是否抢买。"""
+    """最后一页：未开卡优先；已开卡按当前有效档位缺口阈值 (6/4/3/2, 0档不插队) 决定是否抢买."""
     if data.shop_type != "final" or data.should_refresh:
         return None
     progress = _core_progress()
-    if not progress.unopened and progress.after_edit < 4:
+    if progress.unopened:
+        return shop_pipeline.remaining_drink(items, data)
+    profile = _get_active_note_profile(data)
+    if progress.after_edit < profile.urgent_drink_gap:
         return None
     return shop_pipeline.remaining_drink(items, data)
 
@@ -2466,8 +2803,18 @@ URGENT_REMAINING_DRINKS_STRATEGY = shop_pipeline.BuyPipeline(
 )
 
 
-def _select_final_notes(items: list, counts: dict[str, int], budget: int) -> Any:
-    """按改档后协奏净增、花费、未改档收益选择组合。每次购买后用真实余额重算。"""
+def _select_final_notes(
+    items: list,
+    counts: dict[str, int],
+    budget: int,
+    *,
+    raw_cap: int | None = None,
+    edit_cap: int | None = None,
+) -> Any:
+    """按改档后协奏净增、花费、未改档收益选择组合，预算上限按当前有效档位动态取值。每次购买后用真实余额重算。"""
+    profile = _get_active_note_profile()
+    eff_raw_cap = int(raw_cap if raw_cap is not None else profile.final_raw_cap)
+    eff_edit_cap = int(edit_cap if edit_cap is not None else profile.final_edit_cap)
     base = _compute_harmony_sum(counts)
     before = _plan_note_edit(counts)
     best_key = None
@@ -2484,7 +2831,9 @@ def _select_final_notes(items: list, counts: dict[str, int], budget: int) -> Any
             raw_gain = _compute_harmony_sum(sim) - base
             after = _plan_note_edit(sim)
             gain = after.levels - before.levels
-            if cost > max(raw_gain * 320, gain * 240):
+            if raw_gain <= 0 and gain <= 0:
+                continue
+            if cost > max(raw_gain * eff_raw_cap, gain * eff_edit_cap):
                 continue
             key = (gain, -cost, raw_gain, -after.moved)
             if best_key is None or key > best_key:
@@ -2493,14 +2842,49 @@ def _select_final_notes(items: list, counts: dict[str, int], budget: int) -> Any
                 choice = min(group, key=lambda it: (-it.price, it.grid_num))
     if choice is not None:
         logger.info(
-            f"[通用650] 最终页选中 {choice.display_name}×{choice.quantity}，"
-            f"组合花费{-best_key[1]}币，协奏直接+{best_key[2]}，共享15枚改档后净增+{best_key[0]}"
+            f"[通用650] 最终页选中 {choice.display_name}×{choice.quantity}（档位={profile.name}, "
+            f"上限={eff_raw_cap}/{eff_edit_cap}），组合花费{-best_key[1]}币，协奏直接+{best_key[2]}，共享15枚改档后净增+{best_key[0]}"
         )
     return choice
 
 
+def _would_break_critical_refresh(item, data, budget: int, progress: CoreProgress, profile: NoteWeightProfile) -> bool:
+    """保护关键刷新机会（安全垫豁免不等于刷新豁免）：
+    1) 19 层仍有富余刷新次数且未毕业时，禁止单笔音符把净余额买破 1550 刷新线；
+    2) 20 层仍可刷新且仍有必需卡未开时，禁止单笔音符把余额买破本体 refresh_threshold + total_enhancement_cost。
+    """
+    st = Universal650State
+    refresh_rem = int(getattr(data, "refresh_remaining", 0) or 0)
+    if (
+        data.shop_type == "regular"
+        and st.shop_visits == 3
+        and refresh_rem > 0
+        and st.shop_f19_refreshes_done < st.f19_max_refreshes
+        and profile.tier > 0
+        and int(getattr(data, "current_coin", 0) or 0) >= max(0, int(getattr(data, "refresh_cost", 0) or 0))
+    ):
+        if budget >= st.f19_refresh_min_net_coins and (budget - int(item.price)) < st.f19_refresh_min_net_coins:
+            return True
+
+    if (
+        data.shop_type == "final"
+        and bool(getattr(data, "should_refresh", False))
+        and refresh_rem > 0
+        and bool(progress.unopened)
+    ):
+        ref_thr = getattr(data, "refresh_threshold", None)
+        if ref_thr is not None:
+            need = int(ref_thr) + int(getattr(data, "total_enhancement_cost", 0) or 0)
+            if int(data.current_coin) >= need and (int(data.current_coin) - int(item.price)) < need:
+                return True
+    return False
+
+
 def _universal650_select_melody_item(items: list, data) -> Any:
-    """常规页按复用率与折扣控量，最后一页按可行改档方案比较整组货架。"""
+    """两阶段选音符：
+    - 常规页 (5/12/19F 及 20F 仍可刷新页)：按 5 级有效档位、安全垫（45 币五折主干豁免、200 币大包受约束）、关键刷新保护与库存短板筛选；
+    - 实际尾页 (20F 且 not data.should_refresh)：用 15 枚改档求解器按有效档位预算比较整页组合。
+    """
     if data.params.buy_melody_at_final_only and data.shop_type != "final":
         return None
 
@@ -2523,15 +2907,24 @@ def _universal650_select_melody_item(items: list, data) -> Any:
     if not core_items:
         return None
 
+    profile = _get_active_note_profile(data)
+    progress = _core_progress()
+
     if data.shop_type == "final" and not data.should_refresh and len(Universal650State.harmonies_spec) == 6:
         # 背包实读的非协奏音符也可转出。不能把未读到的库存当作免费额度。
         for mid, _ in ALL_MELODY_CN_NAMES:
             if mid not in core_ids:
                 m = data.melodies.get(mid) if getattr(data, "melodies", None) is not None else None
                 counts[mid] = m.count if m is not None and m.count >= 0 else Universal650State.note_counts.get(mid, 0)
-        return _select_final_notes(core_items, counts, budget)
+        return _select_final_notes(
+            core_items,
+            counts,
+            budget,
+            raw_cap=profile.final_raw_cap,
+            edit_cap=profile.final_edit_cap,
+        )
 
-    # 阶段一：常规商店 (5/12/19F) 或最终商店仍有刷新 -> 母本音符天花板 × 折扣分档 × 协奏复用频次优先
+    # 阶段一：常规商店 (5/12/19F) 或最终商店仍有刷新 -> 母本音符天花板 × 折扣分档 × 协奏复用频次 × 有效档位
     master_cnt = counts.get(master_id, 0)
     # 防止开局辅助秘纹不送母本音符（例如暗之音前期仅 3~8 枚）把强攻/绝招/幸运等高复用主干音符锁死不买
     eff_master = max(master_cnt, 30 if Universal650State.shop_visits <= 2 else 35)
@@ -2541,9 +2934,8 @@ def _universal650_select_melody_item(items: list, data) -> Any:
     max_partner = max((counts.get(p, 0) for p in backbone_partners), default=master_cnt)
     backbone_vals = sorted(counts.get(m, 0) for m in ([master_id] + backbone_partners))
     second_lowest = backbone_vals[1] if len(backbone_vals) >= 2 else backbone_vals[0]
-    missing_core_lvs = _missing_core_levels_u650()
-    # 常规商店在全队核心未满时，为后续爬塔 40 币刷牌保留 200 币安全垫，但仅限制原价音符，绝不拦 5 折/8 折主干音符
-    full_price_cushion = 200 if (data.shop_type == "regular" and missing_core_lvs != 0) else 0
+    cushion = profile.cushion if data.shop_type == "regular" else (profile.cushion if profile.tier >= 3 else 0)
+    lead_cap_80 = profile.backbone_80_lead + (2 if profile.tier == 2 and Universal650State.shop_visits >= 3 else 0)
     eligible: list[Any] = []
 
     for it in core_items:
@@ -2555,10 +2947,24 @@ def _universal650_select_melody_item(items: list, data) -> Any:
         qty = int(it.quantity)
         if cur >= 75:
             continue
-        if disc > 0.85 and (budget - it.price) < full_price_cushion:
+        if _would_break_critical_refresh(it, data, budget, progress, profile):
             continue
+
         freq = int(freq_map.get(mid, 2 if not has_backbone else 1))
         is_fringe = has_backbone and freq <= 1 and mid != master_id
+
+        # 商品级安全垫检查：45 币五折主干 ×5 豁免安全垫；200 币大包 / 原价 / 八折边缘必检安全垫
+        needs_cushion = False
+        if qty == 15:
+            needs_cushion = True
+        elif disc > 0.85:
+            needs_cushion = True
+        elif is_fringe:
+            needs_cushion = (disc > 0.55) or profile.fringe_50_cushion
+        elif disc > 0.55:
+            needs_cushion = profile.backbone_80_cushion
+        if needs_cushion and (budget - it.price) < cushion:
+            continue
 
         if mid == master_id:
             if Universal650State.shop_visits <= 2:
@@ -2568,35 +2974,52 @@ def _universal650_select_melody_item(items: list, data) -> Any:
                 cap_5 = max(45, min(68, max_partner + 12))
                 cap_15 = max(40, min(55, max_partner + 8))
             if qty == 5:
-                if disc <= 0.85:
+                if disc <= 0.55:
                     if cur < cap_5:
                         eligible.append(it)
-                elif cur < 55 and cur <= max(40, max_partner + 5):
-                    eligible.append(it)
+                elif disc <= 0.85:
+                    master_80_cap = min(cap_5, max(30, max_partner + 4)) if profile.tier >= 4 else cap_5
+                    if cur < master_80_cap:
+                        eligible.append(it)
+                else:
+                    if profile.backbone_full_max == 0:
+                        pass
+                    elif profile.backbone_full_max > 0:
+                        if cur < profile.backbone_full_max and cur <= max(profile.backbone_full_max, max_partner + 5):
+                            eligible.append(it)
+                    elif cur < 55 and cur <= max(40, max_partner + 5):
+                        eligible.append(it)
             elif qty == 15:
                 if disc <= 0.55 and cur <= cap_15:
                     eligible.append(it)
                 elif data.shop_type == "final" and disc <= 0.85 and cur <= min(55, max(40, max_partner + 5)):
                     eligible.append(it)
         elif is_fringe:
-            # 单协奏边缘音符（如 6 核暗队里 freq=1 的技巧/暴发）：阶段一只买 5 折，省下 8 折/原价预算给核心潜能与主干音符，剩余交由 20 层尾页精确求解与改档兜底
             if qty == 5:
-                if disc <= 0.55 and cur <= min(eff_master + 5, 55):
+                if disc <= 0.55 and cur <= min(eff_master + 5, profile.fringe_50_max):
+                    eligible.append(it)
+                elif disc <= 0.85 and profile.fringe_80_max > 0 and cur <= min(eff_master, profile.fringe_80_max):
                     eligible.append(it)
             elif qty == 15:
-                if disc <= 0.55 and cur <= min(eff_master, 45):
+                if disc <= 0.55 and profile.tier <= 2 and cur <= min(eff_master, 45):
                     eligible.append(it)
         else:
-            lead_cap_80 = 4 if Universal650State.shop_visits >= 3 else 2
             if qty == 5:
                 if disc <= 0.55:
                     if cur <= eff_master + 10:
                         eligible.append(it)
                 elif disc <= 0.85:
-                    if cur <= eff_master + lead_cap_80:
+                    cap_80 = max(20, eff_master + lead_cap_80) if lead_cap_80 < 0 else (eff_master + lead_cap_80)
+                    if cur <= cap_80:
                         eligible.append(it)
                 else:
-                    if cur < eff_master:
+                    if profile.backbone_full_max == 0:
+                        pass
+                    elif profile.backbone_full_max > 0:
+                        cap_full = max(eff_master, profile.backbone_full_max) if profile.tier <= 1 else min(eff_master, profile.backbone_full_max)
+                        if cur < cap_full:
+                            eligible.append(it)
+                    elif cur < eff_master:
                         if Universal650State.shop_visits >= 3 or cur < 30 or cur <= second_lowest:
                             eligible.append(it)
             elif qty == 15:
@@ -2604,7 +3027,7 @@ def _universal650_select_melody_item(items: list, data) -> Any:
                     if cur <= eff_master + 8 and cur < 68:
                         eligible.append(it)
                 elif data.shop_type == "final" and disc <= 0.85:
-                    if cur < eff_master + lead_cap_80 and cur < 65:
+                    if cur < eff_master + max(0, lead_cap_80) and cur < 65:
                         eligible.append(it)
 
     if not eligible:
@@ -2639,9 +3062,10 @@ class Universal650ShopHandler(ShopHandler):
 
     strategies = [
         shop_pipeline.DRINK_BUY_STRATEGY,
-        shop_pipeline.HIGH_PRICE_DRINKS_STRATEGY,
+        U650_HIGH_PRICE_DRINKS_STRATEGY,
         URGENT_REMAINING_DRINKS_STRATEGY,
         UNIVERSAL650_MELODY_STRATEGY,
+        U650_POST_NOTE_HIGH_PRICE_DRINKS_STRATEGY,
         shop_pipeline.REMAINING_DRINKS_STRATEGY,
         shop_pipeline.FINAL_REMAINDER_STRATEGY,
     ]
@@ -2650,6 +3074,12 @@ class Universal650ShopHandler(ShopHandler):
         super().__init__(interactor, data)
         self.bag_notes_verified: bool = False
         self.f19_refreshes_done: int = 0
+        self.enhanced_this_shop: bool = False
+        self.page_index: int = 0
+        self._page_tier: int | None = None
+        self._page_pot_sig: tuple[tuple[str, int], ...] | None = None
+        Universal650State.shop_f19_refreshes_done = 0
+        Universal650State.shop_tier_locked_on_page = False
 
     def _is_main_trekker_fully_maxed(self) -> bool:
         main_tk = Universal650State.main_trekker
@@ -2769,6 +3199,17 @@ class Universal650ShopHandler(ShopHandler):
         super().refresh()
         if self.data.shop_type == "regular" and Universal650State.shop_visits == 3:
             self.f19_refreshes_done += 1
+            Universal650State.shop_f19_refreshes_done = self.f19_refreshes_done
+        self._page_tier = None
+        Universal650State.shop_tier_locked_on_page = False
+
+    def _enhance(self) -> bool:
+        ok = super()._enhance()
+        if ok:
+            self.enhanced_this_shop = True
+            self._page_tier = None
+            Universal650State.shop_tier_locked_on_page = False
+        return ok
 
     def _should_buy_f19_260_enhance(self) -> bool:
         if (
@@ -2813,26 +3254,75 @@ class Universal650ShopHandler(ShopHandler):
                     f"[通用650] 主控「{Universal650State.main_trekker}」Lv.6核心已全满，跳过主控定向特饮 (格子 {item.grid_num}, {item.price}币)"
                 )
 
+    def _sync_page_note_tier(self) -> None:
+        """统一采样点判档并保持同页稳定：
+        - 进店/刷新换页首次判档；
+        - 同页单纯买音符期间锁档不抖动；
+        - 潜能变化（买特饮/强化）或达到毕业条件时立即重判。
+        """
+        pot_sig = tuple((p.name, int(p.level)) for p in State.owned_potentials)
+        prog = _core_progress()
+        just_graduated = (
+            not Universal650State.resumed_without_checkpoint
+            and prog.missing >= 0
+            and not prog.unopened
+            and prog.after_edit == 0
+            and self._page_tier != 0
+        )
+        if self._page_tier is None or pot_sig != self._page_pot_sig or just_graduated:
+            tier, reason, info = _resolve_effective_note_tier(
+                data=self.data,
+                in_shop=True,
+                enhanced_this_shop=self.enhanced_this_shop,
+            )
+            self._page_tier = tier
+            self._page_pot_sig = pot_sig
+            Universal650State.effective_note_tier = tier
+            Universal650State.effective_note_tier_reason = reason
+            Universal650State.shop_f19_refreshes_done = self.f19_refreshes_done
+            Universal650State.shop_tier_locked_on_page = True
+            prof = NOTE_WEIGHT_PROFILES.get(tier, NOTE_WEIGHT_PROFILES[2])
+            logger.info(
+                f"[通用650] 音符权重判档 | 第{Universal650State.shop_visits}店P{max(1, self.page_index)} | "
+                f"N={info['n_lv6']}核 基础={info['base_tier']} -> 有效={tier}({prof.name}, {reason}) | "
+                f"D={info['after_edit']} 基准={info['baseline_d']} 领先={info['lead']} 未开={info['unopened']}(T0:{info['unopened_t0']})"
+            )
+        else:
+            Universal650State.effective_note_tier = self._page_tier
+            Universal650State.shop_f19_refreshes_done = self.f19_refreshes_done
+            Universal650State.shop_tier_locked_on_page = True
+
     def read_goods_page_info(self) -> None:
         super().read_goods_page_info()
+        self.page_index += 1
+        self._page_tier = None
+        Universal650State.shop_tier_locked_on_page = False
         for item in self.data.items:
             _sanitize_shop_item_price(item)
         self._mask_unneeded_specified_drinks()
 
     def _buy_plan_generator(self):
-        for buy_plan in self.strategies:
-            while True:
-                if self.interactor.context.tasker.stopping:
-                    return
-                self._mask_unneeded_specified_drinks()
+        # 每笔购买后从高优策略重扫，确保：1) 买特饮触发毕业立即切档；2) 20 层买音符导致 should_refresh 翻转时立刻重检紧急剩余特饮；
+        # 3) 同页单纯买音符期间档位保持锁定不抖动。
+        while not self.interactor.context.tasker.stopping:
+            self._mask_unneeded_specified_drinks()
+            self._sync_page_note_tier()
+            picked = None
+            for buy_plan in self.strategies:
                 plan = buy_plan.get_plan(self)
-                if not plan.target_item:
+                if plan.target_item:
+                    picked = plan
                     break
-                yield plan
+            if picked is None:
+                return
+            yield picked
 
     def execute_buy_plan(self):
-        super().execute_buy_plan()
-        self._sync_notes_to_state()
+        try:
+            super().execute_buy_plan()
+        finally:
+            Universal650State.shop_tier_locked_on_page = False
+            self._sync_notes_to_state()
 
     def _sync_notes_to_state(self) -> None:
         try:
@@ -2963,6 +3453,11 @@ class Universal650ShopAction(CustomAction):
             },
         )
         interactor.back_to_main_page()
+        # 离店后按最终潜能状态刷新一次有效档位，供后续事件节点 (Event 103/108) 沿用
+        Universal650State.shop_tier_locked_on_page = False
+        eff_t, eff_reason, _ = _resolve_effective_note_tier(data=None, in_shop=False)
+        Universal650State.effective_note_tier = eff_t
+        Universal650State.effective_note_tier_reason = f"post_shop:{eff_reason}"
         Universal650State.save_checkpoint()
         return not interactor.context.tasker.stopping
 
