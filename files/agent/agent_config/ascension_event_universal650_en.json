@@ -70,7 +70,7 @@
     ]
   },
   {
-    "description": "[5a Event102 3-Choice Potential] Default 120c Support; switch to 160c Main after 12F if Main missing core",
+    "description": "[5a Event102 3-Choice Potential] Standard defaults to 120c Support (160c Main after 12F if Main missing core); hypercarry mode prefers 160c Main even before 12F while Main is natively unfinished (wallet-guarded)",
     "custom": "u650_pick_event102_potential",
     "consequences": [
       "^Spend\\s*[^0-9]{0,6}120\\s+to obtain random Support Potential",

@@ -62,6 +62,8 @@ from utils import logger as logger_module
 
 logger = logger_module.get_logger(__name__)
 
+SHOP_POTENTIAL_SOURCES = ("drink", "specified_drink", "enhance")
+
 FAST_POTENTIAL_PIPELINE_OVERRIDES: dict[str, Any] = {
     "星塔_节点_进入潜能选择_agent": {
         "pre_delay": 0,
@@ -795,6 +797,26 @@ class Universal650State:
     core_note_freq: dict[str, int] = {}
     starting_note_counts: dict[str, int] = {}
 
+    # 极度偏主控构筑模式（由 reset_session 禁抓过滤后的常规 Lv.6 目标分布派生，无前端开关）
+    hypercarry_main_mode: bool = False
+    hypercarry_full_mode: bool = False
+    hypercarry_light_mode: bool = False
+    hypercarry_shape: tuple[int, int, int] = (0, 0, 0)
+
+    # 内部消融实验开关（仅供本地对照测试/模拟独立关闭各分支，不暴露给前端 UI）
+    # 注：按 800 对四工况配对消融证据（见方案第 7.2/8 节），hc_enable_assist_yield 仅微升主控开齐率(+1.4~2.2%)
+    # 却使全队改档达标率下降 3.0~6.8%（M7ASht 飙升且 12F 金币误杀+49局），故按采用原则默认关闭、保留逻辑待实机复评。
+    hc_enable_lock_7th: bool = True
+    hc_enable_assist_yield: bool = False
+    hc_enable_cross_span_slot: bool = True
+    hc_enable_f1_spec_drink: bool = True
+    hc_enable_f1_extra_260: bool = True
+    hc_enable_event102_main: bool = True
+    hc_enable_f19_save_refresh: bool = True
+    hc_enable_f20_spec_drink: bool = True
+    hc_f1_extra_260_min_coins: int = 540
+    hc_f19_save_all_refreshes: bool = False
+
     # 商店与动态音符档位运行时状态（不持久化连续权重，续行按潜能与楼层重算）
     base_note_tier: int = 2
     effective_note_tier: int = 2
@@ -836,9 +858,13 @@ class Universal650State:
     abort_reason: str = ""
     aborted_this_run: bool = False
     shop_visits: int = 0
-    shop_stage: str = "idle"       # idle=已确认离店/未进店, in_shop=正在店内购物/强化, pending_exit=购物结束待点上楼离开
+    shop_stage: str = "idle"       # pending_exit 包括已发出上楼点击、尚无下一层证据
     shop_visit_type: str = ""      # 当前/待离开商店类型: "" | "regular" | "final"
+    shop_leave_attempts: int = 0   # 仅限制本次运行的点击次数，人工重启后允许重试
     f19_refreshes_used: int = 0
+    f19_refresh_pending: int = 0   # >0 表示已发起刷新、尚未核对的刷新前剩余次数
+    f1_spec_drink_attempted: bool = False
+    f1_extra_260_attempted: bool = False
     enhance_plus2_count: int = 0
     new_plus3_count: int = 0
     note_counts: dict[str, int] = {}
@@ -957,6 +983,12 @@ class Universal650State:
         cls.f19_max_refreshes = int(f19_max_refreshes)
         cls.completed_runs = 0
         cls.aborted_runs = 0
+        (
+            cls.hypercarry_main_mode,
+            cls.hypercarry_full_mode,
+            cls.hypercarry_light_mode,
+            cls.hypercarry_shape,
+        ) = _compute_hypercarry_mode()
         cls.base_note_tier = _compute_base_note_tier()
         cls.reset_run()
 
@@ -972,7 +1004,11 @@ class Universal650State:
         cls.shop_visits = 0
         cls.shop_stage = "idle"
         cls.shop_visit_type = ""
+        cls.shop_leave_attempts = 0
         cls.f19_refreshes_used = 0
+        cls.f19_refresh_pending = 0
+        cls.f1_spec_drink_attempted = False
+        cls.f1_extra_260_attempted = False
         cls.shop_f19_refreshes_done = 0
         cls.shop_tier_locked_on_page = False
         cls.base_note_tier = _compute_base_note_tier()
@@ -999,8 +1035,44 @@ class Universal650State:
         if cls.shop_stage != "idle" or cls.shop_visit_type:
             cls.shop_stage = "idle"
             cls.shop_visit_type = ""
+            cls.shop_leave_attempts = 0
+            cls.f19_refresh_pending = 0
+            cls.f1_spec_drink_attempted = False
+            cls.f1_extra_260_attempted = False
             if save:
                 cls.save_checkpoint()
+
+    @classmethod
+    def _restore_shop_visit(cls, data: dict[str, Any]) -> None:
+        """没有访问阶段的旧快照可能写于店内。先查商店完成记录及其后的非商店动作。"""
+        stage = data.get("shop_stage")
+        kind = data.get("shop_visit_type")
+        cls.shop_leave_attempts = 0
+        cls.shop_stage, cls.shop_visit_type = "idle", ""
+        if not cls.shop_visits or stage == "idle":
+            return
+        cls.shop_visit_type = "final" if cls.shop_visits >= 4 else "regular"
+        if stage in ("in_shop", "pending_exit"):
+            cls.shop_stage = stage
+            if kind in ("regular", "final"):
+                cls.shop_visit_type = kind
+            return
+
+        # 旧版只在整店结束时追加 shop。上一次商店之后的普通选牌也可能发生在
+        # 本次进店之前，不能仅凭它把一次尚未结束的访问认作已离店。
+        cls.shop_stage = "in_shop"
+        for i, step in enumerate(cls.run_trace):
+            if step.get("k") == "shop" and step.get("visit") == cls.shop_visits:
+                cls.shop_stage = "pending_exit"
+                for later in cls.run_trace[i + 1:]:
+                    if later.get("k") == "event" or (
+                        later.get("k") == "pot_pick" and later.get("src")
+                        and later["src"] not in SHOP_POTENTIAL_SOURCES
+                    ):
+                        cls.confirm_shop_exited()
+                        break
+                break
+        logger.info(f"[通用650] 兼容旧快照：第 {cls.shop_visits} 店恢复为 {cls.shop_stage}")
 
     @classmethod
     def checkpoint_path(cls) -> Path:
@@ -1050,6 +1122,9 @@ class Universal650State:
                 "shop_stage": cls.shop_stage,
                 "shop_visit_type": cls.shop_visit_type,
                 "f19_refreshes_used": cls.f19_refreshes_used,
+                "f19_refresh_pending": cls.f19_refresh_pending,
+                "f1_spec_drink_attempted": bool(cls.f1_spec_drink_attempted),
+                "f1_extra_260_attempted": bool(cls.f1_extra_260_attempted),
                 "enhance_plus2_count": cls.enhance_plus2_count,
                 "new_plus3_count": cls.new_plus3_count,
                 "note_counts": {str(k): int(v) for k, v in cls.note_counts.items()},
@@ -1114,10 +1189,6 @@ class Universal650State:
         cls.gamble_650_won = bool(data.get("gamble_650_won", False))
         cls.gamble_650_resolved = bool(data.get("gamble_650_resolved", False))
         cls.shop_visits = max(0, int(data.get("shop_visits", 0)))
-        raw_stage = data.get("shop_stage")
-        cls.shop_stage = raw_stage if raw_stage in ("idle", "in_shop", "pending_exit") else "idle"
-        raw_vtype = data.get("shop_visit_type")
-        cls.shop_visit_type = raw_vtype if raw_vtype in ("", "regular", "final") else ""
         cls.f19_refreshes_used = max(0, int(data.get("f19_refreshes_used", 0)))
         cls.shop_f19_refreshes_done = cls.f19_refreshes_used
         cls.enhance_plus2_count = max(0, int(data.get("enhance_plus2_count", 0)))
@@ -1133,6 +1204,22 @@ class Universal650State:
         raw_trace = data.get("run_trace")
         if isinstance(raw_trace, list):
             cls.run_trace = [x for x in raw_trace if isinstance(x, dict)][-200:]
+        cls._restore_shop_visit(data)
+        pending = data.get("f19_refresh_pending")
+        cls.f19_refresh_pending = (
+            pending if cls.shop_stage == "in_shop" and cls.shop_visits == 3
+            and type(pending) is int and pending > 0 else 0
+        )
+        # 首店定向特例与额外 260 尝试状态：旧快照已在第 1 店 in_shop 且缺字段时保守跳过，未进店则允许触发
+        legacy_in_f1_shop = (cls.shop_visits == 1 and cls.shop_stage == "in_shop")
+        if "f1_spec_drink_attempted" in data:
+            cls.f1_spec_drink_attempted = bool(data["f1_spec_drink_attempted"])
+        else:
+            cls.f1_spec_drink_attempted = legacy_in_f1_shop
+        if "f1_extra_260_attempted" in data:
+            cls.f1_extra_260_attempted = bool(data["f1_extra_260_attempted"])
+        else:
+            cls.f1_extra_260_attempted = legacy_in_f1_shop
 
         raw_harmonies = data.get("harmonies_spec") or []
         raw_discs = [str(x) for x in (data.get("discovered_discs") or [])]
@@ -1731,6 +1818,38 @@ def u650_track_650_gamble(
     return matched_choices[0]
 
 
+def _find_free_leave_choice(event_info: EventInfo | None) -> Choice | None:
+    """在完整事件选项中查找明确免费的退出/无事发生项（绝不凭索引猜测付费或未知项）."""
+    if event_info is None or not getattr(event_info, "choices", None):
+        return None
+    spend_kws = ("消耗", "spend", "消費", "소모", "120", "160", "180", "200")
+    free_cons_kws = (
+        "无事发生", "什么都不", "無事發生", "什麼都不",
+        "nothing happens", "nothing",
+        "何も起きない", "何も起こらない",
+        "아무 일도", "아무것도",
+        "离开", "離開", "leave", "去る", "떠나",
+    )
+    free_text_kws = (
+        "离开", "離開", "算了", "不用了", "放弃", "放棄",
+        "leave", "walk away", "never mind", "pass",
+        "立ち去る", "やめておく", "離れる",
+        "떠난다", "그만둔다", "지나친다",
+    )
+    for ch in event_info.choices:
+        cons = (ch.consequence or "").strip()
+        txt = (ch.text or "").strip()
+        cons_low = cons.lower()
+        txt_low = txt.lower()
+        if any(sk in cons_low for sk in spend_kws) or any(sk in txt_low for sk in spend_kws):
+            continue
+        if any(fk in cons_low for fk in free_cons_kws):
+            return ch
+        if not cons and any(fk in txt_low for fk in free_text_kws):
+            return ch
+    return None
+
+
 @custom_rule("u650_pick_event102_potential")
 def u650_pick_event102_potential(
     context: Context,
@@ -1745,6 +1864,50 @@ def u650_pick_event102_potential(
     main_kws = kw["main"] + ("主控", "Main", "主力", "메인")
     assist_choice = next((c for c in matched_choices if any(k in (c.consequence or "") for k in sup_kws)), None)
     main_choice = next((c for c in matched_choices if any(k in (c.consequence or "") for k in main_kws)), None)
+
+    st = Universal650State
+    if st.hypercarry_main_mode and st.hc_enable_event102_main:
+        hp = _hypercarry_progress()
+        if hp.reliable:
+            if hp.main_full:
+                logger.info(f"[通用650] Event102 偏主控主控已原生满级，回退优先120币援护潜能")
+                return assist_choice or main_choice or matched_choices[0]
+            # 主控原生未完成（可改档补满仍算原生未完成）：先读钱包，未知保持原事件逻辑
+            coins = -1
+            if context is not None:
+                try:
+                    img = getattr(context.tasker.controller, "cached_image", None)
+                    if img is None:
+                        img = _capture(context)
+                    if img is not None:
+                        coins = _read_wallet_coins(context, img)
+                except Exception:
+                    coins = -1
+            if coins >= 0:
+                if coins >= 160:
+                    if main_choice is not None:
+                        logger.info(
+                            f"[通用650] Event102 偏主控优先160币主控潜能(金币={coins}, 主控缺级={hp.main_gap}, 未开={len(hp.missing_names)})"
+                        )
+                        return main_choice
+                    return assist_choice or matched_choices[0]
+                if coins >= 120:
+                    if assist_choice is not None:
+                        logger.info(f"[通用650] Event102 偏主控余额 {coins} in [120,159]，改选120币援护潜能")
+                        return assist_choice
+                    free_ch = _find_free_leave_choice(event_info)
+                    if free_ch is not None:
+                        logger.info(f"[通用650] Event102 偏主控余额 {coins} 不足160且无援护项，选免费退出项「{free_ch.text}」")
+                        return free_ch
+                    logger.warning(f"[通用650] Event102 偏主控余额 {coins} 不足160且无援护/免费退出项，风险回退")
+                    return main_choice or matched_choices[0]
+                free_ch = _find_free_leave_choice(event_info)
+                if free_ch is not None:
+                    logger.info(f"[通用650] Event102 偏主控余额 {coins}<120，选择明确免费退出项「{free_ch.text}」")
+                    return free_ch
+                logger.warning(f"[通用650] Event102 偏主控余额 {coins}<120 且未识别到明确免费退出项，沿用原回退(存在点付费项风险)")
+                return assist_choice or main_choice or matched_choices[0]
+
     if not assist_choice:
         return main_choice or matched_choices[0]
 
@@ -2113,9 +2276,13 @@ class Universal650PreparationAction(CustomAction):
             for t in decoded["trekkers"]
         )
         eff_prof = NOTE_WEIGHT_PROFILES.get(Universal650State.effective_note_tier, NOTE_WEIGHT_PROFILES[2])
+        hc_tag = (
+            f"完整偏主控{Universal650State.hypercarry_shape}" if Universal650State.hypercarry_full_mode
+            else (f"轻度偏主控{Universal650State.hypercarry_shape}" if Universal650State.hypercarry_light_mode else "常规")
+        )
         logger.info(
             f"[通用650] 初始化完成 | 区服={lang} | 事件包={event_rules_file} | 队伍={team_desc} | 主控属性={decoded['element']} | "
-            f"音符档位={Universal650State.base_note_tier}->{Universal650State.effective_note_tier}({eff_prof.name}) | "
+            f"构筑={hc_tag} | 音符档位={Universal650State.base_note_tier}->{Universal650State.effective_note_tier}({eff_prof.name}) | "
             f"模式={'冲大毕业' if god_roll_mode else '常规'} | 12层体检={'开启' if enable_12f_abort else '关闭'} | "
             f"禁抓={sorted(forbidden) or '无'} | 规则数={len(priority_list)}"
         )
@@ -2479,6 +2646,7 @@ def _evaluate_12f_checkpoint_universal(
                 f"核心音符严重偏科({low_desc}且{n_core}核总计{core_note_sum}<{eff_skew_cap}枚)"
             )
 
+    hp = _hypercarry_progress()
     metrics = {
         "core_grabs": core_grabs,
         "coins": coins,
@@ -2488,6 +2656,16 @@ def _evaluate_12f_checkpoint_universal(
         "eff_skew_cap": eff_skew_cap,
         "eff_min_grabs": eff_min_grabs,
         "junk_cards": junk_cards,
+        "hypercarry_mode": (
+            "full" if Universal650State.hypercarry_full_mode
+            else ("light" if Universal650State.hypercarry_light_mode else "normal")
+        ),
+        "main_opened": hp.opened,
+        "main_maxed": hp.maxed,
+        "main_regular": hp.regular,
+        "main_upgradable": hp.upgradable,
+        "main_gap": hp.main_gap,
+        "main_padding": hp.padding,
     }
     return bool(reasons), "；".join(reasons), metrics
 
@@ -2657,23 +2835,165 @@ def _compute_base_note_tier() -> int:
     return tier
 
 
-def _is_hypercarry_main_unopened() -> bool:
-    """极端偏主控构筑（主控 >=7 张 Lv.6 核心，如光队尘沙 7/2/1）在主控目标尚未全部开卡前需保护开卡机会，
-    避免按全队总数 <=10 核误走精简档的积极音符策略。"""
+class HypercarryProgress(NamedTuple):
+    opened: int
+    maxed: int
+    missing_names: tuple[str, ...]
+    missing_lv1_must: tuple[str, ...]
+    regular: int
+    upgradable: int
+    padding: int
+    main_gap: int
+    main_full: bool
+    reliable: bool
+
+
+def _compute_hypercarry_mode() -> tuple[bool, bool, bool, tuple[int, int, int]]:
+    """按禁抓过滤后的常规 Lv.6 目标数 (M, A, B) 派生偏主控模式（粉卡、Lv.1♥、替补不计）."""
     st = Universal650State
-    main_cores = st.trekker_core_targets.get(st.main_trekker, [])
-    if len(main_cores) < 7:
-        return False
-    if not State.owned_potentials:
-        return True
-    for cname in main_cores:
-        lv = max(
-            State.owned_potentials.find_level(cname, mode="EXACT", trekker_name=st.main_trekker),
-            State.owned_potentials.find_level(cname, mode="CONTAINS"),
-        )
+    if len(st.trekker_order) < 3 or not st.main_trekker or st.trekker_order[0] != st.main_trekker:
+        return False, False, False, (0, 0, 0)
+    m = len(st.trekker_core_targets.get(st.trekker_order[0], []))
+    a = len(st.trekker_core_targets.get(st.trekker_order[1], []))
+    b = len(st.trekker_core_targets.get(st.trekker_order[2], []))
+    shape = (m, a, b)
+    if m >= 7:
+        return True, True, False, shape
+    if m == 6 and m >= 2 * (a + b):
+        return True, False, True, shape
+    return False, False, False, shape
+
+
+def _hypercarry_progress() -> HypercarryProgress:
+    """无副作用的单一主控进度计算入口：按角色与规范卡名去重，绝不借用其他角色同名牌推断主控开齐或腾位."""
+    st = Universal650State
+    main_tk = st.main_trekker
+    main_targets = list(st.trekker_core_targets.get(main_tk, []))
+    main_lv1_must = list(st.trekker_lv1_must_targets.get(main_tk, []))
+
+    trekkers = (st.decoded_preset or {}).get("trekkers") or []
+    main_info = next((t for t in trekkers if t.get("name") == main_tk), None)
+    main_normals_pool: list[str] = list((main_info or {}).get("all_normals") or [])
+    main_pinks_pool: list[str] = list((main_info or {}).get("pink_cores") or [])
+    other_normals_pool: list[str] = []
+    for t in trekkers:
+        if t.get("name") != main_tk:
+            other_normals_pool.extend(t.get("all_normals") or [])
+
+    reliable = bool(st.potentials_reliable) and not bool(st.resumed_without_checkpoint) and bool(main_tk) and bool(main_info)
+
+    def _canonical_in_pool(raw_name: str, pool: list[str]) -> str | None:
+        if not raw_name or not pool:
+            return None
+        for cname in pool:
+            if raw_name == cname:
+                return cname
+        hits = [cname for cname in pool if AssistantPriorityHandler._match_potential_name(raw_name, cname)]
+        if len(hits) == 1:
+            return hits[0]
+        return None
+
+    main_regular_levels: dict[str, int] = {}
+    for p in State.owned_potentials:
+        lv = int(getattr(p, "level", 0) or 0)
+        if getattr(p, "core", False) or lv <= 0:
+            continue
+        raw_nm = str(getattr(p, "name", "") or "").strip()
+        if not raw_nm:
+            reliable = False
+            continue
+        tk_obj = getattr(p, "trekker", None)
+        tk_name = str(getattr(tk_obj, "name", "") or "").strip() if tk_obj is not None else ""
+        tk_is_main = bool(getattr(tk_obj, "is_main", False)) if tk_obj is not None else False
+
+        belongs_to_main = False
+        if tk_name:
+            if tk_name == main_tk:
+                belongs_to_main = True
+            else:
+                continue
+        else:
+            in_main = _canonical_in_pool(raw_nm, main_normals_pool)
+            in_other = _canonical_in_pool(raw_nm, other_normals_pool)
+            if in_main is not None and in_other is None:
+                belongs_to_main = True
+            elif in_other is not None and in_main is None:
+                continue
+            elif tk_is_main:
+                belongs_to_main = True
+            else:
+                # 归属不明（跨角色同名缺角色归属或未知卡缺角色归属）：标记不可信，绝不误判开齐或腾位
+                reliable = False
+                continue
+
+        if not belongs_to_main:
+            continue
+        # 防粉卡误标 rarity="" 混入常规位
+        if _canonical_in_pool(raw_nm, main_pinks_pool) is not None and _canonical_in_pool(raw_nm, main_normals_pool) is None:
+            continue
+
+        canon = _canonical_in_pool(raw_nm, main_normals_pool) or re.sub(r"\W", "", raw_nm) or raw_nm
+        main_regular_levels[canon] = max(main_regular_levels.get(canon, 0), min(6, lv))
+
+    opened = 0
+    maxed = 0
+    missing_names: list[str] = []
+    lv6_gap = 0
+    for cname in main_targets:
+        lv = main_regular_levels.get(cname, 0)
         if lv <= 0:
-            return True
-    return False
+            # 容错：规范名键未直接命中时仅在主控已去重常规池内二次匹配
+            for k, v in main_regular_levels.items():
+                if AssistantPriorityHandler._match_potential_name(k, cname) or AssistantPriorityHandler._match_potential_name(cname, k):
+                    lv = max(lv, v)
+        if lv >= 1:
+            opened += 1
+        else:
+            missing_names.append(cname)
+        if lv >= 6:
+            maxed += 1
+        lv6_gap += max(0, 6 - lv)
+
+    missing_lv1_must: list[str] = []
+    for mname in main_lv1_must:
+        lv = main_regular_levels.get(mname, 0)
+        if lv <= 0:
+            for k, v in main_regular_levels.items():
+                if AssistantPriorityHandler._match_potential_name(k, mname) or AssistantPriorityHandler._match_potential_name(mname, k):
+                    lv = max(lv, v)
+        if lv <= 0:
+            missing_lv1_must.append(mname)
+
+    regular = len(main_regular_levels)
+    upgradable = sum(1 for lv in main_regular_levels.values() if 1 <= lv < 6)
+    padding = max(0, 3 - upgradable) if regular >= 6 else 0
+    main_gap = lv6_gap + len(missing_lv1_must)
+    has_any_target = bool(main_targets or main_lv1_must)
+    main_full = has_any_target and main_gap == 0 and not missing_lv1_must
+    return HypercarryProgress(
+        opened=opened,
+        maxed=maxed,
+        missing_names=tuple(missing_names),
+        missing_lv1_must=tuple(missing_lv1_must),
+        regular=regular,
+        upgradable=upgradable,
+        padding=padding,
+        main_gap=main_gap,
+        main_full=main_full,
+        reliable=reliable,
+    )
+
+
+def _is_hypercarry_main_unopened() -> bool:
+    """极端偏主控构筑（完整模式 M >= 7，如光队尘沙 7/2/1）在主控常规 Lv.6 目标尚未全部开卡前保护开卡机会，
+    避免按全队总数 <=10 核误走精简档的积极音符策略；轻度模式 (6/2/1) 不扩大原音符保护范围。"""
+    st = Universal650State
+    if not st.hypercarry_full_mode:
+        return False
+    hp = _hypercarry_progress()
+    if not hp.reliable:
+        return True
+    return bool(hp.missing_names)
 
 
 def _initial_effective_note_tier(base_tier: int) -> int:
@@ -2853,9 +3173,59 @@ def _post_note_high_price_drink_u650(items: list, data) -> Any:
     return shop_pipeline.all_drink(items, data)
 
 
+def _u650_sort_drink(items: list) -> list:
+    """12/19 层完整偏主控且主控未开齐并已有补位时，在同一可买折扣类别内优先定向，再按价格升序."""
+    st = Universal650State
+    if st.hypercarry_full_mode and st.shop_visits in (2, 3):
+        hp = _hypercarry_progress()
+        if hp.reliable and bool(hp.missing_names) and hp.padding > 0:
+            items.sort(key=lambda g: (not g.trekker_specified, g.price, g.grid_num))
+            return items
+    return shop_pipeline.sort_drink(items)
+
+
+def _hc_f20_spec_drink_u650(items: list, data) -> Any:
+    """20 层完整偏主控且主控仍缺常规开卡时，可负担且保留 E 的定向特饮（含原价与尾页）优先于普通特饮和音符."""
+    st = Universal650State
+    if not (st.hypercarry_full_mode and st.hc_enable_f20_spec_drink):
+        return None
+    if getattr(data, "shop_type", "") != "final":
+        return None
+    hp = _hypercarry_progress()
+    if not (hp.reliable and bool(hp.missing_names)):
+        return None
+    reserved_coin = int(getattr(data, "total_enhancement_cost", 0) or 0)
+    cands = [
+        it for it in items
+        if it.internal_name == "potential_drink"
+        and it.trekker_specified
+        and not it.bought
+        and it.price > 0
+        and (int(data.current_coin) - reserved_coin) >= int(it.price)
+    ]
+    if not cands:
+        return None
+    cands.sort(key=lambda it: (it.price, it.grid_num))
+    return cands[0]
+
+
+U650_HC_F20_SPEC_DRINK_STRATEGY = shop_pipeline.BuyPipeline(
+    name="偏主控20层定向特饮优先策略",
+    sorter=lambda items: list(items),
+    filterer=_hc_f20_spec_drink_u650,
+    buyer=shop_pipeline.buy_general,
+)
+
+U650_DRINK_BUY_STRATEGY = shop_pipeline.BuyPipeline(
+    name="潜能特饮策略",
+    sorter=_u650_sort_drink,
+    filterer=shop_pipeline.drink,
+    buyer=shop_pipeline.buy_general,
+)
+
 U650_HIGH_PRICE_DRINKS_STRATEGY = shop_pipeline.BuyPipeline(
     name="高价特饮策略",
-    sorter=shop_pipeline.sort_drink,
+    sorter=_u650_sort_drink,
     filterer=_high_price_drink_u650,
     buyer=shop_pipeline.buy_general,
 )
@@ -2955,10 +3325,26 @@ def _f19_next_post_regular_enhance_cost(data) -> int:
     return -1
 
 
+def _f19_hypercarry_refresh_blocked(data) -> bool:
+    """19 层完整偏主控且主控未开齐时：默认只剩 1 次刷新留给 20 层（可配置全部留给 20 层对照）；开齐或进度不可信不拦."""
+    st = Universal650State
+    if not (st.hypercarry_full_mode and st.hc_enable_f19_save_refresh):
+        return False
+    if getattr(data, "shop_type", "") != "regular" or st.shop_visits != 3:
+        return False
+    hp = _hypercarry_progress()
+    if not (hp.reliable and bool(hp.missing_names)):
+        return False
+    if st.hc_f19_save_all_refreshes:
+        return True
+    refresh_rem = int(getattr(data, "refresh_remaining", 0) or 0)
+    return refresh_rem <= 1
+
+
 def _would_break_critical_refresh(item, data, budget: int, progress: CoreProgress, profile: NoteWeightProfile) -> bool:
     """保护关键经济门槛（安全垫豁免不等于门槛豁免；三条门槛各自独立判断，绝不相加预留）：
-    1) 19 层仍有富余刷新次数且未毕业时，禁止单笔音符把净余额买破 1550 刷新线；
-    2) 19 层常规强化后将触达 260 币额外强化且仍有可强化潜能时，禁止普通小包把净余额买破 1600 额外强化线；
+    1) 19 层允许刷新且仍有富余刷新次数且未毕业时，禁止单笔音符把净余额买破 1550 刷新线（若本次不准刷，不为它挡音符）；
+    2) 19 层常规强化后将触达 260 币额外强化且仍有可强化潜能时，禁止普通小包把净余额买破 1600 额外强化线（独立于刷新线）；
     3) 20 层仍可刷新且仍有必需卡未开时，禁止单笔音符把余额买破本体 refresh_threshold + total_enhancement_cost。
     """
     st = Universal650State
@@ -2967,6 +3353,8 @@ def _would_break_critical_refresh(item, data, budget: int, progress: CoreProgres
         data.shop_type == "regular"
         and st.shop_visits == 3
         and refresh_rem > 0
+        and not st.f19_refresh_pending
+        and not _f19_hypercarry_refresh_blocked(data)
         and st.shop_f19_refreshes_done < st.f19_max_refreshes
         and profile.tier > 0
         and int(getattr(data, "current_coin", 0) or 0) >= max(0, int(getattr(data, "refresh_cost", 0) or 0))
@@ -3193,7 +3581,8 @@ class Universal650ShopHandler(ShopHandler):
     """
 
     strategies = [
-        shop_pipeline.DRINK_BUY_STRATEGY,
+        U650_HC_F20_SPEC_DRINK_STRATEGY,
+        U650_DRINK_BUY_STRATEGY,
         U650_HIGH_PRICE_DRINKS_STRATEGY,
         URGENT_REMAINING_DRINKS_STRATEGY,
         UNIVERSAL650_MELODY_STRATEGY,
@@ -3212,28 +3601,46 @@ class Universal650ShopHandler(ShopHandler):
         self.page_index: int = 0
         self._page_tier: int | None = None
         self._page_pot_sig: tuple[tuple[str, int], ...] | None = None
+        self._f1_prephase_done: bool = False
+        self._hc_enhanced_first_on_page: bool = False
         Universal650State.shop_f19_refreshes_done = self.f19_refreshes_done
         Universal650State.shop_tier_locked_on_page = False
         Universal650State.bag_notes_verified = False
         Universal650State.verified_note_ids = set()
 
     def _is_main_trekker_fully_maxed(self) -> bool:
-        main_tk = Universal650State.main_trekker
-        targets = Universal650State.trekker_core_targets.get(main_tk, [])
-        must1 = Universal650State.trekker_lv1_must_targets.get(main_tk, [])
-        if not targets and not must1:
+        hp = _hypercarry_progress()
+        if not hp.reliable:
             return False
-        lv6_ok = all(
-            State.owned_potentials.find_level(c, mode="EXACT", trekker_name=main_tk) >= 6
-            or State.owned_potentials.find_level(c, mode="CONTAINS") >= 6
-            for c in targets
-        )
-        lv1_ok = all(
-            State.owned_potentials.find_level(c, mode="EXACT", trekker_name=main_tk) >= 1
-            or State.owned_potentials.find_level(c, mode="CONTAINS") >= 1
-            for c in must1
-        )
-        return lv6_ok and lv1_ok
+        return hp.main_full
+
+    @staticmethod
+    def _has_upgradeable_main_target() -> bool:
+        """检查主控当前是否持有未满级 (1<=lv<6) 的 Lv.6 核心目标（按角色去重，绝不误把援护/粉卡算进主控）."""
+        st = Universal650State
+        main_tk = st.main_trekker
+        targets = st.trekker_core_targets.get(main_tk, [])
+        if not main_tk or not targets:
+            return False
+        for cname in targets:
+            lv = State.owned_potentials.find_level(cname, mode="EXACT", trekker_name=main_tk)
+            if 1 <= lv < 6:
+                return True
+        # 容错：若持有记录缺 trekker_name，仅在属于主控唯一池的记录中查找
+        hp = _hypercarry_progress()
+        return hp.reliable and hp.opened > hp.maxed
+
+    def _has_single_enhance_main_finish_target(self) -> bool:
+        """检查主控是否存在可由单次常规强化直接升满 Lv.6 的目标（Lv.5，或仍有 +2 时 Lv.4）."""
+        st = Universal650State
+        main_tk = st.main_trekker
+        targets = st.trekker_core_targets.get(main_tk, [])
+        min_lv = 4 if st.enhance_plus2_count < 5 else 5
+        for cname in targets:
+            lv = State.owned_potentials.find_level(cname, mode="EXACT", trekker_name=main_tk)
+            if min_lv <= lv < 6:
+                return True
+        return False
 
     def _activate_discovered_melodies_in_context(self, parsed_counts: dict[str, int]) -> None:
         core_ids = Universal650State.core_note_ids or ([Universal650State.master_note] if Universal650State.master_note else [])
@@ -3315,6 +3722,26 @@ class Universal650ShopHandler(ShopHandler):
             return False
         if self.data.shop_type != "regular" or Universal650State.shop_visits <= 1:
             return False
+        # 12/19 层完整偏主控：主控未开齐且尚差一次升满形成补位 (regular>=6, upgradable==3)，先常规强化一次再重评货架与牌池
+        if (
+            Universal650State.hypercarry_full_mode
+            and Universal650State.shop_visits in (2, 3)
+            and not self._hc_enhanced_first_on_page
+        ):
+            hp = _hypercarry_progress()
+            if (
+                hp.reliable
+                and bool(hp.missing_names)
+                and hp.regular >= 6
+                and hp.upgradable == 3
+                and self._has_single_enhance_main_finish_target()
+            ):
+                self._hc_enhanced_first_on_page = True
+                floor_tag = "12层" if Universal650State.shop_visits == 2 else "19层"
+                logger.info(
+                    f"[通用650] {floor_tag}偏主控优先强化腾位：regular={hp.regular}, upgradable=3，先常规强化1次冲击补位再重评货架"
+                )
+                return True
         non_maxed = [p for p in State.owned_potentials if not p.core and 1 <= p.level < 6]
         if len(non_maxed) < 4:
             return False
@@ -3329,6 +3756,13 @@ class Universal650ShopHandler(ShopHandler):
         return False
 
     def can_afford_refresh(self) -> bool:
+        if Universal650State.shop_visits == 3 and Universal650State.f19_refresh_pending:
+            return False
+        if _f19_hypercarry_refresh_blocked(self.data):
+            logger.info(
+                f"[通用650] 19层偏主控留刷新给20层：主控未开齐且实读余次={self.data.refresh_remaining}，跳过19层刷新"
+            )
+            return False
         if (
             self.data.shop_type == "regular"
             and Universal650State.shop_visits == 3
@@ -3347,15 +3781,50 @@ class Universal650ShopHandler(ShopHandler):
         return super().can_afford_refresh()
 
     def refresh(self):
+        st = Universal650State
+        if self.data.shop_type == "regular" and st.shop_visits == 3:
+            # 父类刷新成功和中途停止都返回 None。点击前落盘，下一页读到真实余次后再结算。
+            st.f19_refresh_pending = self.data.refresh_remaining
+            st.save_checkpoint()
         super().refresh()
-        stopping = bool(self.interactor and self.interactor.context.tasker.stopping)
-        if not stopping and self.data.shop_type == "regular" and Universal650State.shop_visits == 3:
-            self.f19_refreshes_done += 1
-            Universal650State.f19_refreshes_used = self.f19_refreshes_done
-            Universal650State.shop_f19_refreshes_done = self.f19_refreshes_done
-            Universal650State.save_checkpoint()
         self._page_tier = None
         Universal650State.shop_tier_locked_on_page = False
+
+    def reconcile_f19_refresh(self) -> None:
+        """在下一页或重入后的第一页核对刷新扣次，绝不根据 stopping 猜测点击结果。"""
+        st = Universal650State
+        before = st.f19_refresh_pending
+        if not before or st.shop_visits != 3 or self.data.shop_type != "regular":
+            return
+        remaining = self.data.refresh_remaining
+        # 本体 OCR 未命中时也返回 0。余次未变也需复核，避免用刷新前的旧帧再点一次。
+        if not 0 < remaining < before:
+            for _ in range(2):
+                if self.interactor.context.tasker.stopping:
+                    return
+                time.sleep(0.2)
+                self.interactor.screenshot()
+                current = self.interactor.get_refresh_remaining()
+                if 0 < current < before or current == remaining == before:
+                    remaining = current
+                    break
+                remaining = current
+            else:
+                # 持续读到 0 或矛盾值时禁止再次刷新。保留待核对记录供中断重入时复查。
+                self.data.refresh_remaining = 0
+                logger.info("[通用650] 19层刷新余次未能核实，本店暂停追加刷新")
+                return
+        self.data.refresh_remaining = remaining
+        if remaining == before and self.page_index > 1:
+            # 同一次购物中，父类可能将动画漏读的 0 当成成功。只在重入首页允许重试。
+            logger.info("[通用650] 19层刷新后余次未变，保留待核对记录，停止本次追加刷新")
+            return
+        if remaining < before:
+            self.f19_refreshes_done += 1
+            st.f19_refreshes_used = self.f19_refreshes_done
+            st.shop_f19_refreshes_done = self.f19_refreshes_done
+        st.f19_refresh_pending = 0
+        st.save_checkpoint()
 
     def _enhance(self) -> bool:
         ok = super()._enhance()
@@ -3379,12 +3848,20 @@ class Universal650ShopHandler(ShopHandler):
         return True
 
     def enhance_all(self):
+        # 父类收尾会重新计算次数。首店前置强化未确认时，本店不再补点。
+        if self._f1_prephase_done and (self.data.enhance_error or self.interactor.context.tasker.stopping):
+            return
         super().enhance_all()
         if self._should_buy_f19_260_enhance():
             logger.info(
                 f"[通用650] 19层暴富溢出局触发 260 币强化：常规强化后仍余 {self.data.current_coin} 币(>=1600)，顺手补 1 抓核心"
             )
             self._enhance()
+
+    def _update_shop_type(self) -> None:
+        # 计层与父类购物共享同一份已确认读数。独立使用处理器时仍允许本体识别。
+        if self.data.shop_type not in ("regular", "final"):
+            super()._update_shop_type()
 
     def read_shop_page_info(self) -> None:
         super().read_shop_page_info()
@@ -3453,10 +3930,156 @@ class Universal650ShopHandler(ShopHandler):
         super().read_goods_page_info()
         self.page_index += 1
         self._page_tier = None
+        self._hc_enhanced_first_on_page = False
         Universal650State.shop_tier_locked_on_page = False
         for item in self.data.items:
             _sanitize_shop_item_price(item)
         self._mask_unneeded_specified_drinks()
+
+    def _f1_enhance_once(self) -> bool:
+        """首店每次只发一次请求。费用与余额未确认时只复读，不重发。"""
+        data = self.data
+        stream = data._enhancement_calculator._enhancement_cost_stream(
+            data.current_enhancement_cost, data.params.initial_enhancement_cost
+        )
+        expected_coin = data.current_coin - next(stream)
+        expected_cost = next(stream)
+        if not self._enhance():
+            return False  # 本体已累加 enhance_error
+        for attempt in range(3):
+            if self.interactor.context.tasker.stopping:
+                return False
+            if attempt:
+                time.sleep(0.2)
+                self.interactor.update_image()
+                self._update_enhancement_cost()
+                self.update_coin()
+            if data.current_enhancement_cost == expected_cost and data.current_coin == expected_coin:
+                return True
+        data.enhance_error += 1
+        logger.warning(
+            f"[通用650] 首店强化后费用/余额未确认，预期 {expected_cost}/{expected_coin}，"
+            f"实读 {data.current_enhancement_cost}/{data.current_coin}，停止本店强化"
+        )
+        return False
+
+    def _run_f1_hypercarry_prephase(self) -> None:
+        """第 1 店（5 层）完整偏主控前置阶段：
+        可负担的主控定向特饮 (C-price>=E, 仅一次) -> 常规强化 -> 符合预算的 260 档 (实余>=540, 仅一次) -> 重进货架回原循环。
+        """
+        st = Universal650State
+        if self._f1_prephase_done:
+            return
+        if (
+            self.data.shop_type != "regular"
+            or st.shop_visits != 1
+            or not st.hypercarry_full_mode
+            or self.interactor.context.tasker.stopping
+        ):
+            return
+        self._f1_prephase_done = True
+
+        hp = _hypercarry_progress()
+        if not (hp.reliable and bool(hp.missing_names)):
+            return
+
+        if self.data.current_enhancement_cost < 0:
+            self.data.enhance_error += 1
+            return
+
+        # 1) 首瓶可负担主控定向特饮（含原价 200 币），优先于更便宜的普通特饮，最多试一次
+        if st.hc_enable_f1_spec_drink and not st.f1_spec_drink_attempted:
+            cur_coin = int(getattr(self.data, "current_coin", -1) or -1)
+            enh_reserve = int(getattr(self.data, "total_enhancement_cost", 0) or 0)
+            if cur_coin > 0 and enh_reserve >= 0:
+                spec_cands = [
+                    it for it in self.data.items
+                    if it.internal_name == "potential_drink"
+                    and it.trekker_specified
+                    and not it.bought
+                    and it.price > 0
+                    and (cur_coin - int(it.price)) >= enh_reserve
+                ]
+                if spec_cands:
+                    spec_cands.sort(key=lambda it: (it.price, it.grid_num))
+                    target = spec_cands[0]
+                    st.f1_spec_drink_attempted = True
+                    if not st.save_checkpoint():
+                        st.f1_spec_drink_attempted = False
+                        logger.warning("[通用650] 5层偏主控前置：首瓶定向特饮写盘失败，跳过本次前置购买")
+                    else:
+                        logger.info(
+                            f"[通用650] 5层偏主控前置：优先买主控定向特饮 格子{target.grid_num} "
+                            f"({target.price}币, 金币={cur_coin}, 强化预留={enh_reserve})"
+                        )
+                        bought_ok = shop_pipeline.buy_general(target, self)
+                        self._page_tier = None
+                        st.shop_tier_locked_on_page = False
+                        st.save_checkpoint()
+                        logger.info(
+                            f"[通用650] 5层首瓶定向特饮尝试完成(结果={'成功' if bought_ok else '失败'}, 余币={self.data.current_coin})"
+                        )
+
+        if self.interactor.context.tasker.stopping:
+            return
+        hp = _hypercarry_progress()
+        if not (hp.reliable and bool(hp.missing_names)):
+            return
+
+        # 2) 若有可升主控目标且常规强化费用可读，先完成常规强化，再评估唯一一次额外 260 档
+        if not self._has_upgradeable_main_target():
+            return
+
+        did_enhance = False
+        # 0 是免费档。以购买后的首次可负担次数为上限，每档再核实实时条件。
+        for _ in range(self.data.total_enhancement_count):
+            if (
+                self.interactor.context.tasker.stopping
+                or self.data.enhance_error
+                or self.data.total_enhancement_count <= 0
+                or not self._has_upgradeable_main_target()
+            ):
+                break
+            did_enhance = True
+            if not self._f1_enhance_once():
+                break
+
+        if self.interactor.context.tasker.stopping:
+            return
+        hp = _hypercarry_progress()
+        min_coins_260 = int(st.hc_f1_extra_260_min_coins)
+        if (
+            st.hc_enable_f1_extra_260
+            and not st.f1_extra_260_attempted
+            and self.data.enhance_error == 0
+            and int(getattr(self.data, "current_enhancement_cost", -1) or -1) == 260
+            and int(getattr(self.data, "current_coin", -1) or -1) >= min_coins_260
+            and hp.reliable
+            and bool(hp.missing_names)
+            and self._has_upgradeable_main_target()
+        ):
+            st.f1_extra_260_attempted = True
+            if not st.save_checkpoint():
+                st.f1_extra_260_attempted = False
+                logger.warning("[通用650] 5层偏主控前置：额外260强化写盘失败，跳过本次额外强化")
+            else:
+                logger.info(
+                    f"[通用650] 5层偏主控前置：触发单次额外260币强化 "
+                    f"(实余={self.data.current_coin}>={min_coins_260}, 主控缺卡={len(hp.missing_names)})"
+                )
+                ok_260 = self._f1_enhance_once()
+                did_enhance = True
+                st.save_checkpoint()
+                logger.info(
+                    f"[通用650] 5层额外260强化尝试完成(结果={'成功' if ok_260 else '失败'}, "
+                    f"余币={self.data.current_coin}, 下档费用={self.data.current_enhancement_cost})"
+                )
+
+        # 3) 若执行过强化（已退回商店主界面），重新进入购物并刷新货架、余额与档位，禁止复用旧坐标或旧购买标记
+        if did_enhance and not self.interactor.context.tasker.stopping:
+            saved_page_idx = self.page_index
+            self.read_goods_page_info()
+            self.page_index = max(1, saved_page_idx)
 
     def _buy_plan_generator(self):
         # 每笔购买后从高优策略重扫，确保：1) 买特饮触发毕业立即切档；2) 20 层买音符导致 should_refresh 翻转时立刻重检紧急剩余特饮；
@@ -3476,6 +4099,7 @@ class Universal650ShopHandler(ShopHandler):
 
     def execute_buy_plan(self):
         try:
+            self._run_f1_hypercarry_prephase()
             super().execute_buy_plan()
         finally:
             Universal650State.shop_tier_locked_on_page = False
@@ -3500,6 +4124,18 @@ class Universal650ShopAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         interactor = ShopInteractor(context)
         shop_type = interactor.check_shop_type()
+        # 类型识别失败返回空串。未确认前不得计层、跑体检或覆盖同店快照。
+        for _ in range(2):
+            if shop_type in ("regular", "final") or context.tasker.stopping:
+                break
+            time.sleep(0.2)
+            interactor.screenshot()
+            shop_type = interactor.check_shop_type()
+        if context.tasker.stopping:
+            return False
+        if shop_type not in ("regular", "final"):
+            logger.warning("[通用650] 商店类型识别失败，保留当前进度并停止本次购物")
+            return False
         prev_stage = Universal650State.shop_stage
         reentering_same_shop = (
             prev_stage in ("in_shop", "pending_exit")
@@ -3515,18 +4151,17 @@ class Universal650ShopAction(CustomAction):
             )
             return not context.tasker.stopping
 
-        if not reentering_same_shop:
-            Universal650State.shop_visits += 1
-        else:
+        if reentering_same_shop:
             logger.info(
                 f"[通用650] 断点续行重入同一商店(第 {Universal650State.shop_visits} 店, {shop_type})，"
                 f"保持访问序号与 19F 已用刷新={Universal650State.f19_refreshes_used}"
             )
         coins_before = interactor.get_current_coin()
+        if context.tasker.stopping:
+            return False
 
         cold_resume_shop = Universal650State.resumed_without_checkpoint
         if cold_resume_shop and shop_type == "final":
-            Universal650State.shop_visits = max(Universal650State.shop_visits, 4)
             Universal650State.gamble_650_won = True
             Universal650State.gamble_650_resolved = True
             Universal650State.resumed_without_checkpoint = False
@@ -3538,6 +4173,16 @@ class Universal650ShopAction(CustomAction):
             if won is None and coins_before >= 1100:
                 Universal650State.gamble_650_won = True
                 Universal650State.gamble_650_resolved = True
+
+        # 650 复核可能自行写盘，待其完成再推进访问序号，避免写出已计次却仍为 idle 的快照。
+        if not reentering_same_shop:
+            Universal650State.confirm_shop_exited()
+            Universal650State.f1_spec_drink_attempted = False
+            Universal650State.f1_extra_260_attempted = False
+            if shop_type == "final":
+                Universal650State.shop_visits = 4
+            else:
+                Universal650State.shop_visits += 1
 
         # 5F 未命中/未遇 650 跳过购物直接早退分解（无快照塔内冷启动续行或同店重入时不误杀）
         if (
@@ -3556,6 +4201,7 @@ class Universal650ShopAction(CustomAction):
 
         context.override_pipeline({U650_SHOP_ABORT_NODE: {"enabled": False}})
         data = ShopAction._init_data(context, argv.node_name)
+        data.shop_type = shop_type
         handler = Universal650ShopHandler(interactor, data)
         handler.read_shop_page_info()
 
@@ -3570,8 +4216,6 @@ class Universal650ShopAction(CustomAction):
                 f"[自动毕业爬塔] 冷启动续行常规商店阶段校准 -> 第 {Universal650State.shop_visits} 次进店 "
                 f"(金币={coins_before}, 核心音符={sum(Universal650State.note_counts.get(m, 0) for m in Universal650State.core_note_ids)}枚)"
             )
-            Universal650State.save_checkpoint()
-
         # 12F 商店进店天谴体检熔断（无 19F 终审，过 12F 全部打完 20F；冷启动续行或同店重入时不误杀）
         if (
             Universal650State.enable_12f_abort
@@ -3593,6 +4237,13 @@ class Universal650ShopAction(CustomAction):
                 "min_notes": metrics["eff_min_notes"],
                 "notes_verified": handler.bag_notes_verified,
                 "junk_count": len(metrics.get("junk_cards") or []),
+                "hypercarry_mode": metrics.get("hypercarry_mode"),
+                "main_opened": metrics.get("main_opened"),
+                "main_maxed": metrics.get("main_maxed"),
+                "main_regular": metrics.get("main_regular"),
+                "main_upgradable": metrics.get("main_upgradable"),
+                "main_gap": metrics.get("main_gap"),
+                "main_padding": metrics.get("main_padding"),
             }
             Universal650State.trace_add("checkpoint_12f", dict(Universal650State.checkpoint_12f_record))
             if should_abort:
@@ -3615,6 +4266,9 @@ class Universal650ShopAction(CustomAction):
         shop_bought: list[dict[str, Any]] = []
         while not interactor.context.tasker.stopping:
             handler.read_goods_page_info()
+            handler.reconcile_f19_refresh()
+            if interactor.context.tasker.stopping:
+                break
             pre_bought = {id(it) for it in handler.data.items if it.bought}
             handler.execute_buy_plan()
             for it in handler.data.items:
@@ -3637,6 +4291,9 @@ class Universal650ShopAction(CustomAction):
             Universal650State.save_checkpoint()
             return False
 
+        if interactor.back_to_main_page() is False or context.tasker.stopping:
+            Universal650State.save_checkpoint()
+            return False
         Universal650State.trace_add(
             "shop",
             {
@@ -3649,7 +4306,6 @@ class Universal650ShopAction(CustomAction):
                 "enh_cost_end": int(getattr(handler.data, "current_enhancement_cost", -1)),
             },
         )
-        interactor.back_to_main_page()
         # 购物与强化完整结束，回到商店主界面待离开：固化离店事件档位，标记 pending_exit 等待离开动作确认
         Universal650State.shop_tier_locked_on_page = False
         eff_t, eff_reason, _ = _resolve_effective_note_tier(data=None, in_shop=False)
@@ -3664,13 +4320,19 @@ class Universal650ShopAction(CustomAction):
 
 @AgentServer.custom_action("u650_leave_shop")
 class Universal650LeaveShopAction(CustomAction):
-    """点击「上楼」离开商店并正式确认本次商店访问已结束，重置 shop_stage 为 idle."""
+    """只提交上楼请求。下一层选牌、事件或最终商店才是离店证据。"""
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
-        if argv.box:
-            _click_box_center(context, argv.box)
-        Universal650State.confirm_shop_exited(save=True)
-        return True
+        st = Universal650State
+        if context.tasker.stopping or not argv.box or st.shop_stage != "pending_exit":
+            return False
+        x, y, w, h = map(int, argv.box)
+        if w <= 0 or h <= 0 or st.shop_leave_attempts >= 2:
+            logger.warning("[通用650] 上楼位置无效或重试已达上限，保留待离店状态")
+            return False
+        st.shop_leave_attempts += 1
+        job = context.tasker.controller.post_click(x + w // 2, y + h // 2).wait()
+        return job.succeeded and not context.tasker.stopping
 
 
 def _infer_cold_resume_shop_visit(coins_before: int) -> int:
@@ -4570,6 +5232,24 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
         targets = Universal650State.trekker_core_targets[trekker]
         if not any(AssistantPriorityHandler._match_potential_name(pot_name, c) for c in targets):
             return False
+        # 完整偏主控模式 (M>=7)：regular >= 6 且主控仍有 Lv.6 目标未开时，候选出现该缺核直接放开 0->1（即使 padding==0）
+        if (
+            Universal650State.hypercarry_full_mode
+            and Universal650State.hc_enable_lock_7th
+            and trekker == Universal650State.main_trekker
+        ):
+            hp = _hypercarry_progress()
+            if (
+                hp.reliable
+                and hp.regular >= 6
+                and bool(hp.missing_names)
+                and any(AssistantPriorityHandler._match_potential_name(pot_name, m) for m in hp.missing_names)
+            ):
+                logger.info(
+                    f"[通用650] 偏主控补位接核：regular={hp.regular}, upgradable={hp.upgradable}, "
+                    f"padding={hp.padding}，直接锁定主控缺核「{pot_name}」(0->1)"
+                )
+                return True
         if Universal650State.shop_visits >= 3:
             return True
         levels = [State.owned_potentials.find_level(c, mode="EXACT", trekker_name=trekker) for c in targets]
@@ -4587,6 +5267,33 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
             ):
                 return True
         return False
+
+    def _is_trekker_restricted_draw(self) -> bool:
+        """判断本次潜能抽取是否锁定单一角色（限定援护/限定主控/定向特饮/强化均不可通过刷新切换角色）."""
+        src = (getattr(self.data.params, "potential_source", "") or "").lower()
+        if src in ("enhance", "specified_drink") or "support" in src or "main" in src:
+            return True
+        if src == "drink" or getattr(self.data, "level_upped", False):
+            return False
+        scopes = set(getattr(self.data, "potential_scopes", []) or [])
+        if "main" in scopes or "support" in scopes:
+            return True
+        return False
+
+    def _can_hypercarry_hunt_refresh(self) -> bool:
+        """5层前找主控 / 保护援护0->3 共用的单次刷新准入检查."""
+        if self.data.core_potential or self._is_trekker_restricted_draw():
+            return False
+        if int(getattr(self.data, "refresh_count", 0) or 0) != 0:
+            return False
+        if not self.data.refreshable:
+            return False
+        ref_cost = int(getattr(self.data, "refresh_cost", -1) or -1)
+        cur_coin = int(getattr(self.data, "current_coin", -1) or -1)
+        reserved = int(getattr(self.data.params, "reserved_coin", 0) or 0)
+        if ref_cost <= 0 or cur_coin < 0:
+            return False
+        return (cur_coin - ref_cost) >= reserved
 
     def _is_entry_valid(self, entry: dict, potential) -> bool:
         if any(bad in (potential.name or "") for bad in Universal650State.forbidden_names):
@@ -4625,9 +5332,81 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
         valid = [p for p in self.data.potentials if p.in_preset]
         if not valid:
             return None
-        has_plus2 = Universal650State.enhance_plus2_count < 5
+        st = Universal650State
+        has_plus2 = st.enhance_plus2_count < 5
+
+        def _heart_tier(p) -> int:
+            if not st.has_lv6_tier_split:
+                return 0
+            tn = p.trekker.name
+            is_t0 = any(self._match_potential_name(p.name, nm) for nm in st.t0_core_targets.get(tn, []))
+            return 0 if is_t0 else 1
+
+        def _is_main_lv6_target(p) -> bool:
+            if p.trekker.name != st.main_trekker:
+                return False
+            return any(self._match_potential_name(p.name, c) for c in st.trekker_core_targets.get(st.main_trekker, []))
+
+        def _is_any_lv1_must(p) -> bool:
+            return any(self._match_potential_name(p.name, c) for c in st.all_lv1_must_names)
+
         if self.data.params.potential_source == "enhance":
-            st = Universal650State
+            if st.hypercarry_full_mode:
+                hp = _hypercarry_progress()
+                if hp.reliable and bool(hp.missing_names) and st.shop_visits < 3:
+                    assist_slow_max = st.hc_enable_assist_yield
+                    allow_cross_slot = st.hc_enable_cross_span_slot and hp.regular >= 6 and hp.upgradable == 3
+                    if allow_cross_slot:
+                        def _hc_enh_slot_key(p):
+                            is_main_fin = _is_main_lv6_target(p) and p.new_level >= 6
+                            is_assist_fin = assist_slow_max and p.trekker.name != st.main_trekker and p.new_level >= 6
+                            return (
+                                _heart_tier(p),
+                                0 if is_main_fin else 1,
+                                -p.level_span,
+                                0 if _is_main_lv6_target(p) else 1,
+                                1 if is_assist_fin else 0,
+                                self._enhance_friendly_tier(p) if has_plus2 else (0 if (p.level_span == 1 and p.old_level == 5) else 1),
+                                p.rank,
+                                p.sub_rank,
+                            )
+                        chosen = min(valid, key=_hc_enh_slot_key)
+                        max_span_all = max(p.level_span for p in valid)
+                        if _is_main_lv6_target(chosen) and chosen.new_level >= 6 and chosen.level_span < max_span_all:
+                            logger.info(
+                                f"[通用650] 偏主控强化跨跨度腾位(3->2)：选「{chosen.name}」({chosen.old_level}->{chosen.new_level})，"
+                                f"放弃跨度+{max_span_all}以争取首个补位(regular={hp.regular}, upgradable={hp.upgradable})"
+                            )
+                        return chosen
+
+                    def _hc_enh_keep_span_key(p):
+                        is_main_fin = hp.regular >= 6 and _is_main_lv6_target(p) and p.new_level >= 6
+                        is_assist_fin = assist_slow_max and p.trekker.name != st.main_trekker and p.new_level >= 6
+                        return (
+                            -p.level_span,
+                            _heart_tier(p),
+                            0 if is_main_fin else 1,
+                            0 if _is_main_lv6_target(p) else 1,
+                            1 if is_assist_fin else 0,
+                            self._enhance_friendly_tier(p) if has_plus2 else (0 if (p.level_span == 1 and p.old_level == 5) else 1),
+                            p.rank,
+                            p.sub_rank,
+                        )
+                    return min(valid, key=_hc_enh_keep_span_key)
+            elif st.hypercarry_light_mode:
+                # 轻度偏主控 (6/2/1)：仅对同档同跨度强化优先主控，不锁援护不牺牲跨度
+                return min(
+                    valid,
+                    key=lambda p: (
+                        0 if p.level_span >= 2 else 1,
+                        _heart_tier(p),
+                        0 if p.trekker.name == st.main_trekker else 1,
+                        self._enhance_friendly_tier(p) if has_plus2 else (0 if (p.level_span == 1 and p.old_level == 5) else 1),
+                        p.rank,
+                        p.sub_rank,
+                    ),
+                )
+
             main_count = len(st.trekker_core_targets.get(st.main_trekker, []))
             if st.shop_visits >= 2 and 0 < main_count <= 5 and main_count <= len(st.all_core_target_names) - main_count:
                 # 同档先腾出满级槽，再扶持无定向特饮的援护。保留 +2 与心标的优先级。
@@ -4651,9 +5430,86 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
                     p.sub_rank,
                 ),
             )
+
+        # 完整偏主控模式普通/特饮/事件选牌增强（粉卡走原流程）
+        hc_hp = _hypercarry_progress() if (st.hypercarry_full_mode and not self.data.core_potential) else None
+        hc_active = bool(hc_hp is not None and hc_hp.reliable and bool(hc_hp.missing_names))
+
+        # 3.1.1 先接住补位缺失的主控 Lv.6 目标（regular >= 6，含 padding == 0，优先于旧卡升级、冲顶刷新与替补）
+        if hc_active and st.hc_enable_lock_7th and hc_hp.regular >= 6:
+            missing_main_hits = [
+                p for p in valid
+                if p.trekker.name == st.main_trekker
+                and p.old_level == 0
+                and any(self._match_potential_name(p.name, m) for m in hc_hp.missing_names)
+            ]
+            if missing_main_hits:
+                chosen = min(
+                    missing_main_hits,
+                    key=lambda p: (_heart_tier(p), -p.level_span, p.rank, p.sub_rank),
+                )
+                logger.info(
+                    f"[通用650] 偏主控优先接住主控缺核「{chosen.name}」({chosen.old_level}->{chosen.new_level}, "
+                    f"regular={hc_hp.regular}, upgradable={hc_hp.upgradable}, padding={hc_hp.padding})"
+                )
+                return chosen
+
+        # 3.1.2 5 层前尽量缩小强化池：shop_visits == 0 且本屏仅剩援护或替补时，最多换角色刷一次
+        if hc_active and st.hc_enable_assist_yield and st.shop_visits == 0:
+            has_main_or_must1 = any(_is_main_lv6_target(p) or _is_any_lv1_must(p) for p in valid)
+            if not has_main_or_must1 and self._can_hypercarry_hunt_refresh():
+                logger.info(
+                    f"[通用650] 偏主控5层前找主控：本屏仅含援护/替补({[p.name for p in valid]})，"
+                    f"金币={self.data.current_coin}, 刷新费={self.data.refresh_cost}，执行单次换角色刷新"
+                )
+                return None
+
+        # 3.1.3 19 层前主控未开齐：若仅剩援护 0->3，能换角色且尚未刷新时最多让一次（与 3.1.2 共用 1 次上限）
+        hc_yield_pre19 = hc_active and st.hc_enable_assist_yield and st.shop_visits < 3
+        if hc_yield_pre19:
+            def _is_assist_plus3(p) -> bool:
+                return p.trekker.name != st.main_trekker and p.old_level == 0 and p.level_span >= 3
+
+            if all(_is_assist_plus3(p) for p in valid):
+                if self._can_hypercarry_hunt_refresh():
+                    logger.info(
+                        f"[通用650] 偏主控+3保护让牌：主控未开齐且仅剩援护0->3({[p.name for p in valid]})，单次刷新换角色"
+                    )
+                    return None
+                logger.info(
+                    f"[通用650] 偏主控+3保底接牌：仅剩援护0->3且无法换角色/刷新额度已用，接有效目标「{valid[0].name}」"
+                )
+
         def _sort_key(p):
             # 替补卡优先升级已拥有的同一张（凑单卡 Lv.6 抽满 5 点改档），主力核心保持开新优先
-            owned_pref = (0 if p.old_level >= 1 else 1) if self._is_optional_potential(p.name) else p.in_owned
+            is_opt = self._is_optional_potential(p.name)
+            owned_pref = (0 if p.old_level >= 1 else 1) if is_opt else p.in_owned
+            if hc_yield_pre19:
+                is_assist_p3 = (p.trekker.name != st.main_trekker and p.old_level == 0 and p.level_span >= 3)
+                # 3.1.3 援护 0->1/2、合规旧目标升级优先于援护 0->3（替补仍排在核心之后）
+                bucket = 2 if is_opt else (1 if is_assist_p3 else 0)
+                # 3.1.4 援护缓满：同档推迟援护 4->6 / 5->6
+                assist_max_pen = 1 if (p.trekker.name != st.main_trekker and p.old_level >= 1 and p.new_level >= 6) else 0
+                # 3.2 普通主控升级同档同跨度优先完成 3->2 腾位
+                main_slot_pref = (
+                    0 if (
+                        hc_hp.regular >= 6
+                        and hc_hp.upgradable == 3
+                        and _is_main_lv6_target(p)
+                        and p.old_level >= 1
+                        and p.new_level >= 6
+                    ) else 1
+                )
+                return (
+                    bucket,
+                    assist_max_pen,
+                    p.rank,
+                    owned_pref,
+                    -p.level_span,
+                    main_slot_pref,
+                    self._enhance_friendly_tier(p) if has_plus2 else 1,
+                    p.sub_rank,
+                )
             return (
                 p.rank,
                 owned_pref,
@@ -4735,12 +5591,18 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
         if safe:
             owned_safe = [p for p in safe if p.old_level > 0]
             return max(owned_safe or safe, key=lambda p: (p.level_span, p.old_level))
+        if Universal650State.hypercarry_full_mode:
+            logger.error(
+                f"[通用650] 完整偏主控兜底失败：全部候选均命中禁抓名单({[p.name for p in self.data.potentials]})，"
+                f"拒绝复活禁抓卡并转入既有异常处理（不自动分解）"
+            )
+            return None
         return super().choose_fallback_potential()
 
     def cache_potential_data(self, potential):
         super().cache_potential_data(potential)
         pot_src = getattr(self.data.params, "potential_source", "")
-        if pot_src not in ("drink", "specified_drink", "enhance"):
+        if pot_src and pot_src not in SHOP_POTENTIAL_SOURCES:
             # 非商店来源的正常选潜能意味着已离开上一间商店进入后续楼层
             Universal650State.confirm_shop_exited()
         if pot_src == "enhance":
@@ -4867,7 +5729,7 @@ class Universal650EventRecognition(EventRecognition):
     ) -> CustomRecognition.AnalyzeResult:
         res = super().analyze(context, argv)
         if res and res.box is not None:
-            Universal650State.confirm_shop_exited()
+            Universal650State.confirm_shop_exited(save=True)
             try:
                 attach = (context.get_node_data(argv.node_name) or {}).get("attach", {})
                 Universal650State.trace_add(
