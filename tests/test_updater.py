@@ -116,10 +116,10 @@ def test_version_constants_and_mirror_env_override(monkeypatch: pytest.MonkeyPat
     assert APP_NAME == "AutoTowerEX Studio"
     assert APP_VERSION == "2.0.0"
     assert MIN_RUNTIME_VERSION == "2.0.0"
-    assert len(DEFAULT_UPDATE_MIRRORS) == 3
-    assert "logs.yukikumo.top/releases/latest/download/{filename}" in DEFAULT_UPDATE_MIRRORS[0]
+    assert len(DEFAULT_UPDATE_MIRRORS) == 2
+    assert "github.com/Yukikumo10/StellaSoraAutoTower/releases/latest/download/{filename}" in DEFAULT_UPDATE_MIRRORS[0]
     assert "ghfast.top" in DEFAULT_UPDATE_MIRRORS[1]
-    assert "github.com/Yukikumo10/StellaSoraAutoTower/releases/latest/download/{filename}" in DEFAULT_UPDATE_MIRRORS[2]
+    assert all("yukikumo.top" not in m for m in DEFAULT_UPDATE_MIRRORS)
 
     monkeypatch.delenv(ENV_UPDATE_MIRROR, raising=False)
     assert get_update_mirrors() == DEFAULT_UPDATE_MIRRORS
@@ -686,6 +686,28 @@ def test_update_catalog_only_handles_missing_script_cleanly(tmp_path: Path) -> N
     res = mgr.update_catalog_only()
     assert res.ok is False
     assert "update_catalog.py" in res.error
+
+
+def test_github_token_attached_only_to_github_hosts(tmp_path: Path) -> None:
+    from updater.client import is_github_auth_host
+
+    mgr = UpdateManager(app_root=tmp_path, current_version="2.0.0", github_token="demo_pat_token_1234567890")
+    gh_hdrs = mgr.build_request_headers("https://api.github.com/repos/Yukikumo10/StellaSoraAutoTower/releases/latest")
+    assert gh_hdrs.get("Authorization") == "Bearer demo_pat_token_1234567890"
+    assert gh_hdrs.get("X-GitHub-Api-Version") == "2022-11-28"
+
+    dl_hdrs = mgr.build_request_headers("https://github.com/Yukikumo10/StellaSoraAutoTower/releases/latest/download/manifest.json")
+    assert dl_hdrs.get("Authorization") == "Bearer demo_pat_token_1234567890"
+
+    # Must NEVER leak token to third-party proxy mirrors or custom hosts
+    mirror_hdrs = mgr.build_request_headers("https://ghfast.top/https://github.com/Yukikumo10/StellaSoraAutoTower/releases/latest/download/manifest.json")
+    assert "Authorization" not in mirror_hdrs
+    assert is_github_auth_host("https://logs.yukikumo.top/releases/latest/download/manifest.json") is False
+    assert is_github_auth_host("https://github.com/foo") is True
+
+    mgr.set_github_token("")
+    no_tok_hdrs = mgr.build_request_headers("https://api.github.com/repos/Yukikumo10/StellaSoraAutoTower/releases/latest")
+    assert "Authorization" not in no_tok_hdrs
 
 
 def test_release_proxy_snippet_allowlist_rules() -> None:

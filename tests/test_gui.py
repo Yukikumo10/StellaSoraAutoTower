@@ -321,7 +321,7 @@ class _FakeCheckResult:
     compatible: bool = True
     requires_full_runtime: bool = False
     manifest: Any = field(default_factory=lambda: {"version": "2.1.0"})
-    active_mirror: str = "https://logs.yukikumo.top/releases/latest/download/manifest.json"
+    active_mirror: str = "https://github.com/Yukikumo10/StellaSoraAutoTower/releases/latest/download/manifest.json"
     delta_size: int = 512 * 1024
     release_notes: str = "优化离线模拟与界面细节"
     error: str = ""
@@ -335,7 +335,7 @@ class _FakeApplyResult:
     applied_files: list[str] = field(default_factory=lambda: ["gui/pages/sim_page.py"])
     removed_files: list[str] = field(default_factory=list)
     rolled_back: bool = False
-    active_mirror: str = "https://logs.yukikumo.top/releases/latest/download/AutoTowerEX-delta-v2.1.0.zip"
+    active_mirror: str = "https://github.com/Yukikumo10/StellaSoraAutoTower/releases/latest/download/AutoTowerEX-delta-v2.1.0.zip"
     delta_sha256: str = "a" * 64
     error: str = ""
     needs_restart: bool = True
@@ -343,6 +343,10 @@ class _FakeApplyResult:
 
 class _FakeUpdateManager:
     current_version = "2.0.0"
+    github_token = ""
+
+    def set_github_token(self, token: str) -> None:
+        self.github_token = token
 
     def check_for_updates(self, timeout: float = 8.0) -> _FakeCheckResult:
         return _FakeCheckResult()
@@ -441,12 +445,14 @@ def test_records_page_empty_and_populated_flows(qapp: QApplication, tmp_path: Pa
     assert wp_events[-1] == ""
     assert store.optional_wallpaper_path == ""
 
-    # Async updater check & apply via QThread
+    # Async updater check & apply via QThread (no yukikumo.top badge)
+    assert not hasattr(page, "mirror_badge")
+    assert "yukikumo.top" not in page.upd_status_lbl.text()
+
     assert page.check_for_updates() is True
     assert page.wait_for_updater(5000) is True
     qapp.processEvents()
     assert "2.1.0" in page.upd_status_lbl.text()
-    assert "yukikumo.top" in page.mirror_badge.text()
 
     assert page.apply_delta_update() is True
     assert page.wait_for_updater(5000) is True
@@ -770,3 +776,75 @@ def test_launch_page_many_presets_overflow_no_clip_and_wheel_scroll(
         assert hbar.value() > 0
     finally:
         lp.close()
+
+
+def test_records_page_auto_update_switches_github_token_and_auto_apply(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """Auto-check/auto-install switches couple cleanly, GitHub Token masks/persists, and auto-apply respects live runs."""
+    from PySide6.QtWidgets import QLineEdit
+
+    store = SettingsStore(project_root=tmp_path)
+    fake_mgr = _FakeUpdateManager()
+    live_active = {"running": True}
+
+    page = RecordsPage(
+        settings_store=store,
+        tokens=DARK_TOKENS,
+        project_root=tmp_path,
+        update_manager=fake_mgr,
+        is_live_run_active_cb=lambda: live_active["running"],
+    )
+
+    # Defaults: auto-check ON, auto-install OFF, token masked & empty
+    assert page.auto_check_switch.isChecked() is True
+    assert page.auto_install_switch.isChecked() is False
+    assert page.github_token_edit.echoMode() == QLineEdit.EchoMode.Password
+
+    # Toggle coupling: turning auto-check OFF also disables auto-install; turning auto-install ON enables auto-check
+    page.auto_install_switch.setChecked(True)
+    assert store.auto_install_update is True
+    assert store.auto_check_update is True
+
+    page.auto_check_switch.setChecked(False)
+    assert page.auto_install_switch.isChecked() is False
+    assert store.auto_check_update is False
+    assert store.auto_install_update is False
+
+    page.auto_install_switch.setChecked(True)
+    assert page.auto_check_switch.isChecked() is True
+    assert store.auto_check_update is True
+    assert store.auto_install_update is True
+
+    # GitHub token input persists and propagates to UpdateManager + show/hide toggle works
+    page.github_token_edit.setText("  demo_token_abc123  ")
+    assert store.github_token == "demo_token_abc123"
+    assert fake_mgr.github_token == "demo_token_abc123"
+    page.toggle_token_vis_btn.setChecked(True)
+    assert page.github_token_edit.echoMode() == QLineEdit.EchoMode.Normal
+    page.toggle_token_vis_btn.setChecked(False)
+    assert page.github_token_edit.echoMode() == QLineEdit.EchoMode.Password
+
+    # Auto-check while live climb-tower run is active must NOT auto-apply
+    assert page.check_for_updates(auto_triggered=True) is True
+    assert page.wait_for_updater(5000) is True
+    for _ in range(5):
+        qapp.processEvents()
+    assert page.version_badge.text() == "v2.0.0"
+
+    # Once idle, auto-check with auto-install ON automatically chains into apply_delta_update!
+    live_active["running"] = False
+    applied_versions: list[str] = []
+    page.auto_update_applied_signal.connect(applied_versions.append)
+
+    assert page.check_for_updates(auto_triggered=True) is True
+    assert page.wait_for_updater(5000) is True
+    for _ in range(8):
+        qapp.processEvents()
+    assert page.wait_for_updater(5000) is True
+    for _ in range(8):
+        qapp.processEvents()
+
+    assert applied_versions == ["2.1.0"]
+    assert page.version_badge.text() == "v2.1.0"
+    assert "自动热更新完成" in page.upd_status_lbl.text()

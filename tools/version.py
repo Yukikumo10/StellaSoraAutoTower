@@ -9,13 +9,13 @@ APP_NAME = "AutoTowerEX Studio"
 APP_VERSION = "2.0.0"
 MIN_RUNTIME_VERSION = "2.0.0"
 GITHUB_REPO = "Yukikumo10/StellaSoraAutoTower"
+GITHUB_API_LATEST_RELEASE_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
 ENV_UPDATE_MIRROR = "AUTOTOWER_UPDATE_MIRROR"
 
 DEFAULT_UPDATE_MIRRORS: list[str] = [
-    "https://logs.yukikumo.top/releases/latest/download/{filename}",
-    f"https://ghfast.top/https://github.com/{GITHUB_REPO}/releases/latest/download/{{filename}}",
     f"https://github.com/{GITHUB_REPO}/releases/latest/download/{{filename}}",
+    f"https://ghfast.top/https://github.com/{GITHUB_REPO}/releases/latest/download/{{filename}}",
 ]
 
 VERSION_MARKER_RELPATH = "user_data/.installed_version.json"

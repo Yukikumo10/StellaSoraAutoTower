@@ -18,6 +18,7 @@ from typing import Any, Callable
 from tools.version import (
     APP_NAME,
     APP_VERSION,
+    GITHUB_API_LATEST_RELEASE_URL,
     VERSION_MARKER_RELPATH,
     format_mirror_url,
     get_update_mirrors,
@@ -36,6 +37,22 @@ MANIFEST_FILENAME = "manifest.json"
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024  # 4 MiB
 MAX_DELTA_UNCOMPRESSED_BYTES = 128 * 1024 * 1024  # 128 MiB zip-bomb guard
 DOWNLOAD_CHUNK_BYTES = 32 * 1024
+
+_GITHUB_AUTH_HOSTS: frozenset[str] = frozenset(
+    {
+        "github.com",
+        "api.github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "uploads.github.com",
+    }
+)
+
+
+def is_github_auth_host(url: str) -> bool:
+    """Return True only for official GitHub hosts permitted to receive a Bearer token."""
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return host in _GITHUB_AUTH_HOSTS
 
 
 @dataclass
@@ -158,14 +175,71 @@ class UpdateManager:
         current_version: str = APP_VERSION,
         mirrors: list[str] | None = None,
         runtime_version: str | None = None,
+        github_token: str = "",
+        github_api_url: str | None = None,
     ) -> None:
         self.app_root = Path(app_root).resolve()
         self.current_version = str(current_version).strip() or APP_VERSION
         self.runtime_version = (
             str(runtime_version).strip() if runtime_version is not None else self.current_version
         )
+        self._explicit_mirrors = mirrors is not None
         self.mirrors = get_update_mirrors(mirrors)
+        self.github_token = str(github_token or "").strip()
+        self.github_api_url = (
+            str(github_api_url).strip() if github_api_url is not None else GITHUB_API_LATEST_RELEASE_URL
+        )
+        self._github_asset_urls: dict[str, str] = {}
         self._user_agent = f"AutoTowerEX-Updater/{self.current_version}"
+
+    def set_github_token(self, token: str) -> None:
+        """Update the optional GitHub Personal Access Token used for GitHub hosts."""
+        self.github_token = str(token or "").strip()
+
+    def build_request_headers(
+        self,
+        url: str,
+        *,
+        accept: str = "application/json, application/octet-stream, */*",
+    ) -> dict[str, str]:
+        """Build HTTP headers, attaching Bearer auth ONLY to official GitHub hosts."""
+        headers: dict[str, str] = {
+            "User-Agent": self._user_agent,
+            "Accept": accept,
+        }
+        token = self.github_token.strip()
+        if token and is_github_auth_host(url):
+            headers["Authorization"] = f"Bearer {token}"
+            host = (urllib.parse.urlparse(url).hostname or "").lower()
+            if host == "api.github.com":
+                headers["X-GitHub-Api-Version"] = "2022-11-28"
+        return headers
+
+    def _should_use_github_api(self) -> bool:
+        if not self.github_token.strip() or not self.github_api_url:
+            return False
+        if self._explicit_mirrors:
+            return any(is_github_auth_host(m) for m in self.mirrors)
+        return True
+
+    def _fetch_github_release_assets(self, *, timeout: float) -> dict[str, str]:
+        raw = self._download_bytes_from_url(
+            self.github_api_url,
+            timeout=timeout,
+            max_bytes=MAX_MANIFEST_BYTES,
+            accept="application/vnd.github+json",
+        )
+        payload = json.loads(raw.decode("utf-8"))
+        assets: dict[str, str] = {}
+        for item in payload.get("assets") or []:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            api_url = str(item.get("url") or "").strip()
+            browser_url = str(item.get("browser_download_url") or "").strip()
+            if name and (api_url or browser_url):
+                assets[name] = api_url or browser_url
+        return assets
 
     @property
     def stage_dir(self) -> Path:
@@ -200,14 +274,12 @@ class UpdateManager:
         *,
         timeout: float,
         max_bytes: int,
+        accept: str = "application/json, application/octet-stream, */*",
     ) -> bytes:
         opener = _build_url_opener(url)
         req = urllib.request.Request(
             url,
-            headers={
-                "User-Agent": self._user_agent,
-                "Accept": "application/json, application/octet-stream, */*",
-            },
+            headers=self.build_request_headers(url, accept=accept),
         )
         chunks: list[bytes] = []
         total = 0
@@ -234,14 +306,12 @@ class UpdateManager:
         expected_size: int = 0,
         progress_cb: ProgressCallback | None = None,
         status_prefix: str = "正在下载增量更新包",
+        accept: str = "application/zip, application/octet-stream, */*",
     ) -> int:
         opener = _build_url_opener(url)
         req = urllib.request.Request(
             url,
-            headers={
-                "User-Agent": self._user_agent,
-                "Accept": "application/zip, application/octet-stream, */*",
-            },
+            headers=self.build_request_headers(url, accept=accept),
         )
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         done = 0
@@ -268,16 +338,53 @@ class UpdateManager:
         return done
 
     def check_for_updates(self, timeout: float = 8.0) -> UpdateCheckResult:
-        """Fetch ``manifest.json`` through the mirror fallback chain and compare versions."""
+        """Fetch ``manifest.json`` from GitHub (with optional Token API) and fallback mirrors."""
         tried: list[str] = []
         errors: list[str] = []
 
-        if not self.mirrors:
+        if not self.mirrors and not self._should_use_github_api():
             return UpdateCheckResult(
                 ok=False,
                 current_version=self.current_version,
-                error="未配置任何更新镜像地址",
+                error="未配置任何更新源地址",
             )
+
+        self._github_asset_urls = {}
+
+        # Optional authenticated GitHub Releases API lookup (MFAA-style Token support)
+        if self._should_use_github_api():
+            tried.append(self.github_api_url)
+            try:
+                assets = self._fetch_github_release_assets(timeout=timeout)
+                self._github_asset_urls = assets
+                manifest_asset_url = assets.get(MANIFEST_FILENAME)
+                if not manifest_asset_url:
+                    raise RuntimeError(f"Latest GitHub Release missing asset {MANIFEST_FILENAME!r}")
+                raw_bytes = self._download_bytes_from_url(
+                    manifest_asset_url,
+                    timeout=timeout,
+                    max_bytes=MAX_MANIFEST_BYTES,
+                    accept="application/octet-stream",
+                )
+                raw_json = json.loads(raw_bytes.decode("utf-8"))
+                manifest = parse_manifest(raw_json)
+                is_newer = compare_versions(manifest.version, self.current_version) > 0
+                compatible = compare_versions(self.runtime_version, manifest.min_runtime_version) >= 0
+                return UpdateCheckResult(
+                    ok=True,
+                    current_version=self.current_version,
+                    remote_version=manifest.version,
+                    update_available=is_newer,
+                    compatible=compatible,
+                    requires_full_runtime=is_newer and not compatible,
+                    manifest=manifest,
+                    active_mirror=manifest_asset_url,
+                    delta_size=manifest.delta_size,
+                    release_notes=manifest.release_notes,
+                    tried_mirrors=tried,
+                )
+            except Exception as exc:
+                errors.append(f"{self.github_api_url}: {exc}")
 
         for template in self.mirrors:
             url = format_mirror_url(template, MANIFEST_FILENAME)
@@ -464,10 +571,22 @@ class UpdateManager:
         active_mirror = ""
         download_errors: list[str] = []
 
-        # Step 1 & 2: Download via mirror fallback AND verify full ZIP SHA-256 BEFORE extracting!
+        # Step 1 & 2: Download via GitHub API asset (if authenticated) or mirror chain,
+        # then verify full ZIP SHA-256 BEFORE extracting a single byte!
+        download_candidates: list[tuple[str, str]] = []
+        api_asset_url = self._github_asset_urls.get(validated_manifest.delta_filename)
+        if api_asset_url and self.github_token.strip():
+            download_candidates.append((api_asset_url, "application/octet-stream"))
+        for template in self.mirrors:
+            download_candidates.append(
+                (
+                    format_mirror_url(template, validated_manifest.delta_filename),
+                    "application/zip, application/octet-stream, */*",
+                )
+            )
+
         try:
-            for template in self.mirrors:
-                url = format_mirror_url(template, validated_manifest.delta_filename)
+            for url, accept_hdr in download_candidates:
                 try:
                     if zip_path.exists():
                         zip_path.unlink()
@@ -477,6 +596,7 @@ class UpdateManager:
                         timeout=timeout,
                         expected_size=validated_manifest.delta_size,
                         progress_cb=progress_cb,
+                        accept=accept_hdr,
                     )
                     _safe_emit_progress(progress_cb, 1, 1, "正在校验压缩包 SHA-256...")
                     actual_zip_sha = sha256_file(zip_path)

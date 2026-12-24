@@ -191,6 +191,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     window.show()
+    window.schedule_startup_update_check(delay_ms=1800)
     return int(app.exec())
 
 

@@ -58,6 +58,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "enable_650_abort": True,
     "enable_12f_abort": True,
     "enable_telemetry": False,
+    "auto_check_update": True,
+    "auto_install_update": False,
+    "github_token": "",
     "god_roll_mode": True,
     "loop_count": 5,
     "optional_wallpaper_path": "",
@@ -173,6 +176,11 @@ class SettingsStore:
         data["enable_650_abort"] = bool(data.get("enable_650_abort", True))
         data["enable_12f_abort"] = bool(data.get("enable_12f_abort", True))
         data["enable_telemetry"] = bool(data.get("enable_telemetry", False))
+        data["auto_check_update"] = bool(data.get("auto_check_update", True))
+        data["auto_install_update"] = bool(data.get("auto_install_update", False))
+        if data["auto_install_update"]:
+            data["auto_check_update"] = True
+        data["github_token"] = str(data.get("github_token") or "").strip()
         data["god_roll_mode"] = bool(data.get("god_roll_mode", True))
         data["saved_presets"] = SettingsStore._sanitize_saved_presets(data.get("saved_presets"))
         return data
@@ -261,6 +269,36 @@ class SettingsStore:
     @enable_telemetry.setter
     def enable_telemetry(self, value: bool) -> None:
         self.set("enable_telemetry", bool(value))
+
+    @property
+    def auto_check_update(self) -> bool:
+        return bool(self._data["auto_check_update"])
+
+    @auto_check_update.setter
+    def auto_check_update(self, value: bool) -> None:
+        if not bool(value):
+            self.update({"auto_check_update": False, "auto_install_update": False})
+        else:
+            self.set("auto_check_update", True)
+
+    @property
+    def auto_install_update(self) -> bool:
+        return bool(self._data["auto_install_update"])
+
+    @auto_install_update.setter
+    def auto_install_update(self, value: bool) -> None:
+        if bool(value):
+            self.update({"auto_check_update": True, "auto_install_update": True})
+        else:
+            self.set("auto_install_update", False)
+
+    @property
+    def github_token(self) -> str:
+        return str(self._data["github_token"])
+
+    @github_token.setter
+    def github_token(self, value: str) -> None:
+        self.set("github_token", str(value or "").strip())
 
     @property
     def optional_wallpaper_path(self) -> str:

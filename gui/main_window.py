@@ -760,7 +760,12 @@ class MainWindow(QMainWindow):
             from gui.pages.records_page import RecordsPage
 
             try:
-                return RecordsPage(settings_store=self.settings_store, tokens=self._tokens, parent=self._stack)
+                return RecordsPage(
+                    settings_store=self.settings_store,
+                    tokens=self._tokens,
+                    parent=self._stack,
+                    is_live_run_active_cb=lambda: bool(self.engine.status.get("running")),
+                )
             except TypeError:
                 try:
                     return RecordsPage(self.settings_store, self._tokens)
@@ -797,6 +802,36 @@ class MainWindow(QMainWindow):
                 self.records_page.wallpaper_changed.connect(self.set_wallpaper)  # type: ignore[attr-defined]
             except Exception:
                 pass
+
+        if hasattr(self.records_page, "update_available_signal"):
+            try:
+                self.records_page.update_available_signal.connect(self._on_update_available)  # type: ignore[attr-defined]
+            except Exception:
+                pass
+
+        if hasattr(self.records_page, "auto_update_applied_signal"):
+            try:
+                self.records_page.auto_update_applied_signal.connect(self._on_auto_update_applied)  # type: ignore[attr-defined]
+            except Exception:
+                pass
+
+    def schedule_startup_update_check(self, delay_ms: int = 1800) -> bool:
+        """Schedule a non-blocking startup update check if enabled in settings."""
+        if not bool(self.settings_store.get("auto_check_update", True)):
+            return False
+        if not hasattr(self.records_page, "check_for_updates"):
+            return False
+        QTimer.singleShot(
+            max(0, int(delay_ms)),
+            lambda: self.records_page.check_for_updates(auto_triggered=True),  # type: ignore[attr-defined]
+        )
+        return True
+
+    def _on_update_available(self, remote_version: str, _size_kb: float) -> None:
+        self._header_title.setText(f"AutoTowerEX Studio · v{self._app_version} · 发现新版本 v{remote_version}")
+
+    def _on_auto_update_applied(self, new_version: str) -> None:
+        self._header_title.setText(f"AutoTowerEX Studio · 已更新至 v{new_version}（重启生效）")
 
     def switch_page(self, key: str) -> None:
         idx = self._page_indices.get(key)
