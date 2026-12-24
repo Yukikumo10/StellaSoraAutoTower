@@ -564,6 +564,57 @@ class TrekkerCard(QFrame):
         p.end()
 
 
+class _HorizontalPresetScrollArea(QScrollArea):
+    """Single-row clip-free horizontal scroll strip with mouse-wheel panning."""
+
+    overflow_changed = Signal(bool)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFixedHeight(32)
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.horizontalScrollBar().rangeChanged.connect(self._on_range_changed)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(48, 32)
+
+    def sizeHint(self) -> QSize:
+        w = self.widget()
+        if w is not None:
+            hint_w = w.sizeHint().width()
+            if hint_w > 0:
+                return QSize(hint_w + 2, 32)
+        return QSize(120, 32)
+
+    def is_overflowing(self) -> bool:
+        return self.horizontalScrollBar().maximum() > 0
+
+    def _on_range_changed(self, _min: int = 0, _max: int = 0) -> None:
+        self.overflow_changed.emit(self.is_overflowing())
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        self.overflow_changed.emit(self.is_overflowing())
+
+    def wheelEvent(self, event) -> None:  # type: ignore[override]
+        hbar = self.horizontalScrollBar()
+        if hbar.maximum() > 0:
+            delta = event.angleDelta().y() or event.angleDelta().x()
+            if delta != 0:
+                step = int(-delta * 0.65)
+                if step == 0:
+                    step = -36 if delta > 0 else 36
+                hbar.setValue(hbar.value() + step)
+                event.accept()
+                return
+        super().wheelEvent(event)
+
+
 class PresetEditorDialog(QDialog):
     """Compact themed dialog for creating or editing a saved LaunchPage preset."""
 
@@ -811,13 +862,8 @@ class LaunchPage(QWidget):
         preset_lbl.setToolTip("左键一键切换预设，右键预设标签可编辑、覆盖、排序或删除")
         row2.addWidget(preset_lbl)
 
-        self._preset_scroll = QScrollArea(action_card)
-        self._preset_scroll.setWidgetResizable(True)
-        self._preset_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._preset_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._preset_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self._preset_scroll.setFixedHeight(32)
-        self._preset_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self._preset_scroll = _HorizontalPresetScrollArea(action_card)
+        self._preset_scroll.overflow_changed.connect(self._on_preset_overflow_changed)
 
         self._preset_bar_host = QWidget(self._preset_scroll)
         self._preset_bar_host.setObjectName("TransparentContainer")
@@ -825,9 +871,26 @@ class LaunchPage(QWidget):
         self._preset_bar_layout.setContentsMargins(0, 1, 0, 1)
         self._preset_bar_layout.setSpacing(6)
         self._preset_scroll.setWidget(self._preset_bar_host)
-        row2.addWidget(self._preset_scroll, 1)
+        row2.addWidget(self._preset_scroll)
 
-        self._add_preset_btn: QPushButton | None = None
+        self._more_presets_btn = QPushButton("▾", action_card)
+        self._more_presets_btn.setObjectName("ChipButton")
+        self._more_presets_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._more_presets_btn.setToolTip("查看全部已保存预设（鼠标悬停在预设栏可直接滚轮左右滑动）")
+        self._more_presets_btn.clicked.connect(self._on_more_presets_clicked)
+        self._more_presets_btn.setVisible(False)
+        row2.addWidget(self._more_presets_btn)
+
+        self._add_preset_btn = QPushButton("+ 收藏", action_card)
+        self._add_preset_btn.setObjectName("AddChipButton")
+        self._add_preset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._add_preset_btn.setToolTip("将当前预设码保存到常用预设栏（右键可恢复默认示例）")
+        self._add_preset_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._add_preset_btn.clicked.connect(self._on_add_preset_clicked)
+        self._add_preset_btn.customContextMenuRequested.connect(self._on_add_preset_context_menu)
+        row2.addWidget(self._add_preset_btn)
+
+        row2.addStretch(1)
 
         self._win_status_lbl = QLabel("未检测窗口", action_card)
         self._win_status_lbl.setObjectName("BadgeMuted")
@@ -1123,18 +1186,55 @@ class LaunchPage(QWidget):
                 self._preset_bar_layout.addWidget(btn)
                 self._preset_buttons[pid] = btn
 
-        add_btn = QPushButton("+ 收藏", self._preset_bar_host)
-        add_btn.setObjectName("AddChipButton")
-        add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        add_btn.setToolTip("将当前预设码保存到常用预设栏（右键可恢复默认示例）")
-        add_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        add_btn.clicked.connect(self._on_add_preset_clicked)
-        add_btn.customContextMenuRequested.connect(self._on_add_preset_context_menu)
-        self._preset_bar_layout.addWidget(add_btn)
-        self._add_preset_btn = add_btn
-
-        self._preset_bar_layout.addStretch(1)
+        self._preset_bar_host.adjustSize()
+        self._preset_scroll.updateGeometry()
+        self._on_preset_overflow_changed(self._preset_scroll.is_overflowing())
         self._sync_quick_preset_chips(self._code_edit.text(), self._forbidden_edit.text())
+
+    def _on_preset_overflow_changed(self, overflowing: bool) -> None:
+        count = len(self._store.saved_presets)
+        show_btn = bool(overflowing and count > 0)
+        self._more_presets_btn.setVisible(show_btn)
+        if show_btn:
+            self._more_presets_btn.setText(f"全部 {count} ▾")
+            self._more_presets_btn.setToolTip(
+                f"共 {count} 个常用预设 · 点击展开完整列表，或在预设栏上直接滚轮左右滑动"
+            )
+
+    def _on_more_presets_clicked(self) -> None:
+        presets = self._store.saved_presets
+        if not presets:
+            return
+        menu = QMenu(self)
+        header = QAction(f"共 {len(presets)} 个常用预设（滚轮可横向滑动）", menu)
+        header.setEnabled(False)
+        menu.addAction(header)
+        menu.addSeparator()
+
+        for item in presets:
+            pid = str(item["id"])
+            name = str(item["name"])
+            party = item.get("party_index")
+            label = f"{name}（队伍 {party}）" if party else name
+            if pid == self._active_preset_id:
+                label = f"✓ {label}"
+            act = QAction(label, menu)
+            act.triggered.connect(lambda _checked=False, target_id=pid: self._select_preset_from_overflow(target_id))
+            menu.addAction(act)
+
+        menu.addSeparator()
+        act_add = QAction("+ 收藏当前预设码…", menu)
+        act_add.triggered.connect(self._on_add_preset_clicked)
+        menu.addAction(act_add)
+
+        pos = self._more_presets_btn.mapToGlobal(QPoint(0, self._more_presets_btn.height() + 4))
+        menu.exec(pos)
+
+    def _select_preset_from_overflow(self, preset_id: str) -> None:
+        self._apply_saved_preset(preset_id)
+        btn = self._preset_buttons.get(preset_id)
+        if btn is not None:
+            self._preset_scroll.ensureWidgetVisible(btn, 24, 0)
 
     def _find_saved_preset(self, preset_id: str) -> dict[str, Any] | None:
         for item in self._store.saved_presets:

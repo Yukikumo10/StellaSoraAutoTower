@@ -713,3 +713,60 @@ def test_launch_page_27b_discless_code_does_not_fabricate_harmony_bars(
     assert len(lp._note_bars) >= 3
     assert "种核心音符" in lp._notes_meta_lbl.text()
     assert "3 张主秘纹" in lp._sim_foot_hint.text()
+
+
+def test_launch_page_many_presets_overflow_no_clip_and_wheel_scroll(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """12+ saved presets must never clip chip height, keep '+ 收藏' visible, show overflow button, and wheel-scroll."""
+    from PySide6.QtCore import QPoint, QPointF
+    from PySide6.QtGui import QWheelEvent
+
+    from gui.pages.launch_page import LaunchPage
+    from sim.data_loader import BENCHMARK_PRESETS
+
+    store = SettingsStore(project_root=tmp_path)
+    code = str(BENCHMARK_PRESETS["light_721"]["code"])
+    many = [
+        {"id": f"p{i}", "name": f"测试预设队伍{i}", "code": code, "forbidden": "", "party_index": None}
+        for i in range(1, 13)
+    ]
+    store.set("saved_presets", many)
+
+    lp = LaunchPage(settings_store=store, tokens=DARK_TOKENS)
+    lp.resize(1072, 680)
+    lp.show()
+    for _ in range(5):
+        qapp.processEvents()
+
+    try:
+        # 1. Zero vertical clipping (viewport height >= chip button height)
+        first_btn = lp._preset_buttons["p1"]
+        assert lp._preset_scroll.viewport().height() >= first_btn.height()
+
+        # 2. Overflow detected -> '全部 12 ▾' shown AND '+ 收藏' stays visible inside LaunchPage width
+        assert lp._preset_scroll.is_overflowing() is True
+        assert lp._more_presets_btn.isVisible() is True
+        assert "12" in lp._more_presets_btn.text()
+        assert lp._add_preset_btn.isVisible() is True
+        add_right_x = lp._add_preset_btn.mapTo(lp, QPoint(lp._add_preset_btn.width(), 0)).x()
+        assert add_right_x < lp.width()
+
+        # 3. Standard vertical mouse wheel smoothly scrolls horizontal preset strip
+        hbar = lp._preset_scroll.horizontalScrollBar()
+        assert hbar.value() == 0
+        wheel_evt = QWheelEvent(
+            QPointF(20.0, 16.0),
+            QPointF(20.0, 16.0),
+            QPoint(0, 0),
+            QPoint(0, -120),
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase,
+            False,
+        )
+        lp._preset_scroll.wheelEvent(wheel_evt)
+        assert wheel_evt.isAccepted() is True
+        assert hbar.value() > 0
+    finally:
+        lp.close()
