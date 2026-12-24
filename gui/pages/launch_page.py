@@ -1385,7 +1385,14 @@ class LaunchPage(QWidget):
         self._valid_badge.setObjectName("BadgeSuccess")
         self._valid_badge.setText("✓ 校验通过")
         shape_str = "/".join(str(x) for x in team.shape)
-        self._valid_badge.setToolTip(f"{team.name} · 核心形态 {shape_str} · 主秘纹 {' / '.join(team.main_disc_names)}")
+        if team.has_explicit_discs:
+            self._valid_badge.setToolTip(
+                f"{team.name} · 核心形态 {shape_str} · 主秘纹 {' / '.join(team.main_disc_names)}"
+            )
+        else:
+            self._valid_badge.setToolTip(
+                f"{team.name} · 核心形态 {shape_str} · 27B 无秘纹码（实机入塔时自动识别当前 3 张主秘纹）"
+            )
         self._repolish(self._valid_badge)
         self._start_btn.setEnabled(True)
 
@@ -1398,8 +1405,12 @@ class LaunchPage(QWidget):
         self._render_harmony_notes(team)
 
         # Update quick simulator footer context
+        if team.has_explicit_discs:
+            disc_hint = f"{len(team.main_disc_names)} 张主秘纹"
+        else:
+            disc_hint = "无预设秘纹（实机自动识别）"
         self._sim_foot_hint.setText(
-            f"{team.element}队 {shape_str} ({team.total_lv6_targets} 核) · {len(team.main_disc_names)} 张主秘纹"
+            f"{team.element}队 {shape_str} ({team.total_lv6_targets} 核) · {disc_hint}"
         )
         if not self._sim_summary_live:
             self._update_default_preview_kpis(team)
@@ -1442,9 +1453,38 @@ class LaunchPage(QWidget):
                 self._clear_layout(item.layout())
         self._note_bars.clear()
 
+        if not team.has_explicit_discs:
+            self._notes_meta_lbl.setText("27B 无秘纹 · 入塔自动识别")
+            self._notes_meta_lbl.setToolTip(
+                "当前预设码不包含秘纹 ID，自动爬塔启动时会在编队界面实时读取当前装备的 3 张主秘纹。"
+            )
+            info_box = QFrame(self._notes_card)
+            info_box.setObjectName("SubTile")
+            ib_lay = QVBoxLayout(info_box)
+            ib_lay.setContentsMargins(14, 12, 14, 12)
+            ib_lay.setSpacing(6)
+
+            title_lbl = QLabel("当前预设码未携带秘纹数据（27B 精简码）", info_box)
+            title_lbl.setStyleSheet("font-size: 12.5px; font-weight: 600;")
+            ib_lay.addWidget(title_lbl)
+
+            desc_lbl = QLabel(
+                "实际自动爬塔时，脚本会在入塔编队界面自动 OCR 读取当前装备的 3 张主秘纹并实时计算 6 组协奏目标，不会套用默认秘纹。\n"
+                "如需在出征台预先查看音符目标或做精确离线模拟，请导入游戏内含秘纹的 59B 预设码。",
+                info_box,
+            )
+            desc_lbl.setObjectName("SmallMutedLabel")
+            desc_lbl.setWordWrap(True)
+            ib_lay.addWidget(desc_lbl)
+
+            self._notes_rows_layout.addWidget(info_box)
+            self._notes_rows_layout.addStretch(1)
+            return
+
         rows = self._compute_note_targets(team)
         total_harmonies = max(1, len(team.harmonies_spec))
         self._notes_meta_lbl.setText(f"{len(team.core_note_ids)} 种核心音符 · 覆盖 {total_harmonies} 组协奏")
+        self._notes_meta_lbl.setToolTip(f"预设主秘纹：{' / '.join(team.main_disc_names)}")
         palette = NOTE_BAR_PALETTE_DARK if self._tokens.is_dark else NOTE_BAR_PALETTE_LIGHT
 
         for idx, (mid, start_v, target, freq) in enumerate(rows):

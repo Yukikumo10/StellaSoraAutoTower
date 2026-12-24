@@ -550,8 +550,21 @@ class SimPage(QWidget):
             self._syncing_combo = False
 
         if not self._runner.is_running():
+            disc_note = ""
+            try:
+                from sim.data_loader import load_team_from_share_code
+
+                preview_team = load_team_from_share_code(
+                    self._active_code,
+                    forbidden=self._active_forbidden,
+                    lang=self._active_lang,
+                )
+                if not preview_team.has_explicit_discs:
+                    disc_note = f"（27B 无秘纹码，模拟将暂按{preview_team.element}系默认 3 主秘纹估算）"
+            except Exception:
+                pass
             self.status_lbl.setText(
-                f"已切换预设：{self.preset_combo.currentText()} · 点击「开始模拟对标」运行实时 CRN 消融"
+                f"已切换预设：{self.preset_combo.currentText()}{disc_note} · 点击「开始模拟对标」运行实时 CRN 消融"
             )
 
     def is_running(self) -> bool:

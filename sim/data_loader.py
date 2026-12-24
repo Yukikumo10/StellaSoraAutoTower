@@ -231,6 +231,8 @@ class SimTeamSpec:
     is_hypercarry_light: bool
     total_lv6_targets: int
     total_lv1_must_targets: int
+    explicit_disc_ids: tuple[int, ...] = ()
+    has_explicit_discs: bool = True
 
     @property
     def active_melody_pool(self) -> tuple[str, ...]:
@@ -426,7 +428,8 @@ def load_team_from_share_code(
     priority_list = build_priority_list_from_decoded(decoded, forbidden=forb_set)
 
     # Resolve 3 Main Discs & 6 Harmony specs (59B disc IDs or element-matched defaults)
-    disc_ids = list(decoded.get("main_disc_ids") or [])
+    raw_disc_ids = tuple(int(d) for d in (decoded.get("main_disc_ids") or []) if int(d) > 0)
+    disc_ids = list(raw_disc_ids)
     if len(disc_ids) < 3:
         defaults = DEFAULT_ELEMENT_DISCS.get(decoded["element"], DEFAULT_ELEMENT_DISCS["水"])
         for d in defaults:
@@ -545,4 +548,6 @@ def load_team_from_share_code(
         is_hypercarry_light=is_hc_light,
         total_lv6_targets=m + a + b,
         total_lv1_must_targets=sum(len(t.lv1_must_have) for t in sim_trekkers),
+        explicit_disc_ids=raw_disc_ids,
+        has_explicit_discs=(len(raw_disc_ids) >= 3),
     )

@@ -682,3 +682,34 @@ def test_editable_saved_presets_crud_persistence_and_launch_page(
     assert vals["name"] == "自用光队"
     assert vals["code"] == light_code
     dlg.close()
+
+
+def test_launch_page_27b_discless_code_does_not_fabricate_harmony_bars(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """27B ShareCodes without disc IDs must clearly show auto-detect notice instead of fake fallback bars."""
+    from gui.pages.launch_page import LaunchPage
+    from sim.data_loader import BENCHMARK_PRESETS
+
+    store = SettingsStore(project_root=tmp_path)
+    lp = LaunchPage(settings_store=store, tokens=DARK_TOKENS)
+
+    # 27B hybrid code without disc IDs
+    code_27b = "AAAAoAAAAIkAAACFMAbDYEjMMANsADAAU2wA"
+    lp._code_edit.setText(code_27b)
+    qapp.processEvents()
+    assert lp._team is not None
+    assert lp._team.has_explicit_discs is False
+    assert lp._note_bars == []
+    assert "无秘纹" in lp._notes_meta_lbl.text()
+    assert "无预设秘纹" in lp._sim_foot_hint.text()
+
+    # 59B code with explicit 3 Main Discs renders real harmony note bars
+    code_59b = str(BENCHMARK_PRESETS["balanced_444"]["code"])
+    lp._code_edit.setText(code_59b)
+    qapp.processEvents()
+    assert lp._team is not None
+    assert lp._team.has_explicit_discs is True
+    assert len(lp._note_bars) >= 3
+    assert "种核心音符" in lp._notes_meta_lbl.text()
+    assert "3 张主秘纹" in lp._sim_foot_hint.text()
