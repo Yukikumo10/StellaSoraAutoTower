@@ -1,0 +1,680 @@
+"""In-process MaaFramework v6 engine for standalone AutoTowerEX execution.
+
+Replaces MFAAvalonia + AgentServer IPC with direct in-process ``Tasker``,
+``Resource``, ``Win32Controller`` / ``AdbController`` / ``PlayCoverController``,
+and ``Toolkit`` calls while reusing the exact canonical ``auto_tower_ex``
+scripts and vendored MaaStellaSora climb-tower runtime.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import importlib
+import json
+import re
+import threading
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from maa.library import Library
+
+# CRITICAL (MaaFw v6): lock Library into in-process MaaFramework mode BEFORE
+# importing `maa.agent.agent_server`. Importing `maa.agent` runs
+# `Library.open(path, agent_server=True)`, which silently switches
+# `Library.framework()` to `MaaAgentServer.dll` (breaking Resource/Tasker/Toolkit)
+# unless `Library._api_properties_initialized` is already locked via `Library.version()`.
+_MAAFW_VERSION = Library.version()
+
+from maa.agent.agent_server import AgentServer
+from maa.context import Context, ContextEventSink
+from maa.controller import AdbController, Controller, PlayCoverController, Win32Controller
+from maa.custom_action import CustomAction
+from maa.custom_recognition import CustomRecognition
+from maa.define import MaaWin32InputMethodEnum, MaaWin32ScreencapMethodEnum
+from maa.event_sink import NotificationType
+from maa.resource import Resource
+from maa.tasker import Tasker, TaskerEventSink
+from maa.toolkit import Toolkit
+
+from .bootstrap import (
+    CAPTURED_ACTION_CLASSES,
+    CAPTURED_RECOGNITION_CLASSES,
+    ensure_inprocess_maa_bridge,
+    find_project_root,
+    setup_standalone_paths,
+    verify_isolation,
+)
+from .state_bridge import StateBridge
+
+
+DEFAULT_ENTRY_NODE = "星塔_入口_agent"
+DEFAULT_WIN32_CLASS_REGEX = r"UnityWndClass"
+DEFAULT_WIN32_WINDOW_REGEX = r"xtlr|星塔旅人|ステラソラ|StellaSora"
+SUPPORTED_LANGS = ("cn", "tw", "en", "jp", "kr")
+
+_REGISTRY_LOCK = threading.RLock()
+
+
+def load_custom_modules(project_root: Path | None = None) -> None:
+    """Bootstrap standalone paths and import all upstream climb-tower + AutoTowerEX modules."""
+    ensure_inprocess_maa_bridge()
+    setup_standalone_paths(project_root)
+
+    # Importing `custom.climb_tower` loads the 8 vendored upstream climb-tower modules.
+    # Importing `custom.climb_tower.universal_650_script` loads all AutoTowerEX custom nodes
+    # and registers its 5 @custom_rule event handlers.
+    importlib.import_module("custom.climb_tower")
+    importlib.import_module("custom.climb_tower.universal_650_script")
+
+
+def register_all_custom_nodes(
+    resource: Resource,
+    *,
+    project_root: Path | None = None,
+) -> dict[str, list[str]]:
+    """Register every captured custom action & recognition directly onto a ``Resource``."""
+    load_custom_modules(project_root)
+
+    actions: dict[str, CustomAction] = {}
+    recognitions: dict[str, CustomRecognition] = {}
+
+    with _REGISTRY_LOCK:
+        for name, inst in AgentServer._custom_action_holder.items():
+            actions[name] = inst
+        for name, cls in CAPTURED_ACTION_CLASSES.items():
+            actions[name] = cls()
+
+        for name, inst in AgentServer._custom_recognition_holder.items():
+            recognitions[name] = inst
+        for name, cls in CAPTURED_RECOGNITION_CLASSES.items():
+            recognitions[name] = cls()
+
+    registered_actions: list[str] = []
+    for name in sorted(actions):
+        if not resource.register_custom_action(name, actions[name]):
+            raise RuntimeError(f"Failed to register custom action: {name}")
+        registered_actions.append(name)
+
+    registered_recognitions: list[str] = []
+    for name in sorted(recognitions):
+        if not resource.register_custom_recognition(name, recognitions[name]):
+            raise RuntimeError(f"Failed to register custom recognition: {name}")
+        registered_recognitions.append(name)
+
+    return {
+        "actions": registered_actions,
+        "recognitions": registered_recognitions,
+    }
+
+
+def _normalize_lang(lang: str | None) -> str:
+    raw = str(lang or "cn").strip().lower()
+    mapping = {
+        "cn": "cn",
+        "zh": "cn",
+        "zh_cn": "cn",
+        "zh-cn": "cn",
+        "tw": "tw",
+        "zh_tw": "tw",
+        "zh-tw": "tw",
+        "zh_hant": "tw",
+        "en": "en",
+        "en_us": "en",
+        "en-us": "en",
+        "jp": "jp",
+        "ja": "jp",
+        "ja_jp": "jp",
+        "kr": "kr",
+        "ko": "kr",
+        "ko_kr": "kr",
+    }
+    norm = mapping.get(raw, "cn")
+    return norm if norm in SUPPORTED_LANGS else "cn"
+
+
+def _hwnd_to_int(hwnd: Any) -> int:
+    if isinstance(hwnd, ctypes.c_void_p):
+        return int(hwnd.value or 0)
+    if isinstance(hwnd, str):
+        text = hwnd.strip()
+        return int(text, 16) if text.lower().startswith("0x") else int(text)
+    return int(hwnd or 0)
+
+
+@dataclass
+class RunConfig:
+    """User-configurable parameters for a standalone AutoTowerEX run."""
+
+    preset_code: str = ""
+    lang: str = "cn"
+    party_index: int = 0
+    enable_650_abort: bool = True
+    enable_12f_abort: bool = True
+    enable_telemetry: bool = False
+    controller_type: str = "win32_bg"  # win32_bg | win32_fg | adb | playcover
+    hwnd_or_addr: int | str | None = None
+    adb_path: str = ""
+    playcover_uuid: str = ""
+    resume_checkpoint: bool = True
+    start_inside_tower: bool = False
+    loop_count: int = 5
+    god_roll_mode: bool = True
+    forbidden_list: str = ""
+    record_log_path: str = "logs/auto_tower_ex/爬塔纪录日志.txt"
+    min_potential_count: int = 0
+    min_record_level: int = 0
+    telemetry_endpoint: str | None = None
+
+    def normalized_lang(self) -> str:
+        return _normalize_lang(self.lang)
+
+    def platform(self) -> str:
+        return "windows" if self.controller_type in ("win32_bg", "win32_fg") else "mobile"
+
+    def to_summary_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["lang"] = self.normalized_lang()
+        return data
+
+
+def build_pipeline_override(config: RunConfig, project_root: Path | None = None) -> dict[str, Any]:
+    """Construct the exact MaaFw v2 ``pipeline_override`` matching AutoTowerEX task options."""
+    root = find_project_root(project_root)
+    lang = config.normalized_lang()
+    cfg_dir = root / "files" / "agent" / "agent_config"
+    event_file = f"ascension_event_universal650_{lang}.json"
+    if not (cfg_dir / event_file).is_file():
+        event_file = "ascension_event_universal650_cn.json"
+
+    entry_attach: dict[str, Any] = {
+        "preset_share_code": str(config.preset_code or "").strip(),
+        "forbidden_potentials": str(config.forbidden_list or "").strip(),
+        "event_rules": event_file,
+        "lang": lang,
+        "reset_state": True,
+        "enable_650_abort": bool(config.enable_650_abort),
+        "enable_12f_abort": bool(config.enable_12f_abort),
+        "enable_checkpoint_resume": bool(config.resume_checkpoint),
+        "god_roll_mode": bool(config.god_roll_mode),
+        "f12_min_core_grabs": 20,
+        "f12_min_coins": 1600,
+        "f12_min_core_notes": 60,
+        "f12_max_junk_cards": 1,
+        "target_party": int(config.party_index),
+        "enable_telemetry_upload": bool(config.enable_telemetry),
+        "record_log_path": str(config.record_log_path or "logs/auto_tower_ex/爬塔纪录日志.txt"),
+    }
+    if config.telemetry_endpoint is not None:
+        entry_attach["telemetry_endpoint"] = config.telemetry_endpoint
+
+    loop_attach: dict[str, Any] = {
+        "loop_count": max(1, int(config.loop_count)),
+    }
+    if int(config.min_potential_count) > 0:
+        loop_attach["min_potential_count"] = int(config.min_potential_count)
+    if int(config.min_record_level) > 0:
+        loop_attach["min_record_level"] = int(config.min_record_level)
+
+    override: dict[str, Any] = {
+        "星塔_入口_agent": {
+            "action": {"type": "Custom", "param": {"custom_action": "u650_prep"}},
+            "attach": entry_attach,
+        },
+        "星塔_编队角色_选择队伍_agent": {
+            "action": {"type": "Custom", "param": {"custom_action": "u650_select_party"}},
+        },
+        "星塔_编队秘纹_agent": {
+            "action": {"type": "Custom", "param": {"custom_action": "u650_read_setup_and_start"}},
+        },
+        "星塔_节点_进入潜能选择_agent": {
+            "pre_delay": 0,
+            "post_delay": 60,
+            "next": [
+                "通用650_潜能早退跳出",
+                "星塔_节点_选择潜能_agent",
+            ],
+        },
+        "星塔_节点_选择潜能_agent": {
+            "recognition": {"param": {"custom_recognition": "u650_choose_potential"}},
+            "pre_delay": 0,
+            "post_delay": 0,
+            "post_wait_freezes": 0,
+            "attach": {
+                "handler": "json",
+                "max_refresh_count": 5,
+                "reserved_coin": 180,
+            },
+        },
+        "星塔_节点_选择潜能_拿走_agent": {"pre_delay": 0, "post_delay": 120},
+        "星塔_节点_选择潜能_已确认拿走_agent": {"pre_delay": 0, "post_delay": 120},
+        "星塔_节点_进行对话选择_agent": {
+            "recognition": {"param": {"custom_recognition": "u650_event_recognition"}},
+        },
+        "星塔_爬塔流程_agent": {
+            "next": [
+                "[JumpBack]星塔_点击空白处关闭_agent",
+                "通用650_检测早退",
+                "星塔_节点_进入商店_agent",
+                "[JumpBack]星塔_节点_进入潜能选择_agent",
+                "[JumpBack]星塔_节点_进入对话_agent",
+            ],
+        },
+        "星塔_点击空白处关闭_agent": {
+            "action": {"type": "Custom", "param": {"custom_action": "u650_popup_click"}},
+            "post_delay": 0,
+        },
+        "星塔_节点_商店_商店主流程_agent": {
+            "action": {"type": "Custom", "param": {"custom_action": "u650_shop_action"}},
+            "next": [
+                "通用650_商店早退触发",
+                "星塔_节点_商店_离开商店_agent",
+                "星塔_节点_商店_离开星塔_agent",
+            ],
+            "attach": {
+                "drink_discount_threshold": 0.8,
+                "melody_5_discount_threshold": 1.0,
+                "melody_15_discount_threshold": 0.5,
+                "melody_5_discount_threshold_final": 1.0,
+                "melody_15_discount_threshold_final": 0.8,
+                "regular_shop_refresh_threshold": 9999,
+                "full_price_buy_reserve_base": 360,
+                "max_enhancement_cost": 180,
+                "initial_enhancement_cost": 60,
+                "buy_assist_melody": False,
+                "buy_assist_before_unlock": False,
+                "buy_melody_at_final_only": False,
+            },
+        },
+        "星塔_节点_商店_离开商店_agent": {
+            "action": {"type": "Custom", "param": {"custom_action": "u650_leave_shop"}},
+        },
+        "星塔_记录界面_读取数值_agent": {
+            "action": {"type": "Custom", "param": {"custom_action": "u650_record_log"}},
+        },
+        "星塔_循环用节点_agent": {
+            "action": {"type": "Custom", "param": {"custom_action": "u650_loop"}},
+            "attach": loop_attach,
+            "next": [
+                "[JumpBack]星塔_确认_agent",
+                "通用_返回主页",
+                "星塔_快速战斗按钮_agent",
+                "星塔_进入星塔按钮_agent",
+                "星塔_属性塔选择_agent",
+                "星塔_星塔探索按钮_agent",
+                "星塔_出发_agent",
+            ],
+        },
+    }
+
+    if config.start_inside_tower:
+        override["星塔_跳过进入星塔流程_agent"] = {"enabled": True}
+
+    return override
+
+
+class _BridgeTaskerSink(TaskerEventSink):
+    def __init__(self, bridge: StateBridge) -> None:
+        super().__init__()
+        self._bridge = bridge
+
+    def on_tasker_task(
+        self,
+        tasker: Tasker,
+        noti_type: NotificationType,
+        detail: TaskerEventSink.TaskerTaskDetail,
+    ) -> None:
+        self._bridge.on_node_event(
+            detail.entry,
+            noti_type.name.lower(),
+            {"task_id": detail.task_id, "reason": detail.reason},
+        )
+
+
+class _BridgeContextSink(ContextEventSink):
+    def __init__(self, bridge: StateBridge) -> None:
+        super().__init__()
+        self._bridge = bridge
+
+    def on_node_pipeline_node(
+        self,
+        context: Context,
+        noti_type: NotificationType,
+        detail: ContextEventSink.NodePipelineNodeDetail,
+    ) -> None:
+        if noti_type == NotificationType.Starting:
+            self._bridge.on_node_event(detail.name, "starting", {"node_id": detail.node_id})
+
+    def on_node_action(
+        self,
+        context: Context,
+        noti_type: NotificationType,
+        detail: ContextEventSink.NodeActionDetail,
+    ) -> None:
+        if noti_type in (NotificationType.Starting, NotificationType.Failed):
+            self._bridge.on_node_event(detail.name, f"action_{noti_type.name.lower()}", {"action_id": detail.action_id})
+
+
+class StandaloneMaaEngine:
+    """In-process MaaFramework v6 runtime controller for AutoTowerEX."""
+
+    def __init__(
+        self,
+        project_root: Path | None = None,
+        state_bridge: StateBridge | None = None,
+    ) -> None:
+        self.project_root = find_project_root(project_root)
+        self.resources_root = self.project_root / "resources"
+        self.state_bridge = state_bridge or StateBridge()
+        self._lock = threading.RLock()
+        self._tasker: Tasker | None = None
+        self._resource: Resource | None = None
+        self._controller: Controller | None = None
+        self._worker: threading.Thread | None = None
+        self._tasker_sink: _BridgeTaskerSink | None = None
+        self._context_sink: _BridgeContextSink | None = None
+        self._toolkit_inited = False
+        self._last_registered_nodes: dict[str, list[str]] = {"actions": [], "recognitions": []}
+
+    def _ensure_toolkit_init(self) -> None:
+        if self._toolkit_inited:
+            return
+        log_dir = self.project_root / "logs" / "maafw"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        Toolkit.init_option(log_dir)
+        self._toolkit_inited = True
+
+    def discover_windows(
+        self,
+        *,
+        class_regex: str = DEFAULT_WIN32_CLASS_REGEX,
+        window_regex: str = DEFAULT_WIN32_WINDOW_REGEX,
+    ) -> list[dict[str, Any]]:
+        """Discover matching Stella Sora desktop game windows safely via MaaFw Toolkit."""
+        self._ensure_toolkit_init()
+        try:
+            windows = Toolkit.find_desktop_windows() or []
+        except Exception:
+            return []
+
+        cls_pat = re.compile(class_regex, re.IGNORECASE) if class_regex else None
+        win_pat = re.compile(window_regex, re.IGNORECASE) if window_regex else None
+
+        matched: list[dict[str, Any]] = []
+        for win in windows:
+            cname = str(getattr(win, "class_name", "") or "")
+            wname = str(getattr(win, "window_name", "") or "")
+            if cls_pat and not cls_pat.search(cname):
+                continue
+            if win_pat and not win_pat.search(wname):
+                continue
+            matched.append(
+                {
+                    "hwnd": _hwnd_to_int(getattr(win, "hwnd", 0)),
+                    "class_name": cname,
+                    "window_name": wname,
+                }
+            )
+        return matched
+
+    def discover_adb_devices(self) -> list[dict[str, Any]]:
+        """Discover connected ADB emulator/device targets safely via MaaFw Toolkit."""
+        self._ensure_toolkit_init()
+        try:
+            devices = Toolkit.find_adb_devices() or []
+        except Exception:
+            return []
+
+        result: list[dict[str, Any]] = []
+        for dev in devices:
+            result.append(
+                {
+                    "name": str(getattr(dev, "name", "") or ""),
+                    "adb_path": str(getattr(dev, "adb_path", "") or ""),
+                    "address": str(getattr(dev, "address", "") or ""),
+                    "screencap_methods": int(getattr(dev, "screencap_methods", 0) or 0),
+                    "input_methods": int(getattr(dev, "input_methods", 0) or 0),
+                    "config": dict(getattr(dev, "config", None) or {}),
+                }
+            )
+        return result
+
+    def build_resource(self, lang: str = "cn", platform: str = "windows") -> Resource:
+        """Load pruned base + optional region/platform overlays and register all custom nodes."""
+        self._ensure_toolkit_init()
+        norm_lang = _normalize_lang(lang)
+        bundle_paths: list[Path] = [self.resources_root / "base"]
+
+        if norm_lang != "cn":
+            region_dir = self.resources_root / norm_lang
+            if region_dir.is_dir():
+                bundle_paths.append(region_dir)
+
+        if str(platform or "").lower() == "windows":
+            win_dir = self.resources_root / "windows"
+            if win_dir.is_dir():
+                bundle_paths.append(win_dir)
+
+        for bpath in bundle_paths:
+            if not bpath.is_dir():
+                raise FileNotFoundError(f"Resource bundle directory not found: {bpath}")
+
+        resource = Resource()
+        for bpath in bundle_paths:
+            job = resource.post_bundle(bpath).wait()
+            if not job.succeeded:
+                raise RuntimeError(f"MaaFw failed to load resource bundle: {bpath}")
+
+        self._last_registered_nodes = register_all_custom_nodes(resource, project_root=self.project_root)
+        return resource
+
+    def build_controller(self, config: RunConfig) -> Controller:
+        """Create the configured Win32, ADB, or PlayCover MaaFw controller."""
+        self._ensure_toolkit_init()
+        ctype = str(config.controller_type or "win32_bg").strip().lower()
+
+        if ctype in ("win32_bg", "win32_fg"):
+            hwnd = _hwnd_to_int(config.hwnd_or_addr) if config.hwnd_or_addr else 0
+            if not hwnd:
+                windows = self.discover_windows()
+                if not windows:
+                    raise RuntimeError(
+                        "No matching Stella Sora game window found (UnityWndClass / xtlr|星塔旅人|ステラソラ|StellaSora)."
+                    )
+                hwnd = int(windows[0]["hwnd"])
+            kbd = (
+                MaaWin32InputMethodEnum.Seize
+                if ctype == "win32_fg"
+                else MaaWin32InputMethodEnum.SendMessageWithCursorPos
+            )
+            return Win32Controller(
+                hwnd,
+                screencap_method=MaaWin32ScreencapMethodEnum.FramePool,
+                mouse_method=MaaWin32InputMethodEnum.SendMessageWithCursorPos,
+                keyboard_method=kbd,
+            )
+
+        if ctype == "adb":
+            addr = str(config.hwnd_or_addr or "").strip()
+            adb_path = str(config.adb_path or "").strip()
+            if not addr or not adb_path:
+                devices = self.discover_adb_devices()
+                selected = next((d for d in devices if not addr or d["address"] == addr), None)
+                if selected is None:
+                    raise RuntimeError("No matching ADB device found. Specify adb_path and address.")
+                adb_path = adb_path or selected["adb_path"]
+                addr = addr or selected["address"]
+            return AdbController(adb_path=adb_path, address=addr)
+
+        if ctype == "playcover":
+            addr = str(config.hwnd_or_addr or "").strip()
+            uuid = str(config.playcover_uuid or "").strip()
+            if not addr or not uuid:
+                raise RuntimeError("PlayCover controller requires both address and playcover_uuid.")
+            return PlayCoverController(address=addr, uuid=uuid)
+
+        raise ValueError(f"Unsupported controller_type: {config.controller_type!r}")
+
+    @property
+    def status(self) -> dict[str, Any]:
+        snap = self.state_bridge.get_live_snapshot(log_limit=0)
+        with self._lock:
+            worker_alive = bool(self._worker and self._worker.is_alive())
+            tasker_running = bool(self._tasker and self._tasker.running)
+        return {
+            "running": snap["running"] or worker_alive or tasker_running,
+            "stopping": snap["stopping"],
+            "phase": snap["phase"],
+            "current_node": snap["current_node"],
+            "floor": snap["floor"],
+            "last_error": snap["last_error"],
+        }
+
+    def start(self, config: RunConfig) -> bool:
+        """Start an AutoTowerEX run asynchronously on a dedicated worker thread."""
+        with self._lock:
+            if self._worker is not None and self._worker.is_alive():
+                raise RuntimeError("AutoTowerEX task is already running.")
+            self.state_bridge.attach_logger()
+            self.state_bridge.on_run_started(config.to_summary_dict())
+            self._worker = threading.Thread(
+                target=self._run_worker,
+                args=(config,),
+                name="AutoTowerEX-Worker",
+                daemon=True,
+            )
+            self._worker.start()
+            return True
+
+    def _run_worker(self, config: RunConfig) -> None:
+        succeeded = False
+        error_msg = ""
+        try:
+            resource = self.build_resource(lang=config.normalized_lang(), platform=config.platform())
+            controller = self.build_controller(config)
+
+            conn_job = controller.post_connection().wait()
+            if not conn_job.succeeded:
+                raise RuntimeError(f"Failed to connect controller ({config.controller_type}).")
+
+            tasker = Tasker()
+            tasker_sink = _BridgeTaskerSink(self.state_bridge)
+            context_sink = _BridgeContextSink(self.state_bridge)
+            tasker.add_sink(tasker_sink)
+            tasker.add_context_sink(context_sink)
+
+            if not tasker.bind(resource, controller):
+                raise RuntimeError("Failed to bind MaaFw Resource and Controller to Tasker.")
+
+            with self._lock:
+                self._resource = resource
+                self._controller = controller
+                self._tasker = tasker
+                self._tasker_sink = tasker_sink
+                self._context_sink = context_sink
+
+            override = build_pipeline_override(config, project_root=self.project_root)
+            job = tasker.post_task(DEFAULT_ENTRY_NODE, override).wait()
+            succeeded = bool(job.succeeded)
+            if not succeeded and not self.state_bridge.get_live_snapshot(log_limit=0)["stopping"]:
+                error_msg = "Tasker finished without success."
+        except Exception as exc:
+            error_msg = str(exc)
+            succeeded = False
+        finally:
+            with self._lock:
+                self._tasker = None
+                self._resource = None
+                self._controller = None
+                self._tasker_sink = None
+                self._context_sink = None
+            self.state_bridge.on_run_finished(succeeded=succeeded, error=error_msg)
+
+    def stop(self, *, wait_timeout: float = 10.0) -> bool:
+        """Gracefully request MaaFw ``Tasker.post_stop()`` and wait for worker exit."""
+        self.state_bridge.on_stop_requested()
+        with self._lock:
+            tasker = self._tasker
+            worker = self._worker
+        if tasker is not None:
+            try:
+                tasker.post_stop().wait()
+            except Exception:
+                pass
+        if worker is not None and worker.is_alive() and threading.current_thread() is not worker:
+            worker.join(timeout=wait_timeout)
+        return True
+
+    def run_self_check(self, *, lang: str = "cn", platform: str = "windows") -> dict[str, Any]:
+        """Boot standalone paths, load real MaaFw resources, register nodes, and probe windows."""
+        paths = setup_standalone_paths(self.project_root)
+        resource = self.build_resource(lang=lang, platform=platform)
+        isolation_offenders = verify_isolation()
+        windows = self.discover_windows()
+
+        action_list = sorted(resource.custom_action_list)
+        reco_list = sorted(resource.custom_recognition_list)
+        node_list = list(resource.node_list)
+
+        return {
+            "ok": (
+                resource.loaded
+                and not isolation_offenders
+                and DEFAULT_ENTRY_NODE in node_list
+                and len(action_list) >= 14
+                and len(reco_list) >= 5
+            ),
+            "maafw_version": Library.version(),
+            "lang": _normalize_lang(lang),
+            "platform": platform,
+            "isolated": len(isolation_offenders) == 0,
+            "isolation_offenders": isolation_offenders,
+            "resource_loaded": bool(resource.loaded),
+            "resource_hash": str(resource.hash or ""),
+            "pipeline_node_count": len(node_list),
+            "entry_node_present": DEFAULT_ENTRY_NODE in node_list,
+            "registered_action_count": len(action_list),
+            "registered_recognition_count": len(reco_list),
+            "registered_total_custom_nodes": len(action_list) + len(reco_list),
+            "registered_actions": action_list,
+            "registered_recognitions": reco_list,
+            "discovered_windows_count": len(windows),
+            "discovered_windows": windows,
+            "catalog_exists": (paths["agent_config_dir"] / "tower8_trekker_catalog.json").is_file(),
+        }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="AutoTowerEX Standalone MaaFramework v6 Engine")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Run standalone bootstrap, resource load, custom node registration, and window discovery check.",
+    )
+    parser.add_argument(
+        "--lang",
+        default="cn",
+        choices=SUPPORTED_LANGS,
+        help="Resource language overlay to validate during --check.",
+    )
+    parser.add_argument(
+        "--platform",
+        default="windows",
+        choices=("windows", "mobile"),
+        help="Platform overlay to validate during --check.",
+    )
+    args = parser.parse_args(argv)
+
+    engine = StandaloneMaaEngine()
+    if args.check:
+        summary = engine.run_self_check(lang=args.lang, platform=args.platform)
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0 if summary["ok"] else 1
+
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

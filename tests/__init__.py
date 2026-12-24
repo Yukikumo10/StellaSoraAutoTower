@@ -1,0 +1,1 @@
+"""AutoTowerEX standalone test suite."""

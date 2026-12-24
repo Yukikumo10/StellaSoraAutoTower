@@ -1,0 +1,19 @@
+{
+    "心链_默契提升": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "默契提升"
+                ]
+            }
+        },
+        "pre_wait_freezes": 1000,
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "通用_返回主页"
+        ]
+    }
+}

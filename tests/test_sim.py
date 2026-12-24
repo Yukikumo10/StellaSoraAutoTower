@@ -1,0 +1,540 @@
+"""Comprehensive verification suite for the Tower 8 Offline Simulation Engine."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from sim.adapter import PolicyOverrides, ProductionPolicyAdapter, bootstrap_auto_tower_ex
+from sim.benchmark import (
+    SCORE_HIST_BINS,
+    evaluate_calibration_fit,
+    format_benchmark_report,
+    run_benchmark,
+    run_crn_ablation,
+)
+from sim.data_loader import (
+    BENCHMARK_PRESETS,
+    LV25_CLIFF_SCORE,
+    RAINBOW_CLIFF_SCORE,
+    compute_build_score,
+    compute_dps_proxy,
+    encode_share_code,
+    load_team_from_share_code,
+    lookup_build_rank,
+)
+from sim.world_model import (
+    DEFAULT_CALIBRATION_PROFILE,
+    Tower8WorldModel,
+    load_calibration_profile,
+    solve_optimal_potential_edit,
+)
+
+
+def test_share_code_decoding_all_four_benchmark_presets():
+    assert set(BENCHMARK_PRESETS.keys()) == {"light_721", "water_553", "dark_5note", "balanced_444"}
+
+    t_light = load_team_from_share_code("light_721")
+    assert t_light.element == "光"
+    assert t_light.shape == (7, 2, 1)
+    assert t_light.is_hypercarry_full is True
+    assert len(t_light.main_disc_ids) == 3
+    assert len(t_light.harmonies_spec) == 6
+    assert len(t_light.priority_list) >= 8
+
+    t_water = load_team_from_share_code("water_553")
+    assert t_water.element == "水"
+    assert t_water.shape == (5, 5, 3)
+    assert t_water.is_hypercarry_full is False
+    assert "拼刃横扫" in t_water.forbidden
+    assert len(t_water.harmonies_spec) == 6
+    assert len(t_water.core_note_ids) == 4
+
+    t_dark = load_team_from_share_code("dark_5note")
+    assert t_dark.element == "暗"
+    assert t_dark.shape == (5, 4, 4)
+    assert t_dark.has_lv6_tier_split is True
+    assert len(t_dark.harmonies_spec) == 6
+    assert len(t_dark.core_note_ids) == 5
+
+    t_bal = load_team_from_share_code("balanced_444")
+    assert t_bal.element == "火"
+    assert t_bal.shape == (4, 4, 4)
+    assert t_bal.has_lv6_tier_split is True
+    assert t_bal.main_disc_ids == (214070, 214029, 214053)
+    assert len(t_bal.harmonies_spec) == 6
+
+
+def test_59b_lv1_must_have_and_build_rank_cliffs():
+    code = encode_share_code(
+        [114, 121, 126],
+        [
+            ([0, 1], [6, 6, 6, 6, 1, 0, 0, 0, 0, 0, 0, 0]),
+            ([0, 1], [6, 6, 6, 6, 2, 0, 0, 0, 0, 0, 0, 0]),
+            ([0, 1], [6, 6, 6, 6, 1, 0, 0, 0, 0, 0, 0, 0]),
+        ],
+        main_disc_ids=[214070, 214029, 214053],
+        heart_marks=[[0, 1, 4], [], [4]],  # index 4 on main & assist2 are Lv.1+♥
+    )
+    team = load_team_from_share_code(code)
+    assert len(team.trekkers[0].lv1_must_have) == 1
+    assert len(team.trekkers[2].lv1_must_have) == 1
+    assert team.total_lv1_must_targets == 2
+    assert team.has_lv6_tier_split is True
+
+    # Verify exact StarTowerBuildRank formula & Lv.25 / Lv.31 cliffs
+    sc = compute_build_score({"melody_of_ignis": 105, "melody_of_pummel": 50}, harmony_lv_sum=18, regular_pot_lvs=70, core_count=6)
+    # 105 caps at 99 -> (99 + 50)*15 + 18*120 + 70*60 + 6*180 = 2235 + 2160 + 4200 + 1080 = 9675
+    assert sc == 9675
+    assert lookup_build_rank(LV25_CLIFF_SCORE - 1) == (24, 1502)
+    assert lookup_build_rank(LV25_CLIFF_SCORE) == (25, 2466)
+    assert lookup_build_rank(RAINBOW_CLIFF_SCORE - 1) == (30, 2541)
+    assert lookup_build_rank(RAINBOW_CLIFF_SCORE) == (31, 3136)
+
+    # Rainbow cliff gives real DPS jump (~+4.5%)
+    dps_30 = compute_dps_proxy(team, {}, 6, {"melody_of_ignis": 60}, 18, 8999)
+    dps_31 = compute_dps_proxy(team, {}, 6, {"melody_of_ignis": 60}, 18, 9000)
+    assert dps_31 > dps_30 * 1.04
+
+
+def test_deterministic_seeding_bit_identical():
+    team = load_team_from_share_code("water_553")
+    world = Tower8WorldModel(calibration_profile=DEFAULT_CALIBRATION_PROFILE)
+    ov = PolicyOverrides(enable_650_abort=False, enable_12f_abort=True)
+
+    r1 = world.simulate_run(team, seed=20261225, overrides=ov)
+    r2 = world.simulate_run(team, seed=20261225, overrides=ov)
+    r3 = world.simulate_run(team, seed=20261226, overrides=ov)
+
+    assert r1 == r2
+    assert r1 != r3
+
+
+def test_server_side_invariants_plus3_cap_kind_cap_enhance_and_19_exp_draws():
+    # Disable early aborts so every run executes full 1F-20F to stress-test all invariants
+    ov = PolicyOverrides(enable_650_abort=False, enable_12f_abort=False)
+    world = Tower8WorldModel(calibration_profile=DEFAULT_CALIBRATION_PROFILE)
+
+    # 1) Light 7/2/1 hypercarry exercises 8/7/7 kind cap AND 3-slot padding rule!
+    t_light = load_team_from_share_code("light_721")
+    light_runs = [world.simulate_run(t_light, seed=1000 + i, overrides=ov) for i in range(60)]
+    assert all(r.completed for r in light_runs)
+    assert all(r.team_exp_draws == 19 for r in light_runs)
+    assert all(r.plus3_used <= 10 for r in light_runs)
+    assert all(r.plus3_offered_after_cap == 0 for r in light_runs)
+    assert all(r.cap_violation_offers == 0 for r in light_runs)
+    assert all(r.enhance_plus2_procs <= 5 for r in light_runs)
+    # Runs with >= 13 enhances must hit exactly 5 +2 procs
+    full_enh_runs = [r for r in light_runs if r.total_enhances >= 13]
+    assert full_enh_runs, "Expected completed runs to reach >= 13 enhances"
+    assert all(r.enhance_plus2_procs == 5 for r in full_enh_runs)
+    # Hypercarry 7/2/1 must actually trigger 3-slot padding events and open all 7 main cores in some runs
+    assert sum(r.padding_events for r in light_runs) > 0
+    assert any(r.main_opened == 7 for r in light_runs)
+
+    # 2) Water 5/5/3 stresses 10x +3 cap (13 cores -> high +3 usage)
+    t_water = load_team_from_share_code("water_553")
+    water_runs = [world.simulate_run(t_water, seed=2000 + i, overrides=ov) for i in range(60)]
+    assert all(r.team_exp_draws == 19 for r in water_runs)
+    assert all(r.plus3_used <= 10 for r in water_runs)
+    assert all(r.plus3_offered_after_cap == 0 for r in water_runs)
+    assert all(r.cap_violation_offers == 0 for r in water_runs)
+    assert all(r.enhance_plus2_procs <= 5 for r in water_runs)
+    assert any(r.plus3_used == 10 for r in water_runs), "Expected some 13-core runs to reach the 10x +3 cap"
+
+
+def test_optimal_potential_edit_solver_rules():
+    team = load_team_from_share_code("water_553")
+    m = team.trekkers[0]
+    a2 = team.trekkers[2]
+    opt_name = a2.optionals[0][0]
+
+    # 1 unopened main core (Lv.0 -> CANNOT unlock!), 2 opened unmaxed cores (Lv.4, Lv.3 -> need 5), 1 donor Lv.6 (yields 5)
+    owned = {
+        (m.name, m.lv6_cores[0]): 6,
+        (m.name, m.lv6_cores[1]): 6,
+        (m.name, m.lv6_cores[2]): 4,  # needs 2
+        (m.name, m.lv6_cores[3]): 3,  # needs 3
+        # lv6_cores[4] is Lv.0 (unopened!)
+        (a2.name, opt_name): 6,       # donor: max 5 transferable (stays >= Lv.1)
+    }
+    edited, used, meta = solve_optimal_potential_edit(team, owned, max_points=5)
+    assert used == 5
+    assert edited[(a2.name, opt_name)] == 1  # min Lv.1 respected
+    assert edited.get((m.name, m.lv6_cores[4]), 0) == 0  # Lv.0 NEVER unlocked
+    assert edited[(m.name, m.lv6_cores[2])] == 6
+    assert edited[(m.name, m.lv6_cores[3])] == 6
+    assert sum(edited.values()) == sum(owned.values())
+    assert meta["core_grad_edited"] is False  # still has unopened Lv.0 core
+
+
+def test_production_adapter_calls_real_auto_tower_ex():
+    bootstrap_auto_tower_ex()
+    import custom.climb_tower.auto_tower_ex.harmony as h_mod
+    import custom.climb_tower.auto_tower_ex.potential as p_mod
+    import custom.climb_tower.auto_tower_ex.progress as prog_mod
+    import custom.climb_tower.auto_tower_ex.shop_strategy as ss_mod
+
+    calls = {"pot_choose": 0, "melody_sel": 0, "f12_eval": 0, "note_edit": 0}
+
+    orig_choose = p_mod._PotentialDecision.choose
+    orig_mel = ss_mod._universal650_select_melody_item
+    orig_f12 = prog_mod._evaluate_12f_checkpoint_universal
+    orig_edit = h_mod._plan_note_edit
+
+    def spy_choose(self):
+        calls["pot_choose"] += 1
+        return orig_choose(self)
+
+    def spy_mel(*a, **kw):
+        calls["melody_sel"] += 1
+        return orig_mel(*a, **kw)
+
+    def spy_f12(*a, **kw):
+        calls["f12_eval"] += 1
+        return orig_f12(*a, **kw)
+
+    def spy_edit(*a, **kw):
+        calls["note_edit"] += 1
+        return orig_edit(*a, **kw)
+
+    team = load_team_from_share_code("balanced_444")
+    world = Tower8WorldModel(calibration_profile=DEFAULT_CALIBRATION_PROFILE)
+    ov = PolicyOverrides(enable_650_abort=False, enable_12f_abort=True, f12_strictness=0.5)
+
+    with (
+        patch.object(p_mod._PotentialDecision, "choose", spy_choose),
+        patch.object(ss_mod, "_universal650_select_melody_item", spy_mel),
+        patch.object(ss_mod.UNIVERSAL650_MELODY_STRATEGY, "filterer", spy_mel),
+        patch.object(prog_mod, "_evaluate_12f_checkpoint_universal", spy_f12),
+        patch.object(h_mod, "_plan_note_edit", spy_edit),
+    ):
+        res = world.simulate_run(team, seed=777, overrides=ov)
+
+    assert res.completed is True
+    assert calls["pot_choose"] >= 25
+    assert calls["melody_sel"] >= 3
+    assert calls["f12_eval"] == 1
+    assert calls["note_edit"] >= 1
+
+
+def test_crn_ablation_pairing_variance_reduction_and_progress_cb():
+    ticks: list[tuple[int, int]] = []
+    ab = run_crn_ablation(
+        "light_721",
+        baseline_overrides=PolicyOverrides(enable_650_abort=False, enable_12f_abort=False, enable_harmony_floor=True),
+        candidate_overrides=PolicyOverrides(enable_650_abort=False, enable_12f_abort=False, enable_harmony_floor=False),
+        n_runs=80,
+        seed=101,
+        progress_cb=lambda cur, tot: ticks.append((cur, tot)),
+    )
+    assert len(ticks) >= 4
+    assert ticks[-1] == (160, 160)
+    assert ab.baseline.completed_runs == 80
+    assert ab.candidate.completed_runs == 80
+    # CRN pairing must significantly reduce variance compared to unpaired runs
+    score_delta = ab.paired_deltas["edited_score_both_completed"]
+    assert score_delta.variance_reduction_ratio >= 1.5, f"Expected CRN variance reduction >= 1.5x, got {score_delta}"
+
+    # Verify PolicyOverrides ocr_miss_rate degrades or alters runs cleanly without crashing
+    res_noisy = run_benchmark(
+        "balanced_444",
+        overrides=PolicyOverrides(enable_650_abort=False, enable_12f_abort=False, ocr_miss_rate=0.10),
+        n_runs=20,
+        seed=55,
+    )
+    assert res_noisy.completed_runs == 20
+
+
+def test_benchmark_schema_calibration_fit_and_speed():
+    t0 = time.perf_counter()
+    res = run_benchmark(
+        "light_721",
+        overrides=PolicyOverrides(enable_650_abort=True, enable_12f_abort=True),
+        n_runs=200,
+        seed=42,
+    )
+    elapsed = time.perf_counter() - t0
+    # Speed check: 200 runs should easily stay well under 2.5s (target: 2,000 runs <= 12s)
+    assert elapsed < 3.0, f"200 runs took {elapsed:.2f}s (too slow for 2000 runs <= 12s target)"
+
+    d = res.to_dict()
+    for key in (
+        "rainbow_9000_rate",
+        "rainbow_9000_ci95",
+        "core_grad_rate",
+        "core_grad_ci95",
+        "edited_score_mean",
+        "edited_dps_proxy_mean",
+        "grad_per_hour",
+        "score_histogram",
+        "metrics",
+        "invariant_checks",
+    ):
+        assert key in d
+    assert list(d["score_histogram"].keys()) == [lbl for lbl, _, _ in SCORE_HIST_BINS]
+
+    # Calibration fit evaluator against synthetic empirical targets matching simulated settlement medians
+    synth_profile = dict(DEFAULT_CALIBRATION_PROFILE)
+    synth_profile["empirical_targets"] = {
+        "f5_coins": {"p50": res.metrics["f5_coins"]["p50"], "n": 25},
+        "f12_coins": {"p50": res.metrics["f12_coins"]["p50"], "n": 20},
+        "final_score": {"p50": res.metrics["raw_score"]["p50"], "n": 18},
+        "gamble_650_win_rate": {"rate": res.gamble_650_win_rate, "n": 40},
+        "rainbow_9000_rate": {"rate": res.raw_rainbow_9000_rate, "n": 18},
+    }
+    fit = evaluate_calibration_fit(res, synth_profile)
+    assert fit.compared_count == 5
+    assert fit.pass_count == 5
+    assert fit.fail_count == 0
+    txt = format_benchmark_report(res, fit)
+    assert "Sim-vs-Real Calibration Fit" in txt
+
+
+def test_calibration_profile_integration_and_rare_pool_split():
+    profile = load_calibration_profile()
+    assert profile["shop"]["refresh_cost"] == 100
+    assert profile["potentials"]["global_plus3_cap"] == 10
+    assert profile["potentials"]["enhance_plus2_total"] == 5
+
+    # Every trekker across all 4 benchmark presets must have exact 3 Rare + 9 Normal = 12 regular potentials
+    for key in BENCHMARK_PRESETS:
+        team = load_team_from_share_code(key)
+        for tk in team.trekkers:
+            assert len(tk.all_normals) == 12
+            assert len(tk.rare_normals) == 3
+            assert tk.rare_normals.issubset(set(tk.all_normals[:9]))
+
+    # If real calibration_profile.json is present, verify Sim-vs-Real fit on Water 5/5/3
+    if profile.get("empirical_targets"):
+        res_w = run_benchmark("water_553", n_runs=250, seed=42, calibration_profile=profile)
+        fit = evaluate_calibration_fit(res_w, profile)
+        assert fit.compared_count >= 10
+        assert fit.pass_count >= 9, f"Expected >=9 PASS metrics on Water 5/5/3, got: {fit}"
+        assert fit.mean_abs_rel_err_pct is not None and fit.mean_abs_rel_err_pct <= 8.0
+
+
+def test_zero_privacy_leaks_in_sim_modules():
+    import os
+
+    root = Path(__file__).resolve().parents[1]
+    owned = [
+        root / "sim" / "data_loader.py",
+        root / "sim" / "world_model.py",
+        root / "sim" / "adapter.py",
+        root / "sim" / "benchmark.py",
+        root / "tests" / "test_sim.py",
+    ]
+    user_token = os.environ.get("USERNAME", "")
+    forbidden_tokens = [tok for tok in (user_token, "MaaStellaSora-win", "C:\\Users\\", "C:/Users/") if tok]
+    for fpath in owned:
+        text = fpath.read_text(encoding="utf-8")
+        for tok in forbidden_tokens:
+            if fpath.name == "test_sim.py" and tok in ("MaaStellaSora-win", "C:\\Users\\", "C:/Users/"):
+                continue
+            assert tok not in text, f"Found forbidden personal path/token {tok!r} in {fpath}"
+
+
+def test_bug1_no_inprocess_logger_or_checkpoint_corruption():
+    import logging
+    from runtime.state_bridge import StateBridge
+
+    bootstrap_auto_tower_ex()
+    import custom.climb_tower.auto_tower_ex as ate
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
+
+    bridge = StateBridge()
+    bridge.attach_logger()
+    try:
+        custom_lg = logging.getLogger("custom")
+        u650_lg = ate.get_u650_logger()
+        orig_custom_level = custom_lg.level
+        orig_u650_level = u650_lg.level
+        orig_save_desc = Universal650State.__dict__["save_checkpoint"]
+        orig_clear_desc = Universal650State.__dict__["clear_checkpoint"]
+        orig_trace_desc = Universal650State.__dict__["trace_add"]
+
+        u650_lg.info("probe_before_adapter")
+        assert any("probe_before_adapter" in row["message"] for row in bridge.get_recent_logs(20))
+
+        # Loading a preset & instantiating ProductionPolicyAdapter must NEVER mute loggers or clobber checkpoints
+        _ = load_team_from_share_code("light_721")
+        adapter = ProductionPolicyAdapter()
+        assert custom_lg.level == orig_custom_level
+        assert u650_lg.level == orig_u650_level
+        assert Universal650State.__dict__["save_checkpoint"] is orig_save_desc
+        assert Universal650State.__dict__["clear_checkpoint"] is orig_clear_desc
+        assert Universal650State.__dict__["trace_add"] is orig_trace_desc
+
+        u650_lg.info("probe_after_adapter_init")
+        assert any("probe_after_adapter_init" in row["message"] for row in bridge.get_recent_logs(20))
+
+        # Running a benchmark must silence logs ONLY inside the sim scope and restore everything on exit
+        res = run_benchmark(
+            "light_721",
+            PolicyOverrides(enable_650_abort=False, enable_12f_abort=False),
+            n_runs=4,
+            seed=7,
+        )
+        assert res.completed_runs == 4
+        assert custom_lg.level == orig_custom_level
+        assert u650_lg.level == orig_u650_level
+        assert Universal650State.__dict__["save_checkpoint"] is orig_save_desc
+        assert Universal650State.__dict__["clear_checkpoint"] is orig_clear_desc
+        assert Universal650State.__dict__["trace_add"] is orig_trace_desc
+
+        u650_lg.info("probe_after_benchmark")
+        assert any("probe_after_benchmark" in row["message"] for row in bridge.get_recent_logs(20))
+
+        # Exception safety: guard must restore even if body raises
+        with pytest.raises(RuntimeError, match="boom"):
+            with adapter.simulation_scope():
+                assert custom_lg.level > logging.CRITICAL
+                raise RuntimeError("boom")
+        assert custom_lg.level == orig_custom_level
+        assert Universal650State.__dict__["save_checkpoint"] is orig_save_desc
+    finally:
+        bridge.detach_logger()
+
+
+def test_bug2_no_stale_caches_on_forbidden_lang_or_id_reuse():
+    bootstrap_auto_tower_ex()
+    import custom.climb_tower.auto_tower_ex.progress as prog_mod
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
+    from custom.climb_tower.climb_tower_potential.context import Trekker
+    from custom.climb_tower.climb_tower_potential.handler_json import AssistantPriorityHandler
+    from custom.climb_tower.climb_tower_potential.state import OwnedPotential, OwnedPotentials, State
+
+    adapter = ProductionPolicyAdapter()
+
+    # (a) Same ShareCode with forbidden=("拼刃横扫",) then forbidden=() must NOT return stale _potential_edit_inventory
+    t_forb = load_team_from_share_code("water_553")
+    assert "拼刃横扫" in t_forb.forbidden
+    t_clear = load_team_from_share_code("water_553", forbidden=())
+    assert t_clear.forbidden == frozenset()
+
+    with adapter.simulation_scope():
+        adapter.start_run(t_forb, PolicyOverrides(), dict(t_forb.starting_notes), ocr_seed=1)
+        main_tk_name = t_forb.trekkers[0].name  # 艾蕾 owns 拼刃横扫
+        assert "拼刃横扫" in t_forb.trekkers[0].all_normals
+        tk_main = Trekker(index=0, image=None, name=main_tk_name, is_main=True)
+        State.owned_potentials.potentials.append(
+            OwnedPotential(name="拼刃横扫", level=3, recommended_level=0, trekker=tk_main, rarity="common")
+        )
+        inv1 = prog_mod._potential_edit_inventory()
+        assert (main_tk_name, "拼刃横扫") not in inv1.surplus
+
+        # Mutate forbidden_names directly without resetting State -> cache MUST miss and return surplus=2
+        Universal650State.forbidden_names = set()
+        inv2 = prog_mod._potential_edit_inventory()
+        assert inv2.surplus.get((main_tk_name, "拼刃横扫")) == 2
+
+        # (b) Same ShareCode across languages (cn vs en) must NOT return stale _potential_identity
+        t_en = load_team_from_share_code("light_721", lang="en")
+        t_cn = load_team_from_share_code("light_721", lang="cn")
+        adapter.start_run(t_cn, PolicyOverrides(), dict(t_cn.starting_notes), ocr_seed=2)
+        en_card = t_en.trekkers[0].all_normals[0]
+        res_cn = prog_mod._potential_identity(en_card, "", False)
+        adapter.start_run(t_en, PolicyOverrides(), dict(t_en.starting_notes), ocr_seed=3)
+        res_en = prog_mod._potential_identity(en_card, "", False)
+        assert res_en[0] == t_en.trekkers[0].name
+        assert res_en[1] == en_card
+        if t_en.trekkers[0].name != t_cn.trekkers[0].name:
+            assert res_cn != res_en
+
+    # (c) Python id() address reuse AND in-place list mutation must NEVER cause stale _parse_priority_raw_list hits
+    owned = OwnedPotentials()
+    for _ in range(32):
+        list_a = [{"trekker": "T1", "potential": ["CardAlpha"], "priority": 1}]
+        parsed_a = AssistantPriorityHandler._parse_priority_raw_list(list_a, owned)
+        assert parsed_a[0]["names"] == ["CardAlpha"]
+        del list_a
+        list_b = [{"trekker": "T2", "potential": ["CardBeta"], "priority": 2}]
+        parsed_b = AssistantPriorityHandler._parse_priority_raw_list(list_b, owned)
+        assert parsed_b[0]["names"] == ["CardBeta"]
+        assert parsed_b[0]["trekker"] == "T2"
+        # In-place mutation must also invalidate cache immediately
+        list_b[0]["potential"] = ["CardGamma"]
+        parsed_c = AssistantPriorityHandler._parse_priority_raw_list(list_b, owned)
+        assert parsed_c[0]["names"] == ["CardGamma"]
+
+
+def test_bug3_multiprocessing_preserves_forbidden_and_lang_bit_identical():
+    ov = PolicyOverrides(enable_650_abort=False, enable_12f_abort=False)
+    profile = load_calibration_profile()
+    r_single = run_benchmark("water_553", ov, n_runs=80, seed=42, calibration_profile=profile, workers=1)
+    r_multi = run_benchmark("water_553", ov, n_runs=80, seed=42, calibration_profile=profile, workers=2)
+
+    assert len(r_single.runs) == len(r_multi.runs) == 80
+    for a, b in zip(r_single.runs, r_multi.runs):
+        assert a == b, f"Mismatch between workers=1 and workers=2 on seed={a.seed}"
+        assert not any("拼刃横扫" in k for k in b.owned_levels), f"Forbidden card leaked in workers=2 on seed={b.seed}"
+
+    # Verify explicit forbidden=() override is also preserved identically across workers=1 vs workers=2
+    r_clear_1 = run_benchmark("water_553", ov, n_runs=64, seed=100, forbidden=(), calibration_profile=profile, workers=1)
+    r_clear_2 = run_benchmark("water_553", ov, n_runs=64, seed=100, forbidden=(), calibration_profile=profile, workers=2)
+    assert r_clear_1.runs == r_clear_2.runs
+
+    # Verify run_crn_ablation accepts and forwards forbidden & lang kwargs
+    ab = run_crn_ablation(
+        "water_553",
+        baseline_overrides=ov,
+        candidate_overrides=ov.with_updates(enable_harmony_floor=False),
+        n_runs=64,
+        seed=42,
+        forbidden=("拼刃横扫",),
+        lang="cn",
+        calibration_profile=profile,
+        workers=2,
+    )
+    assert ab.baseline.completed_runs == 64
+    assert ab.candidate.completed_runs == 64
+
+
+def test_fidelity_timing_event_reserve_and_e105_sample_guard():
+    import copy
+
+    # 1) Event 105 n >= 15 sample-size guard
+    prof = copy.deepcopy(DEFAULT_CALIBRATION_PROFILE)
+    prof["events"]["event_105_tiers"] = {
+        "30pct": {"advertised_prob": 0.30, "tier_share": 0.50, "n": 5, "empirical_win_rate": 0.99},
+        "65pct": {"advertised_prob": 0.65, "tier_share": 0.35, "n": 20, "empirical_win_rate": 0.50},
+        "100pct": {"advertised_prob": 1.00, "tier_share": 0.15, "n": 20, "empirical_win_rate": 1.00},
+    }
+    w = Tower8WorldModel(calibration_profile=prof)
+    assert w.event_105_tier_probs == [0.30, 0.50, 1.00]
+
+    # 2) Event potential draws must pass reserved_coin=180 just like TeamExp draws
+    seen_default_reserves: list[int] = []
+    w2 = Tower8WorldModel(calibration_profile=DEFAULT_CALIBRATION_PROFILE)
+    orig_choose = w2.adapter.choose_potential_screen
+
+    def spy_choose(*args, **kwargs):
+        if kwargs.get("source") == "default":
+            seen_default_reserves.append(int(kwargs.get("reserved_coin", -1)))
+        return orig_choose(*args, **kwargs)
+
+    team = load_team_from_share_code("water_553")
+    with patch.object(w2.adapter, "choose_potential_screen", side_effect=spy_choose):
+        res = w2.simulate_run(team, seed=42, overrides=PolicyOverrides(enable_650_abort=False, enable_12f_abort=False))
+    assert res.completed
+    assert len(seen_default_reserves) >= 19
+    assert all(rc == 180 for rc in seen_default_reserves)
+
+    # 3) Full-clear elapsed_sec must not double-count refresh/enhance time on top of calibrated full_clear_sec
+    real_prof = load_calibration_profile()
+    res_w = run_benchmark("water_553", n_runs=120, seed=42, calibration_profile=real_prof)
+    comp_secs = [r.elapsed_sec for r in res_w.runs if r.completed]
+    assert comp_secs
+    mean_clear_sec = sum(comp_secs) / len(comp_secs)
+    base_clear = float(
+        real_prof["timing_seconds"]["full_clear_sec"]["mean"]
+        if isinstance(real_prof["timing_seconds"]["full_clear_sec"], dict)
+        else real_prof["timing_seconds"]["full_clear_sec"]
+    )
+    assert abs(mean_clear_sec - base_clear) <= 45.0, (
+        f"Mean full-clear elapsed_sec={mean_clear_sec:.1f}s drifted too far from calibrated {base_clear:.1f}s"
+    )

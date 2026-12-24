@@ -1,0 +1,1008 @@
+{
+  "version": "1.0.0",
+  "generated_at": "2026-12-24T19:17:29Z",
+  "source_summary": {
+    "total_runs": 160,
+    "completed_runs": 28,
+    "f2_650_runs": 134,
+    "f2_650_wins": 63,
+    "f12_aborted_runs": 32,
+    "f12_passed_runs": 26,
+    "outcome_breakdown": {
+      "abort_12f": 32,
+      "abort_19f": 2,
+      "abort_650": 67,
+      "abort_f5_no650": 26,
+      "completed": 28,
+      "unknown": 5
+    },
+    "script_breakdown": {
+      "universal650": 78,
+      "water650": 82
+    },
+    "raw_source_counts": {
+      "agent_runs": 160,
+      "jsonl_runs": 76,
+      "summary_runs": 28,
+      "ui_runs": 160,
+      "community_runs": 0,
+      "merged_dedup_runs": 160
+    },
+    "maafw_lines_scanned": 7753819,
+    "maafw_files_scanned": 16,
+    "community_priors_integrated": true,
+    "sample_counts_by_metric": {
+      "f5_coins": 64,
+      "f12_coins": 62,
+      "f19_coins": 30,
+      "f20_coins": 28,
+      "f12_core_notes": 49,
+      "final_notes": 28,
+      "final_score": 28,
+      "final_grabs": 28,
+      "shop_pages_8slot": 205,
+      "shop_refresh_deltas": 53,
+      "events_classified": 443,
+      "event_105_resolved": 134,
+      "refresh_trekker_switch_trials": 540,
+      "new_card_before_cap_cards": 4406,
+      "new_card_after_cap_cards": 137,
+      "upgrade_cards": 1265,
+      "unowned_rarity_offers": 4400,
+      "completed_enhance_runs": 28
+    }
+  },
+  "economy": {
+    "start_coins": 400,
+    "floor_coin_rewards": {
+      "normal": 80,
+      "elite": 320,
+      "boss": 700
+    },
+    "scratch_card_prob": 0.5,
+    "scratch_card_amount": 50,
+    "scratch_card_max": 5,
+    "observed_coins_by_shop": {
+      "F5": {
+        "n": 64,
+        "mean": 1579.53,
+        "p25": 1540.0,
+        "p50": 1580.0,
+        "p75": 1630.0,
+        "std": 89.73,
+        "min": 1340.0,
+        "max": 1780.0
+      },
+      "F12": {
+        "n": 62,
+        "mean": 2305.89,
+        "p25": 2153.25,
+        "p50": 2343.0,
+        "p75": 2447.5,
+        "std": 226.87,
+        "min": 1750.0,
+        "max": 2735.0
+      },
+      "F19": {
+        "n": 30,
+        "mean": 2730.07,
+        "p25": 2628.25,
+        "p50": 2763.0,
+        "p75": 2865.75,
+        "std": 198.95,
+        "min": 2156.0,
+        "max": 3006.0
+      },
+      "F20": {
+        "n": 28,
+        "mean": 1901.5,
+        "p25": 1570.75,
+        "p50": 1936.0,
+        "p75": 2103.75,
+        "std": 333.37,
+        "min": 1383.0,
+        "max": 2608.0
+      }
+    },
+    "extra_coin_per_stage_estimate": {
+      "stage1": 1,
+      "stage2": 15,
+      "stage3": 10,
+      "method": "residual_above_base_plus_scratch_and_tracked_events",
+      "stage1_clean_residual_mean": 1.0,
+      "stage1_clean_n": 50,
+      "stage4_boss_delta_mean": 700.0,
+      "stage4_boss_delta_n": 0
+    }
+  },
+  "notes": {
+    "starting_extra_notes": 3,
+    "support_disc_starting_notes_default": 42,
+    "surprise_note_prob": 0.2,
+    "surprise_note_amount": 6,
+    "surprise_note_max": 4,
+    "boss_bonus_note_prob": 0.5,
+    "boss_bonus_note_amount": 9,
+    "primary_drop_bias": 0.8,
+    "event_random_notes_inherit_primary_bias": false,
+    "stage_base_note_drops": {
+      "normal": 3.47,
+      "elite": 5.55,
+      "boss": 7.97,
+      "stage1_pre_f5_base_sum": 12.49,
+      "stage2_f6_f11_base_sum": 26.01,
+      "stage3_f13_f18_base_sum": 26.01,
+      "stage4_f20_base_sum": 7.97,
+      "total_14_combat_floors_base_sum": 72.48,
+      "closure_notes_reference": {
+        "support_disc_starting_notes": 42,
+        "starting_extra_notes": 3,
+        "starting_notes_total": 45,
+        "surprise_note_ev": 15.67,
+        "boss_bonus_note_ev": 13.5,
+        "event_net_notes_mean": 5.64,
+        "event_net_notes_n": 28,
+        "shop_notes_bought_mean": 38.39,
+        "target_final_notes_mean": 190.64,
+        "f5_observed_total_mean": 62.56,
+        "f5_observed_total_n": 16,
+        "f12_observed_total_mean": 113.73,
+        "f12_observed_total_n": 15,
+        "f19_observed_total_mean": 152.33,
+        "f19_observed_total_n": 6
+      }
+    },
+    "observed_f12_core_notes": {
+      "n": 49,
+      "mean": 91.47,
+      "p25": 79.0,
+      "p50": 88.0,
+      "p75": 104.0,
+      "std": 14.35,
+      "min": 65.0,
+      "max": 120.0
+    },
+    "observed_final_notes": {
+      "n": 28,
+      "mean": 190.64,
+      "p25": 181.5,
+      "p50": 189.5,
+      "p75": 196.75,
+      "std": 14.27,
+      "min": 168.0,
+      "max": 230.0
+    },
+    "observed_shop_notes_bought": {
+      "n": 28,
+      "mean": 38.39,
+      "p25": 30.0,
+      "p50": 35.0,
+      "p75": 46.25,
+      "std": 12.91,
+      "min": 20.0,
+      "max": 65.0
+    }
+  },
+  "potentials": {
+    "global_plus3_cap": 10,
+    "enhance_plus2_total": 5,
+    "enhance_plus2_window": 13,
+    "kind_cap": {
+      "main": 6,
+      "assist1": 5,
+      "assist2": 5
+    },
+    "refresh_cost": 40,
+    "refresh_trekker_switch_prob": 0.5736,
+    "spec_drink_refresh_switch_prob": 0.0,
+    "new_card_plus3_prob_before_cap": 0.5054,
+    "new_card_plus2_prob_after_cap": 0.6861,
+    "upgrade_plus2_prob": 0.0088,
+    "rare_vs_normal_draw_weight_ratio": {
+      "value": 0.7436,
+      "early_clean_value": 0.7493,
+      "rare_offers": 874,
+      "normal_offers": 3526,
+      "unowned_sample_n": 4400,
+      "early_clean_n": 1261,
+      "pool_ratio_rare_to_normal": "3:9",
+      "evidence_tier": "Tier C"
+    },
+    "enhance_plus2_hazard_curve": {
+      "overall_prob_while_charges_remain": 0.4894,
+      "overall_hits": 208,
+      "overall_trials": 425,
+      "by_enhance_index": {
+        "1": {
+          "hits": 19,
+          "trials": 63,
+          "rate": 0.3016
+        },
+        "2": {
+          "hits": 30,
+          "trials": 63,
+          "rate": 0.4762
+        },
+        "3": {
+          "hits": 31,
+          "trials": 63,
+          "rate": 0.4921
+        },
+        "4": {
+          "hits": 36,
+          "trials": 61,
+          "rate": 0.5902
+        },
+        "5": {
+          "hits": 16,
+          "trials": 30,
+          "rate": 0.5333
+        },
+        "6": {
+          "hits": 18,
+          "trials": 30,
+          "rate": 0.6
+        },
+        "7": {
+          "hits": 17,
+          "trials": 29,
+          "rate": 0.5862
+        },
+        "8": {
+          "hits": 11,
+          "trials": 26,
+          "rate": 0.4231
+        },
+        "9": {
+          "hits": 12,
+          "trials": 25,
+          "rate": 0.48
+        },
+        "10": {
+          "hits": 11,
+          "trials": 18,
+          "rate": 0.6111
+        },
+        "11": {
+          "hits": 5,
+          "trials": 9,
+          "rate": 0.5556
+        },
+        "12": {
+          "hits": 2,
+          "trials": 5,
+          "rate": 0.4
+        },
+        "13": {
+          "hits": 0,
+          "trials": 3,
+          "rate": 0.0
+        }
+      }
+    },
+    "empirical_span_details": {
+      "card_level_before_cap": {
+        "1": 1449,
+        "2": 730,
+        "3": 2227
+      },
+      "card_level_after_cap": {
+        "1": 43,
+        "2": 94,
+        "3": 0
+      },
+      "screen_max_before_cap": {
+        "1": 79,
+        "2": 190,
+        "3": 1558
+      },
+      "screen_max_after_cap": {
+        "1": 9,
+        "2": 64,
+        "3": 0
+      },
+      "screen_plus3_prob_before_cap": 0.8528,
+      "screen_plus2_prob_after_cap": 0.8767,
+      "upgrade_spans": {
+        "1": 1254,
+        "2": 11
+      },
+      "enhance_plus2_per_completed_run": {
+        "4": 3,
+        "5": 25
+      }
+    },
+    "observed_final_grabs": {
+      "n": 28,
+      "mean": 78.07,
+      "p25": 75.0,
+      "p50": 80.0,
+      "p75": 81.0,
+      "std": 4.35,
+      "min": 68.0,
+      "max": 84.0
+    }
+  },
+  "shop": {
+    "slot_count": 8,
+    "global_refresh_limit": 2,
+    "refresh_cost": 100,
+    "final_refresh_cost": 100,
+    "refresh_cost_empirical_n": 53,
+    "discount_80_slots": 4,
+    "discount_50_upgrade_prob": 0.7,
+    "discount_50_max": 2,
+    "enhance_cost_ladder": [
+      0,
+      60,
+      120,
+      180,
+      260,
+      340,
+      540,
+      740
+    ],
+    "enhance_ladder_resets_per_shop": true,
+    "first_run_enhance_free": true,
+    "subsequent_shop_start_cost": 60,
+    "slot_type_weights": {
+      "drink_general": 0.4329,
+      "drink_main_spec": 0.1122,
+      "drink_high_price": 0.2744,
+      "note_pack_5": 0.35,
+      "note_pack_15": 0.1049,
+      "note_pack": 0.4549
+    },
+    "drinks_per_page_dist": {
+      "2": 0.0195,
+      "3": 0.0829,
+      "4": 0.4146,
+      "5": 0.4829
+    },
+    "spec_drink_ratio": 0.2058,
+    "note_pack_5_ratio": 0.7694,
+    "base_prices": {
+      "drink": 200,
+      "note_pack_5": 90,
+      "note_pack_15": 400
+    },
+    "discount_price_tables": {
+      "drink": {
+        "100pct": 200,
+        "80pct": 160,
+        "50pct": 100
+      },
+      "note_pack_5": {
+        "100pct": 90,
+        "80pct": 72,
+        "50pct": 45
+      },
+      "note_pack_15": {
+        "100pct": 400,
+        "80pct": 320,
+        "50pct": 200
+      }
+    },
+    "empirical_page_diagnostics": {
+      "n_pages": 205,
+      "discounted_slots_per_page": {
+        "4": 205
+      },
+      "half_off_slots_per_page": {
+        "0": 7,
+        "1": 39,
+        "2": 159
+      },
+      "spec_drinks_per_page": {
+        "0": 56,
+        "1": 114,
+        "2": 35
+      },
+      "f5_first_enhance_free_count": 64,
+      "f5_first_enhance_total": 64,
+      "later_shop_start_at_60_count": 97,
+      "later_shop_start_total": 120,
+      "per_visit_drinks_mean": {
+        "F5": {
+          "n_pages": 64,
+          "drinks_mean": 4.31,
+          "spec_ratio": 0.3587
+        },
+        "F12": {
+          "n_pages": 30,
+          "drinks_mean": 4.43,
+          "spec_ratio": 0.1579
+        },
+        "F19": {
+          "n_pages": 40,
+          "drinks_mean": 4.42,
+          "spec_ratio": 0.1525
+        },
+        "F20": {
+          "n_pages": 71,
+          "drinks_mean": 4.34,
+          "spec_ratio": 0.1201
+        }
+      }
+    }
+  },
+  "events": {
+    "guaranteed_event_floors": [
+      2,
+      9,
+      16
+    ],
+    "post_combat_event_prob": 0.3,
+    "post_combat_event_max": 5,
+    "post_combat_eligible_room_types": [
+      "normal",
+      "elite"
+    ],
+    "post_combat_eligible_floors": [
+      1,
+      3,
+      4,
+      7,
+      8,
+      10,
+      11,
+      14,
+      15,
+      17,
+      18
+    ],
+    "post_combat_room_eligibility_note": "Live completed runs average 6.18 events (p50=6, min=5, max=7, n=28), statistically rejecting 6-Normal-only (expected 4.80, >10 sigma) and matching all 11 Normal+Elite battle rooms rolling 30% (expected 6.23).",
+    "observed_events_per_completed_run": {
+      "n": 28,
+      "mean": 6.18,
+      "p25": 6.0,
+      "p50": 6.0,
+      "p75": 7.0,
+      "std": 0.72,
+      "min": 5.0,
+      "max": 7.0
+    },
+    "event_105_f2_prob": 0.6792,
+    "event_105_win_prob": 0.4803,
+    "event_105_pity_tiers": [
+      0.3,
+      0.65,
+      1.0
+    ],
+    "event_105_stationary_win_prob": 0.5141,
+    "event_105_stationary_tier_shares": [
+      0.5141,
+      0.3599,
+      0.126
+    ],
+    "event_105_empirical": {
+      "n": 134,
+      "hits": 63,
+      "rate": 0.4701,
+      "ci95": [
+        0.3877,
+        0.5543
+      ]
+    },
+    "event_105_tiers": {
+      "30pct": {
+        "advertised_prob": 0.3,
+        "tier_share": 0.4812,
+        "n": 64,
+        "wins": 18,
+        "empirical_win_rate": 0.2812
+      },
+      "65pct": {
+        "advertised_prob": 0.65,
+        "tier_share": 0.3609,
+        "n": 48,
+        "wins": 24,
+        "empirical_win_rate": 0.5
+      },
+      "100pct": {
+        "advertised_prob": 1.0,
+        "tier_share": 0.1579,
+        "n": 21,
+        "wins": 21,
+        "empirical_win_rate": 1.0
+      }
+    },
+    "event_weights": {
+      "101": 7.5,
+      "102": 8.5,
+      "103": 47.5,
+      "104": 7.5,
+      "105": 135.5,
+      "106": 3.5,
+      "107": 34.5,
+      "108": 15.5,
+      "109": 9.5,
+      "110": 4.5,
+      "111": 2.5,
+      "112": 9.5,
+      "113": 0.5,
+      "114": 13.5,
+      "115": 9.5,
+      "116": 2.5,
+      "117": 44.5,
+      "118": 9.5,
+      "119": 1.5,
+      "120": 16.5,
+      "121": 7.5,
+      "122": 1.5,
+      "123": 7.5,
+      "124": 6.5,
+      "125": 2.5,
+      "126": 11.5,
+      "127": 30.5,
+      "128": 5.5
+    },
+    "post_stage1_event_weights": {
+      "101": 6.5,
+      "102": 6.5,
+      "103": 24.5,
+      "104": 5.5,
+      "105": 1.0,
+      "106": 1.5,
+      "107": 21.5,
+      "108": 10.5,
+      "109": 9.5,
+      "110": 1.5,
+      "111": 2.5,
+      "112": 6.5,
+      "113": 0.5,
+      "114": 10.5,
+      "115": 9.5,
+      "116": 2.5,
+      "117": 28.5,
+      "118": 6.5,
+      "119": 1.5,
+      "120": 7.5,
+      "121": 4.5,
+      "122": 1.5,
+      "123": 4.5,
+      "124": 4.5,
+      "125": 2.5,
+      "126": 8.5,
+      "127": 16.5,
+      "128": 1.5
+    },
+    "stage1_event_counts": {
+      "101": 1,
+      "102": 2,
+      "103": 23,
+      "104": 2,
+      "105": 134,
+      "106": 2,
+      "107": 13,
+      "108": 5,
+      "110": 3,
+      "112": 3,
+      "114": 3,
+      "117": 16,
+      "118": 3,
+      "120": 9,
+      "121": 3,
+      "123": 3,
+      "124": 2,
+      "126": 3,
+      "127": 14,
+      "128": 4
+    }
+  },
+  "timing_seconds": {
+    "f2_650_abort_sec": {
+      "n": 65,
+      "mean": 43.63,
+      "p25": 32.0,
+      "p50": 43.0,
+      "p75": 52.0,
+      "std": 12.17,
+      "min": 27.0,
+      "max": 71.0
+    },
+    "f5_no650_abort_sec": {
+      "n": 24,
+      "mean": 50.42,
+      "p25": 48.0,
+      "p50": 50.0,
+      "p75": 52.0,
+      "std": 5.16,
+      "min": 39.0,
+      "max": 61.0
+    },
+    "f12_abort_sec": {
+      "n": 31,
+      "mean": 170.35,
+      "p25": 159.5,
+      "p50": 170.0,
+      "p75": 181.0,
+      "std": 12.08,
+      "min": 153.0,
+      "max": 200.0
+    },
+    "full_clear_sec": {
+      "n": 24,
+      "mean": 431.21,
+      "p25": 425.75,
+      "p50": 434.0,
+      "p75": 439.25,
+      "std": 15.39,
+      "min": 387.0,
+      "max": 457.0
+    },
+    "per_shop_sec": {
+      "n": 152,
+      "mean": 66.3,
+      "p25": 51.75,
+      "p50": 66.0,
+      "p75": 78.0,
+      "std": 19.3,
+      "min": 31.0,
+      "max": 136.0
+    },
+    "per_shop_by_visit_sec": {
+      "F5": {
+        "n": 64,
+        "mean": 60.31,
+        "p25": 47.75,
+        "p50": 64.5,
+        "p75": 72.0,
+        "std": 13.95,
+        "min": 33.0,
+        "max": 85.0
+      },
+      "F12": {
+        "n": 30,
+        "mean": 56.27,
+        "p25": 47.0,
+        "p50": 54.5,
+        "p75": 64.75,
+        "std": 13.64,
+        "min": 31.0,
+        "max": 85.0
+      },
+      "F19": {
+        "n": 30,
+        "mean": 69.67,
+        "p25": 53.0,
+        "p50": 72.0,
+        "p75": 81.75,
+        "std": 17.71,
+        "min": 44.0,
+        "max": 99.0
+      },
+      "F20": {
+        "n": 28,
+        "mean": 87.14,
+        "p25": 71.0,
+        "p50": 85.5,
+        "p75": 94.5,
+        "std": 20.78,
+        "min": 59.0,
+        "max": 136.0
+      }
+    },
+    "per_pot_refresh_sec": 2.2,
+    "per_shop_refresh_sec": 3.0,
+    "per_enhance_sec": 1.8,
+    "maafw_shop_span_cross_check_sec": {
+      "n": 178,
+      "mean": 48.31,
+      "p25": 42.25,
+      "p50": 51.0,
+      "p75": 60.0,
+      "std": 24.26,
+      "min": 5.0,
+      "max": 100.0
+    }
+  },
+  "empirical_targets": {
+    "f5_coins": {
+      "n": 64,
+      "mean": 1579.53,
+      "p25": 1540.0,
+      "p50": 1580.0,
+      "p75": 1630.0,
+      "std": 89.73,
+      "min": 1340.0,
+      "max": 1780.0
+    },
+    "f12_coins": {
+      "n": 62,
+      "mean": 2305.89,
+      "p25": 2153.25,
+      "p50": 2343.0,
+      "p75": 2447.5,
+      "std": 226.87,
+      "min": 1750.0,
+      "max": 2735.0
+    },
+    "f19_coins": {
+      "n": 30,
+      "mean": 2730.07,
+      "p25": 2628.25,
+      "p50": 2763.0,
+      "p75": 2865.75,
+      "std": 198.95,
+      "min": 2156.0,
+      "max": 3006.0
+    },
+    "f20_coins": {
+      "n": 28,
+      "mean": 1901.5,
+      "p25": 1570.75,
+      "p50": 1936.0,
+      "p75": 2103.75,
+      "std": 333.37,
+      "min": 1383.0,
+      "max": 2608.0
+    },
+    "f12_core_notes": {
+      "n": 49,
+      "mean": 91.47,
+      "p25": 79.0,
+      "p50": 88.0,
+      "p75": 104.0,
+      "std": 14.35,
+      "min": 65.0,
+      "max": 120.0
+    },
+    "gamble_650_win_rate": {
+      "n": 134,
+      "hits": 63,
+      "rate": 0.4701,
+      "ci95": [
+        0.3877,
+        0.5543
+      ]
+    },
+    "gamble_650_pre_f5_encounter_rate": {
+      "n": 160,
+      "hits": 135,
+      "rate": 0.8438,
+      "ci95": [
+        0.7795,
+        0.8919
+      ]
+    },
+    "f12_pass_rate": {
+      "n": 58,
+      "hits": 26,
+      "rate": 0.4483,
+      "ci95": [
+        0.3275,
+        0.5755
+      ]
+    },
+    "final_score": {
+      "n": 28,
+      "mean": 9461.79,
+      "p25": 9127.5,
+      "p50": 9390.0,
+      "p75": 9832.5,
+      "std": 511.83,
+      "min": 8100.0,
+      "max": 10395.0
+    },
+    "rainbow_9000_rate": {
+      "n": 28,
+      "hits": 23,
+      "rate": 0.8214,
+      "ci95": [
+        0.6441,
+        0.9212
+      ]
+    },
+    "final_grabs": {
+      "n": 28,
+      "mean": 78.07,
+      "p25": 75.0,
+      "p50": 80.0,
+      "p75": 81.0,
+      "std": 4.35,
+      "min": 68.0,
+      "max": 84.0
+    },
+    "final_notes": {
+      "n": 28,
+      "mean": 190.64,
+      "p25": 181.5,
+      "p50": 189.5,
+      "p75": 196.75,
+      "std": 14.27,
+      "min": 168.0,
+      "max": 230.0
+    }
+  },
+  "evidence_and_cross_check": {
+    "community_priors_loaded": true,
+    "community_priors_version": "1.0.0",
+    "community_sources_count": 13,
+    "cross_checks": [
+      {
+        "parameter": "events.event_105_win_prob",
+        "community_value": 0.5141,
+        "community_range": null,
+        "community_tier": "Tier B",
+        "community_source": "community_priors",
+        "local_empirical": 0.4701,
+        "local_n": 134,
+        "selected_value": 0.4803,
+        "resolution": "beta_binomial_blend(prior_n=40)",
+        "status": "MINOR_DIFF"
+      },
+      {
+        "parameter": "events.event_105_f2_prob",
+        "community_value": 0.645,
+        "community_range": null,
+        "community_tier": "Tier B",
+        "community_source": "community_priors",
+        "local_empirical": 0.6792,
+        "local_n": 159,
+        "selected_value": 0.6792,
+        "resolution": "local_live_invariant",
+        "status": "MINOR_DIFF"
+      },
+      {
+        "parameter": "events.expected_total_events_per_run",
+        "community_value": 4.8,
+        "community_range": null,
+        "community_tier": "Tier B",
+        "community_source": "community_priors",
+        "local_empirical": 6.18,
+        "local_n": 28,
+        "selected_value": 6.18,
+        "resolution": "local_live_invariant",
+        "status": "DISCREPANCY"
+      },
+      {
+        "parameter": "potentials.refresh_trekker_switch_prob",
+        "community_value": 0.562,
+        "community_range": null,
+        "community_tier": "Tier C",
+        "community_source": "67+ live runs (56.2%)",
+        "local_empirical": 0.5741,
+        "local_n": 540,
+        "selected_value": 0.5736,
+        "resolution": "beta_binomial_blend(prior_n=20)",
+        "status": "MATCH"
+      },
+      {
+        "parameter": "potentials.new_card_plus3_prob_before_cap (screen_vs_card)",
+        "community_value": 0.7,
+        "community_range": null,
+        "community_tier": "Tier C",
+        "community_source": "67+ live runs (70.0%) & NGA estimate (~70%); server-side Diff 8 rate",
+        "local_empirical": 0.5054,
+        "local_n": 4406,
+        "selected_value": 0.5054,
+        "resolution": "local_live_invariant",
+        "status": "DISCREPANCY"
+      },
+      {
+        "parameter": "potentials.new_card_plus2_prob_after_cap (screen_vs_card)",
+        "community_value": 0.885,
+        "community_range": null,
+        "community_tier": "Tier C",
+        "community_source": "67+ live runs (69/78 = 88.5%); server-side Diff 8 rate",
+        "local_empirical": 0.6861,
+        "local_n": 137,
+        "selected_value": 0.6861,
+        "resolution": "local_live_invariant",
+        "status": "DISCREPANCY"
+      },
+      {
+        "parameter": "potentials.upgrade_plus2_prob",
+        "community_value": 0.014,
+        "community_range": null,
+        "community_tier": "Tier C",
+        "community_source": "160-run calibrator audit (11/781 = 1.4%) + Tier A 30801 text ('获取新潜能时' only)",
+        "local_empirical": 0.0087,
+        "local_n": 1265,
+        "selected_value": 0.0088,
+        "resolution": "beta_binomial_blend(prior_n=15)",
+        "status": "MATCH"
+      },
+      {
+        "parameter": "potentials.rare_vs_normal_draw_weight_ratio",
+        "community_value": 0.7,
+        "community_range": [
+          0.35,
+          1.0
+        ],
+        "community_tier": "Tier D",
+        "community_source": "Server-side per-card rarity draw weight absent from CN bin/; calibrate from live offers",
+        "local_empirical": 0.7436,
+        "local_n": 4400,
+        "selected_value": 0.7436,
+        "resolution": "local_live_invariant",
+        "status": "IN_RANGE"
+      },
+      {
+        "parameter": "shop.refresh_cost",
+        "community_value": 100.0,
+        "community_range": null,
+        "community_tier": "Tier C",
+        "community_source": "160-run calibrator audit: 100c in 53/53 live refreshes (both F19 & F20)",
+        "local_empirical": 100.0,
+        "local_n": 53,
+        "selected_value": 100.0,
+        "resolution": "local_live_invariant",
+        "status": "MATCH"
+      },
+      {
+        "parameter": "shop.spec_drink_share_of_drinks",
+        "community_value": 0.3,
+        "community_range": null,
+        "community_tier": "Tier B",
+        "community_source": "community_priors",
+        "local_empirical": 0.2058,
+        "local_n": 894,
+        "selected_value": 0.2058,
+        "resolution": "local_live_invariant",
+        "status": "DISCREPANCY"
+      },
+      {
+        "parameter": "economy.extra_coin_per_stage_estimate.stage1",
+        "community_value": 50.0,
+        "community_range": [
+          0,
+          120
+        ],
+        "community_tier": "Tier D",
+        "community_source": "Server-side / destructible combat coin drops; calibrate from F5/F12/F19 coin snapshots",
+        "local_empirical": 1.0,
+        "local_n": 50,
+        "selected_value": 1.0,
+        "resolution": "local_live_invariant",
+        "status": "IN_RANGE"
+      },
+      {
+        "parameter": "notes.stage_base_note_drops.normal",
+        "community_value": 5.0,
+        "community_range": [
+          3.0,
+          8.0
+        ],
+        "community_tier": "Tier D",
+        "community_source": "Server-side drop quantity per combat floor; calibrate from F5/F12/F19/F20 bag note deltas",
+        "local_empirical": 3.47,
+        "local_n": 28,
+        "selected_value": 3.47,
+        "resolution": "local_live_invariant",
+        "status": "IN_RANGE"
+      },
+      {
+        "parameter": "notes.stage_base_note_drops.elite",
+        "community_value": 9.0,
+        "community_range": [
+          6.0,
+          13.0
+        ],
+        "community_tier": "Tier D",
+        "community_source": "Server-side drop quantity per combat floor; calibrate from F5/F12/F19/F20 bag note deltas",
+        "local_empirical": 5.55,
+        "local_n": 28,
+        "selected_value": 5.55,
+        "resolution": "local_live_invariant",
+        "status": "OUT_OF_RANGE"
+      },
+      {
+        "parameter": "notes.stage_base_note_drops.boss",
+        "community_value": 14.0,
+        "community_range": [
+          9.0,
+          18.0
+        ],
+        "community_tier": "Tier D",
+        "community_source": "Server-side drop quantity per combat floor; calibrate from F5/F12/F19/F20 bag note deltas",
+        "local_empirical": 7.97,
+        "local_n": 28,
+        "selected_value": 7.97,
+        "resolution": "local_live_invariant",
+        "status": "OUT_OF_RANGE"
+      }
+    ]
+  }
+}

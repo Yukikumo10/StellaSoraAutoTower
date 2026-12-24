@@ -1,0 +1,25 @@
+{
+    "通用_点击空白处继续": {
+        "recognition": {
+            "param": {
+                "expected": [
+                    "Select anywhere to continue",
+                    "Select anywhere to claim",
+                    "Select to close",
+                    "Tap anywhere to refresh",
+                    "(Select|Tap) anywhere",
+                    "to (continue|refresh)"
+                ]
+            }
+        }
+    },
+    "通用_关闭升级界面": {
+        "recognition": {
+            "param": {
+                "expected": [
+                    "Authorization"
+                ]
+            }
+        }
+    }
+}

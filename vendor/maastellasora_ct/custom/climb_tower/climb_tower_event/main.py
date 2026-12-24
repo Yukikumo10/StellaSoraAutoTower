@@ -1,0 +1,184 @@
+import numpy as np
+from maa.agent.agent_server import AgentServer
+from maa.custom_recognition import CustomRecognition
+from maa.context import Context
+from maa.define import OCRResult, BoxAndScoreResult
+
+from .models import EventInfo, Choice
+from .custom_rules import CUSTOM_RULE_REGISTRY, matching_choices
+from utils import logger as logger_module
+from utils.dev_config import DEV_IMAGES_SAVE_ENABLED
+
+logger = logger_module.get_logger(__name__)
+
+
+@AgentServer.custom_recognition("event_recognition")
+class EventRecognition(CustomRecognition):
+
+    def analyze(
+            self,
+            context: Context,
+            argv: CustomRecognition.AnalyzeArg,
+    ) -> CustomRecognition.AnalyzeResult:
+        # 获取选项规则，选项规则在AscensionPreparation动作节点读取并存储在本节点的attach中rules中
+        node_data = context.get_node_data(argv.node_name) or {}
+        rules = node_data.get("attach", {}).get("rules", [])
+        lang_type = node_data.get("attach", {}).get("lang_type", "cn")
+
+        # 识别画面中的问题及选项，组合成EventInfo对象
+        question_text = self._get_question_text(context, argv.image, lang_type)
+        logger.info(
+            "$agent.custom.reco.climb_tower_event.main.analyze.selected",
+            {
+                "question_text": question_text,
+            },
+        )
+        choices = self._get_choice_texts(context, argv.image, lang_type)
+        if not choices:
+            return CustomRecognition.AnalyzeResult(box=None, detail={})
+        event_info = EventInfo(question=question_text, choices=choices)
+
+        # 规则按配置顺序尝试；question、choices、consequences 的筛选语义见 matching_choices。
+        # custom 是自定义回调的注册名；description 仅用于记录命中规则的日志。
+        result_choice = None
+        for rule in rules:
+            matched_choices = matching_choices(rule, event_info)
+            if not matched_choices:
+                continue
+
+            # 配置了 custom 时由回调从候选项中决定选择；未注册或返回 None 时跳过本条规则。
+            rule_custom = rule.get("custom")
+            if rule_custom:
+                custom_function = CUSTOM_RULE_REGISTRY.get(rule_custom)
+                if not custom_function:
+                    logger.warning(
+                        "$agent.custom.reco.climb_tower_event.main.analyze.warning",
+                        {
+                            "rule_custom": rule_custom,
+                        },
+                    )
+                    continue
+                try:
+                    matched_choice = custom_function(context, rule, event_info, matched_choices)
+                except Exception as e:
+                    logger.error(
+                        "$agent.custom.reco.climb_tower_event.main.analyze.exception",
+                        {
+                            "e": e,
+                        },
+                        exc_info=True
+                    )
+                    continue
+            else:
+                matched_choice = matched_choices[0]
+
+           # 4. 无法匹配到选项，跳过当前规则
+            if not matched_choice:
+                continue
+
+            # 5. 所有匹配成功，选择当前选项
+            result_choice = matched_choice
+            logger.info(
+                "$agent.custom.reco.climb_tower_event.main.analyze.dialogue_selected",
+                {
+                    "rule_d": rule.get("description", ""),
+                },
+            )
+            logger.info(
+                "$agent.custom.reco.climb_tower_event.main.analyze.option_selected",
+                {
+                    "text": result_choice.text,
+                },
+            )
+            logger.info(
+                "$agent.custom.reco.climb_tower_event.main.analyze.selected_consequence",
+                {
+                    "consequence": result_choice.consequence,
+                },
+            )
+            logger.debug(f"规则内容: {rule}")
+            break
+
+        # 兜底：未命中任何规则时选择第一个选项
+        if not result_choice:
+            result_choice = event_info.choices[0]
+            logger.info("$agent.custom.reco.climb_tower_event.main.analyze.rule_selected")
+            logger.info(
+                "$agent.custom.reco.climb_tower_event.main.analyze.option_selected",
+                {
+                    "text": result_choice.text,
+                },
+            )
+            logger.debug(f"[对话选择] 后果: {result_choice.consequence}")
+            if DEV_IMAGES_SAVE_ENABLED:
+                from utils.image_handler import save_image
+                save_image(argv.image, f"未知选项")
+
+        # 回写attach，以便潜能选择节点使用
+        pipeline_override = {
+            argv.node_name: {
+                "attach":{
+                    "last_question": question_text,
+                    "last_choice": result_choice.text,
+                    "last_consequence": result_choice.consequence,
+                }
+            }
+        }
+        context.override_pipeline(pipeline_override)
+
+        # 输出识别结果
+        return CustomRecognition.AnalyzeResult(box=result_choice.box, detail={})
+
+    @staticmethod
+    def _get_question_text(context: Context, image: np.ndarray, lang_type: str) -> str:
+        reco_result = context.run_recognition("星塔_节点_对话选择_定位问题位置_agent", image)
+        if not (reco_result and reco_result.hit):
+            return ""
+        # 在pipeline直接抓取识别结果，所以这里不需要把识别结果传递给下一个节点
+        reco_result = context.run_recognition("星塔_节点_对话选择_识别问题文本_agent", image)
+        if not (reco_result and reco_result.hit):
+            return ""
+        # 合并文本，根据语言类型选择不同的分割符
+        split_text = " " if lang_type == "en" else ""
+        return split_text.join([r.text for r in reco_result.filtered_results if isinstance(r, OCRResult)])
+
+    @staticmethod
+    def _get_choice_texts(context: Context, image: np.ndarray, lang_type: str) -> list[Choice]:
+        reco_result = context.run_recognition("星塔_节点_对话选择_定位选项位置_agent", image)
+        if not reco_result or not reco_result.hit:
+            return []
+
+        choices = []
+        consequences = []
+        choice_boxes = []
+        split_text = " " if lang_type == "en" else ""
+        for r in reco_result.filtered_results:
+            box = list(r.box) if isinstance(r, BoxAndScoreResult) else [0, 0, 0, 0]
+            choice_boxes.append(box)
+
+            # 节点覆写，指定roi为当前选项的box
+            choice_node = "星塔_节点_对话选择_识别选项文本_agent"
+            consequence_node = "星塔_节点_对话选择_识别选项后果_agent"
+            pipeline_override_box = {"recognition": {"param": {"roi": box}}}
+            override_choice = {choice_node: pipeline_override_box}
+            override_consequence = {consequence_node: pipeline_override_box}
+
+            # 开始识别
+            reco_choice = context.run_recognition(choice_node, image, pipeline_override=override_choice)
+            if reco_choice and reco_choice.hit:
+                filtered_texts = [r.text for r in reco_choice.filtered_results if isinstance(r, OCRResult)]
+                choices.append(split_text.join(filtered_texts))
+            else:
+                choices.append("")
+
+            reco_consequence = context.run_recognition(consequence_node, image, pipeline_override=override_consequence)
+            if reco_consequence and reco_consequence.hit:
+                filtered_texts = [r.text for r in reco_consequence.filtered_results if isinstance(r, OCRResult)]
+                consequences.append(split_text.join(filtered_texts))
+            else:
+                consequences.append("")
+
+        return [
+            Choice(text=text, consequence=consequence, box=box)
+            for text, consequence, box in zip(choices, consequences, choice_boxes)
+        ]

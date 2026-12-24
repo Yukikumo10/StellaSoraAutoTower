@@ -1,0 +1,85 @@
+{
+    "星塔_节点_进行对话选择_agent": {
+        "attach": {
+            "lang_type": "tw"
+        }
+    },
+    "星塔_节点_进入商店_agent": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "商店購物"
+                ]
+            }
+        }
+    },
+    "星塔_节点_商店_商店主流程_agent": {
+        "attach": {
+            "lang": "tw"
+        }
+    },
+    "星塔_节点_商店_离开商店_agent": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "上[樓楼]"
+                ]
+            }
+        }
+    },
+    "星塔_节点_商店_离开星塔_agent": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "離開星塔"
+                ]
+            }
+        }
+    },
+    "星塔_保存记录_agent": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "儲存紀錄"
+                ]
+            }
+        }
+    },
+    "星塔_确认_agent": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "確認"
+                ]
+            }
+        }
+    },
+    "星塔_默契提升_agent": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "默契",
+                    "提升"
+                ]
+            }
+        }
+    },
+    "星塔_点击空白处关闭_agent": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "點選空白",
+                    "處繼續",
+                    "處關閉"
+                ]
+            }
+        }
+    }
+}
