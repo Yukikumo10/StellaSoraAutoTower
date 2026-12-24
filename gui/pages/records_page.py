@@ -1,0 +1,1042 @@
+"""Records Archive, Personalization & Independent Delta Updater page.
+
+Provides:
+  1. Independent Delta Auto-Updater card (async QThread -> ``updater.client.UpdateManager``)
+  2. Theme, anonymous telemetry (default OFF, zero PII), and custom local wallpaper settings
+  3. Local Tower 8 run record scanner, rainbow filter, previewer, and clipboard summary export
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import urllib.parse
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from gui.contracts import LIGHT_TOKENS, ThemeTokens
+from gui.widgets.charts import ThinProgressBar, ToggleSwitch
+
+try:
+    from gui.theme.stylesheet import apply_card_shadow
+except Exception:  # pragma: no cover - standalone fallback
+
+    def apply_card_shadow(widget: QWidget, tokens: ThemeTokens, *, subtle: bool = False) -> None:
+        return None
+
+
+try:
+    from tools.version import APP_VERSION
+except Exception:  # pragma: no cover - graceful standalone fallback
+    APP_VERSION = "2.0.0"
+
+
+_HEADER_LINE_RE = re.compile(
+    r"^\[(?P<ts>\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\]\s*(?P<rest>.+)$"
+)
+_TEAM_RE = re.compile(r"队伍[:：]\s*(?P<team>[^|]+?)(?:\s*\((?P<elem>[^)]+)\))?\s*(?:\||$)")
+_LV_RE = re.compile(r"Lv\.?\s*(?P<lv>\d+)", re.IGNORECASE)
+_SCORE_RE = re.compile(r"(?P<score>\d{3,5})\s*分")
+_GRABS_RE = re.compile(r"总抓\s*(?P<grabs>\d+)")
+_SEPARATOR_RE = re.compile(r"^\s*={20,}\s*$", re.MULTILINE)
+_MAX_SCAN_BYTES = 5 * 1024 * 1024  # 5 MiB guard per file
+
+
+@dataclass
+class RunRecordEntry:
+    """Structured local Tower 8 settlement run record parsed from text archives."""
+
+    entry_id: str
+    timestamp: str
+    team: str
+    element: str
+    level: int | None
+    score: int | None
+    grabs: int | None
+    is_rainbow: bool
+    title: str
+    summary_line: str
+    full_text: str
+    source_path: str
+    sort_key: float
+
+
+def _parse_record_block(block: str, source: Path, idx: int, mtime: float) -> RunRecordEntry | None:
+    cleaned = block.strip()
+    if not cleaned or len(cleaned) < 12:
+        return None
+
+    lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
+    if not lines:
+        return None
+
+    # Find header line carrying timestamp / score / team
+    header_line = ""
+    ts_str = ""
+    for ln in lines[:4]:
+        m = _HEADER_LINE_RE.match(ln)
+        if m:
+            ts_str = m.group("ts")
+            header_line = m.group("rest")
+            break
+    if not header_line:
+        header_line = lines[0]
+
+    # Skip generic agent debug logs that aren't run records
+    looks_like_record = (
+        "完整纪录" in cleaned
+        or "【潜能】" in cleaned
+        or "【协奏】" in cleaned
+        or "【音符】" in cleaned
+        or bool(_SCORE_RE.search(header_line))
+        or source.parent.name.lower() == "records"
+    )
+    if not looks_like_record:
+        return None
+
+    team = "未知编队"
+    element = ""
+    m_team = _TEAM_RE.search(cleaned)
+    if m_team:
+        team = m_team.group("team").strip()
+        element = (m_team.group("elem") or "").strip()
+
+    level: int | None = None
+    m_lv = _LV_RE.search(header_line) or _LV_RE.search(cleaned)
+    if m_lv:
+        try:
+            level = int(m_lv.group("lv"))
+        except ValueError:
+            level = None
+
+    score: int | None = None
+    m_sc = _SCORE_RE.search(header_line) or _SCORE_RE.search(cleaned)
+    if m_sc:
+        try:
+            score = int(m_sc.group("score"))
+        except ValueError:
+            score = None
+
+    grabs: int | None = None
+    m_gr = _GRABS_RE.search(header_line) or _GRABS_RE.search(cleaned)
+    if m_gr:
+        try:
+            grabs = int(m_gr.group("grabs"))
+        except ValueError:
+            grabs = None
+
+    is_rainbow = bool((level is not None and level >= 31) or (score is not None and score >= 9000))
+
+    if not ts_str:
+        ts_str = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M:%S")
+
+    try:
+        sort_key = datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S").timestamp()
+    except Exception:
+        sort_key = mtime + idx * 0.001
+
+    lv_txt = f"Lv.{level}" if level is not None else "Lv.?"
+    sc_txt = f"{score}分" if score is not None else "分数未知"
+    star_prefix = "✦ " if is_rainbow else ""
+    title = f"{star_prefix}{lv_txt} · {sc_txt} | {team}"
+    meta_parts = [ts_str[:16]]
+    if element:
+        meta_parts.append(f"{element}队")
+    if grabs is not None:
+        meta_parts.append(f"{grabs}抓")
+    meta_parts.append(source.name)
+    summary_line = " · ".join(meta_parts)
+
+    return RunRecordEntry(
+        entry_id=f"{source.name}#{idx}",
+        timestamp=ts_str,
+        team=team,
+        element=element,
+        level=level,
+        score=score,
+        grabs=grabs,
+        is_rainbow=is_rainbow,
+        title=title,
+        summary_line=summary_line,
+        full_text=cleaned,
+        source_path=str(source),
+        sort_key=sort_key,
+    )
+
+
+def scan_local_records(project_root: Path | str, *, max_entries: int = 200) -> list[RunRecordEntry]:
+    """Scan ``logs/auto_tower_ex/``, ``user_data/records/``, and ``logs/`` for Tower 8 settlement text records."""
+    root = Path(project_root)
+    candidate_files: list[Path] = []
+    seen_paths: set[Path] = set()
+
+    scan_dirs = [
+        root / "logs" / "auto_tower_ex",
+        root / "user_data" / "records",
+        root / "logs" / "records",
+        root / "logs",
+    ]
+    for folder in scan_dirs:
+        if not folder.is_dir():
+            continue
+        is_top_logs = folder == (root / "logs")
+        iterator = folder.iterdir() if is_top_logs else folder.rglob("*")
+        for p in iterator:
+            if not p.is_file():
+                continue
+            if p.suffix.lower() not in (".txt", ".md", ".log"):
+                continue
+            try:
+                resolved = p.resolve()
+                if resolved in seen_paths:
+                    continue
+                if p.stat().st_size > _MAX_SCAN_BYTES:
+                    continue
+                seen_paths.add(resolved)
+                candidate_files.append(p)
+            except OSError:
+                continue
+
+    entries: list[RunRecordEntry] = []
+    for path in candidate_files:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        if not text.strip():
+            continue
+
+        blocks = [b for b in _SEPARATOR_RE.split(text) if b.strip()]
+        if not blocks:
+            blocks = [text]
+
+        for idx, block in enumerate(blocks):
+            parsed = _parse_record_block(block, path, idx, mtime)
+            if parsed is not None:
+                entries.append(parsed)
+
+    entries.sort(key=lambda e: e.sort_key, reverse=True)
+    return entries[:max_entries]
+
+
+class _UpdaterWorkerThread(QThread):
+    """Background worker executing UpdateManager calls without blocking the Qt UI."""
+
+    progress_signal = Signal(int, int, str)
+    finished_signal = Signal(str, object)
+    error_signal = Signal(str, str)
+
+    def __init__(
+        self,
+        manager: Any,
+        action: str,
+        *,
+        manifest: Any = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._manager = manager
+        self._action = action
+        self._manifest = manifest
+
+    def run(self) -> None:
+        def _cb(done: int, total: int, msg: str) -> None:
+            self.progress_signal.emit(int(done), int(total), str(msg))
+
+        try:
+            if self._action == "check":
+                self.progress_signal.emit(1, 3, "正在连接镜像检查更新清单...")
+                res = self._manager.check_for_updates(timeout=8.0)
+                self.finished_signal.emit("check", res)
+            elif self._action == "apply":
+                manifest = self._manifest
+                if manifest is None:
+                    self.progress_signal.emit(1, 5, "正在获取最新更新清单...")
+                    chk = self._manager.check_for_updates(timeout=8.0)
+                    if not getattr(chk, "ok", False):
+                        self.finished_signal.emit("check", chk)
+                        return
+                    if not getattr(chk, "update_available", False) or getattr(chk, "manifest", None) is None:
+                        self.finished_signal.emit("check", chk)
+                        return
+                    manifest = chk.manifest
+                res = self._manager.download_and_apply_delta(
+                    manifest,
+                    progress_cb=_cb,
+                    timeout=25.0,
+                )
+                self.finished_signal.emit("apply", res)
+            elif self._action == "catalog":
+                res = self._manager.update_catalog_only(progress_cb=_cb)
+                self.finished_signal.emit("catalog", res)
+            else:
+                self.error_signal.emit(self._action, f"未知更新动作: {self._action}")
+        except Exception as exc:
+            self.error_signal.emit(self._action, str(exc))
+
+
+class RecordsPage(QWidget):
+    """Records Archive, Personalization & Independent Delta Updater page."""
+
+    theme_changed = Signal(str)
+    wallpaper_changed = Signal(str)
+
+    def __init__(
+        self,
+        settings_store: Any = None,
+        tokens: ThemeTokens = LIGHT_TOKENS,
+        parent: QWidget | None = None,
+        *,
+        project_root: Path | None = None,
+        update_manager: Any = None,
+    ) -> None:
+        super().__init__(parent)
+        self._settings = settings_store
+        self._tokens: ThemeTokens = tokens
+        self._root = (
+            Path(project_root).resolve()
+            if project_root is not None
+            else (
+                Path(getattr(settings_store, "project_root")).resolve()
+                if settings_store is not None and getattr(settings_store, "project_root", None)
+                else Path(__file__).resolve().parents[2]
+            )
+        )
+        self._update_manager = update_manager
+        self._updater_thread: _UpdaterWorkerThread | None = None
+        self._pending_manifest: Any = None
+        self._all_records: list[RunRecordEntry] = []
+        self._filtered_records: list[RunRecordEntry] = []
+        self._cards: list[QFrame] = []
+        self._syncing_controls: bool = False
+
+        self._build_ui()
+        self._sync_from_settings()
+        self.refresh_records()
+        self.apply_theme(self._tokens)
+
+    # ------------------------------------------------------------------
+    # UI Construction
+    # ------------------------------------------------------------------
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        outer.addWidget(scroll)
+
+        viewport = QWidget()
+        viewport.setObjectName("TransparentContainer")
+        scroll.setWidget(viewport)
+
+        root_layout = QVBoxLayout(viewport)
+        root_layout.setContentsMargins(18, 10, 18, 14)
+        root_layout.setSpacing(11)
+
+        # Page header
+        head_row = QHBoxLayout()
+        head_row.setContentsMargins(0, 0, 0, 0)
+        title_lbl = QLabel("纪录归档与独立更新", viewport)
+        title_lbl.setObjectName("PageTitle")
+        head_row.addWidget(title_lbl)
+        head_row.addStretch(1)
+        root_layout.addLayout(head_row)
+
+        # ---- Card 1: Independent Delta Auto-Updater ----
+        self.updater_card = QFrame(viewport)
+        self.updater_card.setObjectName("Card")
+        self._cards.append(self.updater_card)
+        upd_layout = QVBoxLayout(self.updater_card)
+        upd_layout.setContentsMargins(16, 11, 16, 11)
+        upd_layout.setSpacing(8)
+
+        upd_top = QHBoxLayout()
+        upd_top.setSpacing(8)
+        upd_title = QLabel("独立热更新中心", self.updater_card)
+        upd_title.setObjectName("CardTitle")
+        upd_top.addWidget(upd_title)
+
+        self.version_badge = QLabel(f"v{self._current_version_str()}", self.updater_card)
+        self.version_badge.setObjectName("BadgeGold")
+        upd_top.addWidget(self.version_badge)
+
+        self.mirror_badge = QLabel("yukikumo.top 国内加速 / GitHub 回退", self.updater_card)
+        self.mirror_badge.setObjectName("BadgeAccent")
+        upd_top.addWidget(self.mirror_badge)
+
+        upd_top.addStretch(1)
+
+        self.sha_badge = QLabel("SHA-256 校验就绪", self.updater_card)
+        self.sha_badge.setObjectName("BadgeMuted")
+        upd_top.addWidget(self.sha_badge)
+        upd_layout.addLayout(upd_top)
+
+        self.upd_status_lbl = QLabel(
+            f"当前版本 v{self._current_version_str()} · 增量包体积 < 1 MB，更新自动保留 user_data/ 配置与 logs/ 纪录。",
+            self.updater_card,
+        )
+        self.upd_status_lbl.setObjectName("MutedLabel")
+        self.upd_status_lbl.setWordWrap(True)
+        upd_layout.addWidget(self.upd_status_lbl)
+
+        upd_actions = QHBoxLayout()
+        upd_actions.setSpacing(10)
+
+        self.check_upd_btn = QPushButton("检查更新", self.updater_card)
+        self.check_upd_btn.setObjectName("SecondaryButton")
+        self.check_upd_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_upd_btn.clicked.connect(self.check_for_updates)
+        upd_actions.addWidget(self.check_upd_btn)
+
+        self.apply_upd_btn = QPushButton("一键热更新", self.updater_card)
+        self.apply_upd_btn.setObjectName("PrimaryButton")
+        self.apply_upd_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.apply_upd_btn.clicked.connect(self.apply_delta_update)
+        upd_actions.addWidget(self.apply_upd_btn)
+
+        self.catalog_upd_btn = QPushButton("仅更新卡池目录", self.updater_card)
+        self.catalog_upd_btn.setObjectName("SecondaryButton")
+        self.catalog_upd_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.catalog_upd_btn.clicked.connect(self.update_catalog_only)
+        upd_actions.addWidget(self.catalog_upd_btn)
+
+        upd_actions.addStretch(1)
+
+        self.upd_progress = ThinProgressBar(tokens=self._tokens, bar_height=7, parent=self.updater_card)
+        self.upd_progress.setFixedWidth(180)
+        self.upd_progress.setRange(0, 100)
+        self.upd_progress.setValue(0)
+        upd_actions.addWidget(self.upd_progress, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        upd_layout.addLayout(upd_actions)
+        root_layout.addWidget(self.updater_card)
+
+        # ---- Card 2: Personalization & Telemetry Settings ----
+        self.prefs_card = QFrame(viewport)
+        self.prefs_card.setObjectName("Card")
+        self._cards.append(self.prefs_card)
+        prefs_layout = QVBoxLayout(self.prefs_card)
+        prefs_layout.setContentsMargins(16, 11, 16, 11)
+        prefs_layout.setSpacing(7)
+
+        prefs_title = QLabel("个性化与遥测设置", self.prefs_card)
+        prefs_title.setObjectName("CardTitle")
+        prefs_layout.addWidget(prefs_title)
+
+        # Theme switcher row
+        theme_row = QHBoxLayout()
+        theme_row.setSpacing(10)
+        theme_info = QVBoxLayout()
+        theme_info.setSpacing(2)
+        theme_info.addWidget(QLabel("外观主题", self.prefs_card))
+        theme_sub = QLabel("柔光星辉浅色 / 轻透暮蓝深色即时切换，不打断运行中的任务", self.prefs_card)
+        theme_sub.setObjectName("SmallMutedLabel")
+        theme_info.addWidget(theme_sub)
+        theme_row.addLayout(theme_info, 1)
+
+        self.light_theme_btn = QPushButton("☀ 柔光浅色", self.prefs_card)
+        self.light_theme_btn.setObjectName("ChipButton")
+        self.light_theme_btn.setCheckable(True)
+        self.light_theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.light_theme_btn.clicked.connect(lambda: self._select_theme("light"))
+        theme_row.addWidget(self.light_theme_btn)
+
+        self.dark_theme_btn = QPushButton("🌙 轻透暮蓝", self.prefs_card)
+        self.dark_theme_btn.setObjectName("ChipButton")
+        self.dark_theme_btn.setCheckable(True)
+        self.dark_theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.dark_theme_btn.clicked.connect(lambda: self._select_theme("dark"))
+        theme_row.addWidget(self.dark_theme_btn)
+        prefs_layout.addLayout(theme_row)
+
+        div1 = QFrame(self.prefs_card)
+        div1.setObjectName("HairlineDivider")
+        prefs_layout.addWidget(div1)
+
+        # Anonymous Telemetry row (default OFF, zero PII)
+        tele_row = QHBoxLayout()
+        tele_row.setSpacing(10)
+        tele_info = QVBoxLayout()
+        tele_info.setSpacing(2)
+        tele_info.addWidget(QLabel("匿名策略遥测统计", self.prefs_card))
+        tele_sub = QLabel(
+            "默认关闭 · 零隐私收集（绝不上传账号、UID、设备码或本地路径），仅用于校准离线模型",
+            self.prefs_card,
+        )
+        tele_sub.setObjectName("SmallMutedLabel")
+        tele_info.addWidget(tele_sub)
+        tele_row.addLayout(tele_info, 1)
+
+        self.telemetry_switch = ToggleSwitch(checked=False, tokens=self._tokens, parent=self.prefs_card)
+        self.telemetry_switch.toggled.connect(self._on_telemetry_toggled)
+        tele_row.addWidget(self.telemetry_switch, 0, Qt.AlignmentFlag.AlignVCenter)
+        prefs_layout.addLayout(tele_row)
+
+        div2 = QFrame(self.prefs_card)
+        div2.setObjectName("HairlineDivider")
+        prefs_layout.addWidget(div2)
+
+        # Optional custom local wallpaper picker
+        wp_row = QHBoxLayout()
+        wp_row.setSpacing(10)
+        wp_info = QVBoxLayout()
+        wp_info.setSpacing(2)
+        wp_info.addWidget(QLabel("自定义轻透背景壁纸（可选）", self.prefs_card))
+        self.wallpaper_status_lbl = QLabel("未设置（使用默认柔和星辉渐变）", self.prefs_card)
+        self.wallpaper_status_lbl.setObjectName("SmallMutedLabel")
+        wp_info.addWidget(self.wallpaper_status_lbl)
+        wp_row.addLayout(wp_info, 1)
+
+        self.pick_wp_btn = QPushButton("选择图片", self.prefs_card)
+        self.pick_wp_btn.setObjectName("SecondaryButton")
+        self.pick_wp_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.pick_wp_btn.setFixedHeight(32)
+        self.pick_wp_btn.clicked.connect(self._on_pick_wallpaper_clicked)
+        wp_row.addWidget(self.pick_wp_btn)
+
+        self.clear_wp_btn = QPushButton("清除壁纸", self.prefs_card)
+        self.clear_wp_btn.setObjectName("GhostButton")
+        self.clear_wp_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_wp_btn.setFixedHeight(32)
+        self.clear_wp_btn.clicked.connect(self.clear_wallpaper)
+        wp_row.addWidget(self.clear_wp_btn)
+        prefs_layout.addLayout(wp_row)
+
+        root_layout.addWidget(self.prefs_card)
+
+        # ---- Card 3: Local Run Records Archive ----
+        self.archive_card = QFrame(viewport)
+        self.archive_card.setObjectName("Card")
+        self._cards.append(self.archive_card)
+        arc_layout = QVBoxLayout(self.archive_card)
+        arc_layout.setContentsMargins(16, 11, 16, 11)
+        arc_layout.setSpacing(8)
+
+        arc_head = QHBoxLayout()
+        arc_head.setSpacing(8)
+        arc_title = QLabel("本地通关纪录归档", self.archive_card)
+        arc_title.setObjectName("CardTitle")
+        arc_head.addWidget(arc_title)
+
+        self.record_count_badge = QLabel("共 0 条", self.archive_card)
+        self.record_count_badge.setObjectName("BadgeMuted")
+        arc_head.addWidget(self.record_count_badge)
+
+        arc_head.addStretch(1)
+
+        self.search_input = QLineEdit(self.archive_card)
+        self.search_input.setPlaceholderText("搜索角色、元素、秘纹或分数...")
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.setFixedWidth(210)
+        self.search_input.textChanged.connect(self._apply_record_filters)
+        arc_head.addWidget(self.search_input)
+
+        self.rainbow_only_btn = QPushButton("✦ 仅看彩评 Lv.31+", self.archive_card)
+        self.rainbow_only_btn.setObjectName("ChipButton")
+        self.rainbow_only_btn.setCheckable(True)
+        self.rainbow_only_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.rainbow_only_btn.toggled.connect(self._apply_record_filters)
+        arc_head.addWidget(self.rainbow_only_btn)
+
+        self.refresh_records_btn = QPushButton("刷新", self.archive_card)
+        self.refresh_records_btn.setObjectName("SecondaryButton")
+        self.refresh_records_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.refresh_records_btn.setFixedHeight(30)
+        self.refresh_records_btn.clicked.connect(self.refresh_records)
+        arc_head.addWidget(self.refresh_records_btn)
+
+        arc_layout.addLayout(arc_head)
+
+        # Split view: Record list (left) + full preview & copy (right)
+        split_row = QHBoxLayout()
+        split_row.setSpacing(12)
+
+        self.record_list = QListWidget(self.archive_card)
+        self.record_list.setObjectName("RecordArchiveList")
+        self.record_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.record_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.record_list.setMinimumHeight(170)
+        self.record_list.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.record_list.currentRowChanged.connect(self._on_record_selected)
+        split_row.addWidget(self.record_list, 42)
+
+        preview_col = QVBoxLayout()
+        preview_col.setContentsMargins(0, 0, 0, 0)
+        preview_col.setSpacing(6)
+
+        preview_head = QHBoxLayout()
+        self.preview_title_lbl = QLabel("选择左侧纪录查看详情", self.archive_card)
+        self.preview_title_lbl.setObjectName("MutedLabel")
+        self.preview_title_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        preview_head.addWidget(self.preview_title_lbl, 1)
+
+        self.copy_summary_btn = QPushButton("复制摘要", self.archive_card)
+        self.copy_summary_btn.setObjectName("SecondaryButton")
+        self.copy_summary_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_summary_btn.setFixedHeight(28)
+        self.copy_summary_btn.setEnabled(False)
+        self.copy_summary_btn.clicked.connect(self.copy_selected_summary)
+        preview_head.addWidget(self.copy_summary_btn)
+
+        preview_col.addLayout(preview_head)
+
+        self.record_preview = QPlainTextEdit(self.archive_card)
+        self.record_preview.setObjectName("LogViewer")
+        self.record_preview.setReadOnly(True)
+        self.record_preview.setMinimumHeight(140)
+        preview_col.addWidget(self.record_preview, 1)
+
+        split_row.addLayout(preview_col, 58)
+        arc_layout.addLayout(split_row, 1)
+        root_layout.addWidget(self.archive_card, 1)
+
+    # ------------------------------------------------------------------
+    # Public Contract & Helper Methods
+    # ------------------------------------------------------------------
+
+    def apply_theme(self, tokens: ThemeTokens) -> None:
+        self._tokens = tokens
+        for card in self._cards:
+            apply_card_shadow(card, tokens, subtle=True)
+        self.upd_progress.apply_theme(tokens)
+        self.telemetry_switch.apply_theme(tokens)
+
+        self._syncing_controls = True
+        try:
+            self.light_theme_btn.setChecked(not tokens.is_dark)
+            self.dark_theme_btn.setChecked(tokens.is_dark)
+        finally:
+            self._syncing_controls = False
+
+        sel_bg = tokens.accent_bg if tokens.is_dark else tokens.gold_bg
+        hover_bg = "#33405A" if tokens.is_dark else "#F1F5F9"
+        self.record_list.setStyleSheet(
+            f"QListWidget#RecordArchiveList {{"
+            f"  background-color: {tokens.card_alt_bg};"
+            f"  border: 1px solid {tokens.border};"
+            f"  border-radius: 10px;"
+            f"  padding: 4px;"
+            f"  color: {tokens.text};"
+            f"  font-size: 12px;"
+            f"}}"
+            f"QListWidget#RecordArchiveList::item {{"
+            f"  padding: 7px 10px;"
+            f"  border-radius: 7px;"
+            f"  margin: 1px 0px;"
+            f"}}"
+            f"QListWidget#RecordArchiveList::item:hover {{"
+            f"  background-color: {hover_bg};"
+            f"}}"
+            f"QListWidget#RecordArchiveList::item:selected {{"
+            f"  background-color: {sel_bg};"
+            f"  color: {tokens.text};"
+            f"  border: 1px solid {tokens.primary};"
+            f"}}"
+        )
+
+    def _current_version_str(self) -> str:
+        mgr = self._get_update_manager(create=False)
+        if mgr is not None and getattr(mgr, "current_version", None):
+            return str(mgr.current_version)
+        return str(APP_VERSION)
+
+    def _get_update_manager(self, *, create: bool = True) -> Any:
+        if self._update_manager is not None:
+            return self._update_manager
+        if not create:
+            return None
+        try:
+            from updater.client import UpdateManager
+
+            self._update_manager = UpdateManager(
+                app_root=self._root,
+                current_version=APP_VERSION,
+            )
+            return self._update_manager
+        except Exception:
+            return None
+
+    def _sync_from_settings(self) -> None:
+        self._syncing_controls = True
+        try:
+            tele = False
+            wp_path = ""
+            theme_name = self._tokens.name
+            if self._settings is not None:
+                tele = bool(self._settings.get("enable_telemetry", False))
+                wp_path = str(self._settings.get("optional_wallpaper_path", "") or "")
+                theme_name = str(self._settings.get("theme", self._tokens.name) or self._tokens.name)
+            self.telemetry_switch.setChecked(tele)
+            self.light_theme_btn.setChecked(theme_name != "dark")
+            self.dark_theme_btn.setChecked(theme_name == "dark")
+            self._update_wallpaper_label(wp_path)
+        finally:
+            self._syncing_controls = False
+
+    def _update_wallpaper_label(self, raw_path: str) -> None:
+        cleaned = str(raw_path or "").strip()
+        if cleaned:
+            name = Path(cleaned).name
+            self.wallpaper_status_lbl.setText(f"已启用：{name} (user_data/wallpaper/)")
+            self.clear_wp_btn.setEnabled(True)
+        else:
+            self.wallpaper_status_lbl.setText("未设置（使用默认柔和星辉渐变）")
+            self.clear_wp_btn.setEnabled(False)
+
+    # ------------------------------------------------------------------
+    # Personalization Handlers
+    # ------------------------------------------------------------------
+
+    def _select_theme(self, theme_name: str) -> None:
+        if self._syncing_controls:
+            return
+        norm = "dark" if str(theme_name).lower() == "dark" else "light"
+        self._syncing_controls = True
+        try:
+            self.light_theme_btn.setChecked(norm == "light")
+            self.dark_theme_btn.setChecked(norm == "dark")
+        finally:
+            self._syncing_controls = False
+        if self._settings is not None:
+            try:
+                self._settings.set("theme", norm)
+            except Exception:
+                pass
+        self.theme_changed.emit(norm)
+
+    def _on_telemetry_toggled(self, checked: bool) -> None:
+        if self._syncing_controls:
+            return
+        if self._settings is not None:
+            try:
+                self._settings.set("enable_telemetry", bool(checked))
+            except Exception:
+                pass
+
+    def set_wallpaper_from_path(self, src_path: Path | str) -> str:
+        """Copy chosen image into gitignored ``user_data/wallpaper/`` and emit signal."""
+        src = Path(src_path)
+        if not src.is_file():
+            raise FileNotFoundError(f"Wallpaper image not found: {src}")
+        wp_dir = self._root / "user_data" / "wallpaper"
+        wp_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = re.sub(r"[^\w.\-]", "_", src.name) or "wallpaper.png"
+        dest = wp_dir / safe_name
+        if src.resolve() != dest.resolve():
+            shutil.copy2(src, dest)
+        rel_str = f"user_data/wallpaper/{safe_name}"
+        if self._settings is not None:
+            try:
+                self._settings.set("optional_wallpaper_path", rel_str)
+            except Exception:
+                pass
+        self._update_wallpaper_label(rel_str)
+        self.wallpaper_changed.emit(str(dest))
+        return str(dest)
+
+    def clear_wallpaper(self) -> None:
+        if self._settings is not None:
+            try:
+                self._settings.set("optional_wallpaper_path", "")
+            except Exception:
+                pass
+        self._update_wallpaper_label("")
+        self.wallpaper_changed.emit("")
+
+    def _on_pick_wallpaper_clicked(self) -> None:
+        selected, _ = QFileDialog.getOpenFileName(
+            self,
+            "选择背景壁纸图片",
+            str(self._root),
+            "图片文件 (*.png *.jpg *.jpeg *.webp *.bmp)",
+        )
+        if not selected:
+            return
+        try:
+            self.set_wallpaper_from_path(selected)
+        except Exception as exc:
+            self.wallpaper_status_lbl.setText(f"加载壁纸失败：{exc}")
+
+    # ------------------------------------------------------------------
+    # Independent Delta Auto-Updater Actions
+    # ------------------------------------------------------------------
+
+    def _set_updater_busy(self, busy: bool) -> None:
+        self.check_upd_btn.setEnabled(not busy)
+        self.apply_upd_btn.setEnabled(not busy)
+        self.catalog_upd_btn.setEnabled(not busy)
+
+    def _set_badge(self, label: QLabel, text: str, obj_name: str) -> None:
+        label.setText(text)
+        if label.objectName() != obj_name:
+            label.setObjectName(obj_name)
+            label.style().unpolish(label)
+            label.style().polish(label)
+
+    @staticmethod
+    def _mirror_host_label(url: str) -> str:
+        if not url:
+            return "yukikumo.top 国内加速 / GitHub 回退"
+        host = urllib.parse.urlparse(url).hostname or url
+        if "yukikumo.top" in host:
+            return "yukikumo.top 国内加速 ✓"
+        if "ghfast.top" in host:
+            return "ghfast.top 镜像加速 ✓"
+        if "github.com" in host:
+            return "GitHub 官方源 ✓"
+        return f"镜像源: {host}"
+
+    def _launch_updater_action(self, action: str, *, manifest: Any = None) -> bool:
+        if self._updater_thread is not None and self._updater_thread.isRunning():
+            return False
+        mgr = self._get_update_manager(create=True)
+        if mgr is None:
+            self.upd_status_lbl.setText("热更新模块未安装（updater.client 不可用）")
+            self._set_badge(self.sha_badge, "离线模式", "BadgeMuted")
+            return False
+
+        self._set_updater_busy(True)
+        self.upd_progress.setRange(0, 100)
+        self.upd_progress.setValue(8)
+
+        thread = _UpdaterWorkerThread(mgr, action, manifest=manifest, parent=self)
+        thread.progress_signal.connect(self._on_updater_progress)
+        thread.finished_signal.connect(self._on_updater_finished)
+        thread.error_signal.connect(self._on_updater_error)
+        thread.finished.connect(self._on_updater_thread_cleanup)
+        self._updater_thread = thread
+        thread.start()
+        return True
+
+    def check_for_updates(self) -> bool:
+        self.upd_status_lbl.setText("正在检查远程更新清单...")
+        return self._launch_updater_action("check")
+
+    def apply_delta_update(self) -> bool:
+        self.upd_status_lbl.setText("正在准备增量热更新...")
+        return self._launch_updater_action("apply", manifest=self._pending_manifest)
+
+    def update_catalog_only(self) -> bool:
+        self.upd_status_lbl.setText("正在同步角色与秘纹底表...")
+        return self._launch_updater_action("catalog")
+
+    def wait_for_updater(self, timeout_ms: int = 1500) -> bool:
+        thread = self._updater_thread
+        if thread is None:
+            return True
+        try:
+            if thread.isRunning():
+                return thread.wait(max(0, int(timeout_ms)))
+        except RuntimeError:
+            return True
+        return True
+
+    def _on_updater_progress(self, done: int, total: int, msg: str) -> None:
+        tot = max(1, int(total))
+        self.upd_progress.setRange(0, tot)
+        self.upd_progress.setValue(min(tot, max(0, int(done))))
+        if msg:
+            self.upd_status_lbl.setText(msg)
+
+    def _on_updater_finished(self, action: str, result: Any) -> None:
+        self._set_updater_busy(False)
+        if action == "check":
+            ok = bool(getattr(result, "ok", False))
+            if not ok:
+                self.upd_progress.setValue(0)
+                self.upd_status_lbl.setText(f"检查更新失败：{getattr(result, 'error', '网络异常')}")
+                self._set_badge(self.sha_badge, "检查失败", "BadgeDanger")
+                return
+
+            self.upd_progress.setRange(0, 100)
+            self.upd_progress.setValue(100)
+            active_mirror = str(getattr(result, "active_mirror", "") or "")
+            self.mirror_badge.setText(self._mirror_host_label(active_mirror))
+
+            if getattr(result, "update_available", False):
+                self._pending_manifest = getattr(result, "manifest", None)
+                remote_v = str(getattr(result, "remote_version", ""))
+                size_kb = max(1.0, float(getattr(result, "delta_size", 0) or 0) / 1024.0)
+                if getattr(result, "requires_full_runtime", False):
+                    self.upd_status_lbl.setText(
+                        f"发现新版本 v{remote_v}，需升级基础运行环境（请下载完整便携包）"
+                    )
+                    self._set_badge(self.sha_badge, "需完整包", "BadgeGold")
+                else:
+                    notes = str(getattr(result, "release_notes", "") or "").strip()
+                    note_tail = f" · {notes[:60]}" if notes else ""
+                    self.upd_status_lbl.setText(
+                        f"发现新版本 v{remote_v}（增量包 {size_kb:.1f} KB）{note_tail} · 点击「一键热更新」应用"
+                    )
+                    self._set_badge(self.sha_badge, "待校验应用", "BadgeGold")
+            else:
+                self._pending_manifest = None
+                self.upd_status_lbl.setText(
+                    f"已是最新版本 v{getattr(result, 'current_version', self._current_version_str())}"
+                )
+                self._set_badge(self.sha_badge, "已是最新 ✓", "BadgeSuccess")
+
+        elif action == "apply":
+            ok = bool(getattr(result, "ok", False))
+            if ok:
+                new_v = str(getattr(result, "new_version", ""))
+                cnt = len(getattr(result, "applied_files", []) or [])
+                self._pending_manifest = None
+                self.upd_progress.setRange(0, 100)
+                self.upd_progress.setValue(100)
+                self.version_badge.setText(f"v{new_v}")
+                self._set_badge(self.sha_badge, "SHA-256 校验通过 ✓", "BadgeSuccess")
+                self.upd_status_lbl.setText(
+                    f"热更新成功：已升级至 v{new_v}（更新 {cnt} 个文件），重启应用即可生效。"
+                )
+            else:
+                rolled = bool(getattr(result, "rolled_back", False))
+                self.upd_progress.setValue(0)
+                badge_txt = "校验失败 · 已自动回滚" if rolled else "热更新失败"
+                self._set_badge(self.sha_badge, badge_txt, "BadgeDanger")
+                self.upd_status_lbl.setText(str(getattr(result, "error", "增量更新失败")))
+
+        elif action == "catalog":
+            ok = bool(getattr(result, "ok", False))
+            if ok:
+                self.upd_progress.setRange(0, 100)
+                self.upd_progress.setValue(100)
+                self._set_badge(self.sha_badge, "底表已同步 ✓", "BadgeSuccess")
+                self.upd_status_lbl.setText(str(getattr(result, "message", "角色与秘纹底表已更新")))
+            else:
+                self.upd_progress.setValue(0)
+                self._set_badge(self.sha_badge, "底表更新失败", "BadgeDanger")
+                self.upd_status_lbl.setText(str(getattr(result, "error", "卡池底表同步失败")))
+
+    def _on_updater_error(self, _action: str, err: str) -> None:
+        self._set_updater_busy(False)
+        self.upd_progress.setValue(0)
+        self._set_badge(self.sha_badge, "更新异常", "BadgeDanger")
+        self.upd_status_lbl.setText(f"更新任务异常：{err}")
+
+    def _on_updater_thread_cleanup(self) -> None:
+        thread = self._updater_thread
+        self._updater_thread = None
+        if thread is not None:
+            thread.deleteLater()
+
+    # ------------------------------------------------------------------
+    # Local Records Archive Handlers
+    # ------------------------------------------------------------------
+
+    def refresh_records(self) -> list[RunRecordEntry]:
+        self._all_records = scan_local_records(self._root)
+        self._apply_record_filters()
+        return list(self._all_records)
+
+    def _apply_record_filters(self, *_args) -> None:
+        query = self.search_input.text().strip().lower()
+        rainbow_only = self.rainbow_only_btn.isChecked()
+
+        filtered: list[RunRecordEntry] = []
+        for entry in self._all_records:
+            if rainbow_only and not entry.is_rainbow:
+                continue
+            if query:
+                haystack = f"{entry.title}\n{entry.summary_line}\n{entry.full_text}".lower()
+                if query not in haystack:
+                    continue
+            filtered.append(entry)
+
+        self._filtered_records = filtered
+        self.record_list.blockSignals(True)
+        try:
+            self.record_list.clear()
+            for entry in filtered:
+                item = QListWidgetItem(f"{entry.title}\n{entry.summary_line}")
+                if entry.is_rainbow:
+                    item.setForeground(QColor(self._tokens.gold))
+                self.record_list.addItem(item)
+        finally:
+            self.record_list.blockSignals(False)
+
+        total_n = len(self._all_records)
+        shown_n = len(filtered)
+        badge_txt = f"共 {total_n} 条" if shown_n == total_n else f"筛选 {shown_n} / {total_n} 条"
+        self.record_count_badge.setText(badge_txt)
+
+        if filtered:
+            self.record_list.setCurrentRow(0)
+            self._on_record_selected(0)
+        else:
+            self.copy_summary_btn.setEnabled(False)
+            self.preview_title_lbl.setText("暂无匹配的通关纪录")
+            if total_n == 0:
+                self.record_preview.setPlainText(
+                    "暂无本地通关纪录。\n\n"
+                    "完成一局 20 层星塔结算后，AutoTowerEX 会自动将评级、潜能、音符与 6 协奏摘要"
+                    "保存至 logs/auto_tower_ex/ 或 user_data/records/，点击右上角「刷新」即可查看。"
+                )
+            else:
+                self.record_preview.setPlainText("当前筛选条件下没有匹配的通关纪录，可清空搜索关键词重试。")
+
+    def _on_record_selected(self, row: int) -> None:
+        if not (0 <= row < len(self._filtered_records)):
+            self.copy_summary_btn.setEnabled(False)
+            return
+        entry = self._filtered_records[row]
+        self.preview_title_lbl.setText(f"{entry.title}  ({entry.timestamp})")
+        self.record_preview.setPlainText(entry.full_text)
+        self.copy_summary_btn.setEnabled(True)
+
+    def build_selected_summary(self) -> str:
+        row = self.record_list.currentRow()
+        if not (0 <= row < len(self._filtered_records)):
+            return ""
+        entry = self._filtered_records[row]
+        lines = [ln.strip() for ln in entry.full_text.splitlines() if ln.strip()]
+        highlights = [
+            ln
+            for ln in lines
+            if ln.startswith(("[", "【主秘纹】", "【毕业统计】", "【潜能改档估算】", "【音符改档估算】"))
+        ]
+        if highlights:
+            return "\n".join(highlights)
+        return f"{entry.title} ({entry.summary_line})"
+
+    def copy_selected_summary(self) -> str:
+        summary = self.build_selected_summary()
+        if not summary:
+            return ""
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(summary)
+        self.copy_summary_btn.setText("已复制 ✓")
+        QTimer.singleShot(1400, lambda: self.copy_summary_btn.setText("复制摘要"))
+        return summary
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self.wait_for_updater(1500)
+        super().closeEvent(event)

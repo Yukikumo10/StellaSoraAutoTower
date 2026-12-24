@@ -198,7 +198,7 @@ def verify_isolation() -> list[str]:
     offenders: list[str] = []
     for name, mod in list(sys.modules.items()):
         mod_file = getattr(mod, "__file__", None)
-        if not mod_file:
+        if not mod_file or not os.path.isabs(str(mod_file)):
             continue
         norm_file = os.path.normcase(os.path.abspath(str(mod_file)))
         if norm_file.startswith(root_norm):

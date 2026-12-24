@@ -1,0 +1,611 @@
+"""Headless PySide6 GUI test suite for AutoTowerEX Studio.
+
+Verifies:
+  1. Custom QPainter widgets paint cleanly in both Light and Dark themes.
+  2. SimPage runs real CRN paired ablation inside an isolated child QProcess
+     without freezing Qt or mutating in-process ``Universal650State``.
+  3. RecordsPage parses local records, filters rainbow runs, toggles theme &
+     telemetry safely, manages local wallpapers, and wires async updater checks.
+  4. Full MainWindow smoke test switches across all 4 pages in both themes.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+# Ensure headless execution works cleanly on CI/desktop without stealing focus
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+import pytest
+from PySide6.QtCore import QEventLoop, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtWidgets import QApplication, QWidget
+
+from gui.contracts import DARK_TOKENS, LIGHT_TOKENS, ThemeTokens
+from gui.pages.records_page import RecordsPage, scan_local_records
+from gui.pages.sim_page import SimPage
+from gui.settings_store import SettingsStore
+from gui.widgets.charts import (
+    GroupedBarChartWidget,
+    StarLogoWidget,
+    ThinProgressBar,
+    ToggleSwitch,
+)
+
+
+@pytest.fixture(scope="session")
+def qapp() -> QApplication:
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication(["pytest-gui"])
+    return app
+
+
+def _render_widget_to_pixmap(widget: QWidget, size: QSize | None = None) -> QPixmap:
+    if size is not None:
+        widget.resize(size)
+    else:
+        hint = widget.sizeHint()
+        widget.resize(max(hint.width(), 40), max(hint.height(), 24))
+    pixmap = QPixmap(widget.size())
+    pixmap.fill(Qt.GlobalColor.transparent)
+    widget.render(pixmap)
+    return pixmap
+
+
+def _count_non_transparent_pixels(pixmap: QPixmap) -> int:
+    img = pixmap.toImage().convertToFormat(QImage.Format.Format_ARGB32)
+    w, h = img.width(), img.height()
+    count = 0
+    step_x = max(1, w // 48)
+    step_y = max(1, h // 48)
+    for y in range(0, h, step_y):
+        for x in range(0, w, step_x):
+            if QColor.fromRgba(img.pixel(x, y)).alpha() > 0:
+                count += 1
+    return count
+
+
+def _wait_for_signal(signal, timeout_ms: int = 20000) -> tuple[bool, list[tuple[Any, ...]]]:
+    received: list[tuple[Any, ...]] = []
+    loop = QEventLoop()
+    timer = QTimer()
+    timer.setSingleShot(True)
+
+    def _on_signal(*args):
+        received.append(args)
+        if loop.isRunning():
+            loop.quit()
+
+    def _on_timeout():
+        if loop.isRunning():
+            loop.quit()
+
+    signal.connect(_on_signal)
+    timer.timeout.connect(_on_timeout)
+    timer.start(timeout_ms)
+    loop.exec()
+    timer.stop()
+    try:
+        signal.disconnect(_on_signal)
+    except Exception:
+        pass
+    return bool(received), received
+
+
+# ---------------------------------------------------------------------------
+# 1. Custom QPainter Widgets (Light & Dark Themes)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tokens", [LIGHT_TOKENS, DARK_TOKENS], ids=["light", "dark"])
+def test_custom_qpainter_widgets_render_both_themes(qapp: QApplication, tokens: ThemeTokens) -> None:
+    logo = StarLogoWidget(size=28)
+    logo.apply_theme(tokens)
+    pm_logo = _render_widget_to_pixmap(logo, QSize(28, 28))
+    assert not pm_logo.isNull()
+    assert _count_non_transparent_pixels(pm_logo) > 20
+
+    sw = ToggleSwitch(checked=False)
+    sw.apply_theme(tokens)
+    pm_off = _render_widget_to_pixmap(sw, QSize(44, 24))
+    assert _count_non_transparent_pixels(pm_off) > 50
+
+    toggled_events: list[bool] = []
+    sw.toggled.connect(toggled_events.append)
+    sw.setChecked(True)
+    assert sw.isChecked() is True
+    assert toggled_events == [True]
+    pm_on = _render_widget_to_pixmap(sw, QSize(44, 24))
+    assert _count_non_transparent_pixels(pm_on) > 50
+    assert pm_on.toImage() != pm_off.toImage()
+
+    bar = ThinProgressBar()
+    bar.apply_theme(tokens)
+    bar.set_accent_color(tokens.gold)
+    bar.set_progress(18, 24)
+    assert 0.74 <= bar.ratio() <= 0.76
+    pm_bar = _render_widget_to_pixmap(bar, QSize(180, 8))
+    assert _count_non_transparent_pixels(pm_bar) > 20
+
+    chart = GroupedBarChartWidget()
+    chart.apply_theme(tokens)
+    sample_base = {
+        "<8.0k": {"count": 4, "rate": 0.04},
+        "8.0-8.5k": {"count": 12, "rate": 0.12},
+        "8.5-9.0k": {"count": 18, "rate": 0.18},
+        "9.0-9.5k": {"count": 36, "rate": 0.36},
+        "9.5-10k": {"count": 22, "rate": 0.22},
+        "10k+": {"count": 8, "rate": 0.08},
+    }
+    sample_cand = {
+        "<8.0k": {"count": 2, "rate": 0.02},
+        "8.0-8.5k": {"count": 8, "rate": 0.08},
+        "8.5-9.0k": {"count": 15, "rate": 0.15},
+        "9.0-9.5k": {"count": 35, "rate": 0.35},
+        "9.5-10k": {"count": 28, "rate": 0.28},
+        "10k+": {"count": 12, "rate": 0.12},
+    }
+    chart.set_data(sample_base, sample_cand, is_preview=False)
+    pm_chart = _render_widget_to_pixmap(chart, QSize(560, 260))
+    assert not pm_chart.isNull()
+    assert _count_non_transparent_pixels(pm_chart) > 200
+    assert "9,000" in chart.format_bin_tooltip(3)
+
+    # Empty histogram should never crash
+    chart.set_data({}, {})
+    pm_empty = _render_widget_to_pixmap(chart, QSize(560, 260))
+    assert not pm_empty.isNull()
+
+
+def test_widget_positional_parent_compatibility(qapp: QApplication) -> None:
+    """Verify LaunchPage/MainWindow constructor patterns work seamlessly."""
+    host = QWidget()
+    bar = ThinProgressBar(host)
+    assert bar.parent() is host
+    bar.set_accent_color("#38BDF8")
+    bar.set_progress(12, 24)
+    assert abs(bar.ratio() - 0.5) < 0.02
+
+    sw = ToggleSwitch(host)
+    assert sw.parent() is host
+    assert sw.isChecked() is False
+
+    logo = StarLogoWidget(size=30, parent=host)
+    assert logo.parent() is host
+    assert logo.width() == 30
+
+
+# ---------------------------------------------------------------------------
+# 2. SimPage & Isolated Subprocess CRN Ablation
+# ---------------------------------------------------------------------------
+
+
+def test_sim_page_subprocess_crn_ablation_and_isolation(qapp: QApplication, tmp_path: Path) -> None:
+    # Bootstrap in-process Universal650State and write unmistakable sentinel values
+    from sim.adapter import bootstrap_auto_tower_ex
+
+    bootstrap_auto_tower_ex()
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
+
+    orig_share = Universal650State.share_code
+    orig_completed = Universal650State.completed_runs
+    Universal650State.share_code = "__LIVE_IN_PROCESS_SENTINEL__"
+    Universal650State.completed_runs = 777
+
+    page = SimPage(settings_store=None, tokens=DARK_TOKENS, project_root=PROJECT_ROOT)
+    try:
+        # Calibration profile loaded dynamically on startup
+        assert "160" in page.fit_lbl.text() or "实机" in page.fit_lbl.text()
+
+        # Sync preset & toggle a rule so ablation compares full production vs disabled rule
+        page.set_preset("water_553", forbidden=("拼刃横扫",), lang="cn")
+        page.sw_12f.setChecked(False)
+
+        progress_ticks: list[tuple[int, int]] = []
+        summaries: list[dict[str, Any]] = []
+        page._runner.progress.connect(lambda d, t: progress_ticks.append((d, t)))
+        page.summary_updated.connect(summaries.append)
+
+        started = page.start_simulation(n_runs=20, seed=42, workers=1)
+        assert started is True
+        assert page.is_running() is True
+
+        ok, _ = _wait_for_signal(page.summary_updated, timeout_ms=30000)
+        assert ok is True, f"SimPage subprocess did not finish cleanly: {page.status_lbl.text()}"
+        assert page.is_running() is False
+        assert len(progress_ticks) >= 2
+        assert len(summaries) == 1
+
+        summary = summaries[0]
+        for key in ("rainbow_rate", "core_grad_rate", "grad_per_hour", "preset_name"):
+            assert key in summary
+        assert 0.0 <= summary["rainbow_rate"] <= 1.0
+        assert 0.0 <= summary["core_grad_rate"] <= 1.0
+        assert summary["grad_per_hour"] >= 0.0
+
+        res = page.last_result()
+        assert isinstance(res, dict)
+        assert res["n_runs"] == 20
+        assert "baseline" in res and "candidate" in res
+        assert "calibration_fit" in res
+        assert "实机拟合误差" in page.fit_lbl.text() or "PASS" in page.fit_lbl.text()
+
+        # Critical invariant: in-process Universal650State was NEVER touched by subprocess!
+        assert Universal650State.share_code == "__LIVE_IN_PROCESS_SENTINEL__"
+        assert Universal650State.completed_runs == 777
+
+        # Verify report export (.md and .json)
+        md_out = page.export_report_to(tmp_path / "sim_report.md")
+        json_out = page.export_report_to(tmp_path / "sim_report.json")
+        assert md_out.is_file() and "CRN" in md_out.read_text(encoding="utf-8")
+        assert json_out.is_file() and '"n_runs": 20' in json_out.read_text(encoding="utf-8")
+
+        # Theme switch + render check
+        page.apply_theme(LIGHT_TOKENS)
+        pm = _render_widget_to_pixmap(page, QSize(1020, 660))
+        assert _count_non_transparent_pixels(pm) > 200
+    finally:
+        page.cancel_simulation()
+        Universal650State.share_code = orig_share
+        Universal650State.completed_runs = orig_completed
+
+
+def test_sim_page_cancel_and_custom_preset(qapp: QApplication) -> None:
+    page = SimPage(settings_store=None, tokens=LIGHT_TOKENS, project_root=PROJECT_ROOT)
+    try:
+        custom_code = "AAAAogAAAHMAAABrzbADZYbJgAAMAGwIABAA"
+        page.set_preset(custom_code, forbidden=(), lang="cn")
+        # Matches built-in light_721 cleanly
+        assert page._active_code == "light_721"
+
+        # Non-builtin synthetic code label fallback
+        page.set_preset("CUSTOM_CODE_XYZ", forbidden=("测试禁用",), lang="tw")
+        assert "自定义预设" in page.preset_combo.currentText()
+
+        # Start a larger run and cancel cleanly
+        page.set_preset("light_721")
+        assert page.start_simulation(n_runs=5000, seed=7, workers=1) is True
+        cancelled_seen: list[bool] = []
+        page._runner.cancelled.connect(lambda: cancelled_seen.append(True))
+        QTimer.singleShot(120, page.cancel_simulation)
+        ok, _ = _wait_for_signal(page._runner.cancelled, timeout_ms=8000)
+        assert ok is True and cancelled_seen == [True]
+        assert page.is_running() is False
+    finally:
+        page.cancel_simulation()
+
+
+# ---------------------------------------------------------------------------
+# 3. RecordsPage (Archive, Filters, Theme/Telemetry/Wallpaper, Async Updater)
+# ---------------------------------------------------------------------------
+
+
+SAMPLE_RECORDS_TEXT = """========================================================================
+[2026-12-25 11:20:05] 第 1 条完整纪录 (早退 2 次) | 队伍: 尘沙源初+火垂+缇莉娅 (光) | Lv.32 | 9480分 | 总抓 81
+【主秘纹】指引前路的启明星 / 波光漫游 / 星之所向
+【潜能】
+  尘沙源初 (36抓): 核心(星轨充能, 破晓残响) | 秘法增幅 Lv.6, 极光连携 Lv.6
+【音符】(共 194 枚)
+  光之音:72 | 技巧之音:48 | 绝招之音:44 | 暴发之音:30
+【协奏】
+  底表核对(19级): 协奏A Lv.4 | 协奏B Lv.3
+【毕业统计】本局毕业后保留预设备选=2级 | 任务内开齐=1/3 | 可毕业=1/3
+========================================================================
+[2026-12-25 10:05:12] 第 2 条完整纪录 (早退 0 次) | 队伍: 艾蕾+薇洛盛夏+多娜 (水) | Lv.28 | 8120分 | 总抓 72
+【主秘纹】飞越青空 / 睡前童话 / 浮光掠影
+【潜能】
+  艾蕾 (28抓): 核心(海潮之核) | 激流 Lv.5
+【音符】(共 162 枚)
+  水之音:58 | 强攻之音:40
+【协奏】
+  底表核对(14级): 协奏C Lv.2
+========================================================================
+"""
+
+
+@dataclass
+class _FakeCheckResult:
+    ok: bool = True
+    current_version: str = "2.0.0"
+    remote_version: str = "2.1.0"
+    update_available: bool = True
+    compatible: bool = True
+    requires_full_runtime: bool = False
+    manifest: Any = field(default_factory=lambda: {"version": "2.1.0"})
+    active_mirror: str = "https://logs.yukikumo.top/releases/latest/download/manifest.json"
+    delta_size: int = 512 * 1024
+    release_notes: str = "优化离线模拟与界面细节"
+    error: str = ""
+
+
+@dataclass
+class _FakeApplyResult:
+    ok: bool = True
+    previous_version: str = "2.0.0"
+    new_version: str = "2.1.0"
+    applied_files: list[str] = field(default_factory=lambda: ["gui/pages/sim_page.py"])
+    removed_files: list[str] = field(default_factory=list)
+    rolled_back: bool = False
+    active_mirror: str = "https://logs.yukikumo.top/releases/latest/download/AutoTowerEX-delta-v2.1.0.zip"
+    delta_sha256: str = "a" * 64
+    error: str = ""
+    needs_restart: bool = True
+
+
+class _FakeUpdateManager:
+    current_version = "2.0.0"
+
+    def check_for_updates(self, timeout: float = 8.0) -> _FakeCheckResult:
+        return _FakeCheckResult()
+
+    def download_and_apply_delta(self, manifest: Any, progress_cb=None, timeout: float = 25.0) -> _FakeApplyResult:
+        if progress_cb is not None:
+            progress_cb(50, 100, "正在校验压缩包 SHA-256...")
+            progress_cb(100, 100, "热更新完成")
+        self.current_version = "2.1.0"
+        return _FakeApplyResult()
+
+    def update_catalog_only(self, progress_cb=None) -> Any:
+        if progress_cb is not None:
+            progress_cb(5, 5, "底表同步完成")
+
+        @dataclass
+        class _CatRes:
+            ok: bool = True
+            message: str = "底表同步完成：共 42 位旅人"
+            error: str = ""
+
+        return _CatRes()
+
+
+def test_records_page_empty_and_populated_flows(qapp: QApplication, tmp_path: Path) -> None:
+    store = SettingsStore(project_root=tmp_path)
+    fake_mgr = _FakeUpdateManager()
+    page = RecordsPage(
+        settings_store=store,
+        tokens=LIGHT_TOKENS,
+        project_root=tmp_path,
+        update_manager=fake_mgr,
+    )
+
+    # Empty state loads cleanly
+    assert page.record_list.count() == 0
+    assert page.telemetry_switch.isChecked() is False  # Default OFF, zero PII
+    assert "暂无本地通关纪录" in page.record_preview.toPlainText()
+
+    # Write sample multi-record archive under user_data/records/
+    rec_dir = tmp_path / "user_data" / "records"
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    (rec_dir / "tower8_summary.txt").write_text(SAMPLE_RECORDS_TEXT, encoding="utf-8")
+
+    entries = page.refresh_records()
+    assert len(entries) == 2
+    assert page.record_list.count() == 2
+    assert entries[0].is_rainbow is True
+    assert entries[0].score == 9480
+    assert entries[1].is_rainbow is False
+
+    # Rainbow filter Lv.31+
+    page.rainbow_only_btn.setChecked(True)
+    assert page.record_list.count() == 1
+    assert "尘沙源初" in page.record_preview.toPlainText()
+
+    # Copy summary
+    summary_txt = page.copy_selected_summary()
+    assert "9480分" in summary_txt
+
+    # Search filter
+    page.rainbow_only_btn.setChecked(False)
+    page.search_input.setText("艾蕾")
+    assert page.record_list.count() == 1
+    assert "8120分" in page.record_preview.toPlainText()
+    page.search_input.clear()
+    assert page.record_list.count() == 2
+
+    # Theme & telemetry toggles
+    themes_seen: list[str] = []
+    page.theme_changed.connect(themes_seen.append)
+    page.dark_theme_btn.click()
+    assert themes_seen == ["dark"]
+    assert store.theme == "dark"
+
+    page.telemetry_switch.setChecked(True)
+    assert store.enable_telemetry is True
+    page.telemetry_switch.setChecked(False)
+    assert store.enable_telemetry is False
+
+    # Wallpaper copy & clear
+    sample_png = tmp_path / "source_bg.png"
+    img = QImage(32, 32, QImage.Format.Format_ARGB32)
+    img.fill(QColor("#38BDF8"))
+    assert img.save(str(sample_png), "PNG")
+
+    wp_events: list[str] = []
+    page.wallpaper_changed.connect(wp_events.append)
+    saved_wp = page.set_wallpaper_from_path(sample_png)
+    assert Path(saved_wp).is_file()
+    assert Path(saved_wp).parent == (tmp_path / "user_data" / "wallpaper")
+    assert wp_events[-1] == saved_wp
+    assert store.optional_wallpaper_path == "user_data/wallpaper/source_bg.png"
+
+    page.clear_wallpaper()
+    assert wp_events[-1] == ""
+    assert store.optional_wallpaper_path == ""
+
+    # Async updater check & apply via QThread
+    assert page.check_for_updates() is True
+    assert page.wait_for_updater(5000) is True
+    qapp.processEvents()
+    assert "2.1.0" in page.upd_status_lbl.text()
+    assert "yukikumo.top" in page.mirror_badge.text()
+
+    assert page.apply_delta_update() is True
+    assert page.wait_for_updater(5000) is True
+    qapp.processEvents()
+    assert "v2.1.0" in page.version_badge.text()
+    assert "SHA-256" in page.sha_badge.text()
+
+    # Render cleanly in both themes
+    for tok in (LIGHT_TOKENS, DARK_TOKENS):
+        page.apply_theme(tok)
+        pm = _render_widget_to_pixmap(page, QSize(1020, 680))
+        assert _count_non_transparent_pixels(pm) > 200
+
+
+def test_scan_local_records_ignores_plain_debug_logs(tmp_path: Path) -> None:
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    (logs_dir / "debug_noise.log").write_text(
+        "2026-12-25 02:35:04|DEBUG|utils.dev_config|-|agent配置文件不存在\n" * 10,
+        encoding="utf-8",
+    )
+    assert scan_local_records(tmp_path) == []
+
+
+def test_scan_local_records_finds_default_auto_tower_ex_log_path(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """Regression for BUG-P2-2: default production path logs/auto_tower_ex/爬塔纪录日志.txt must load."""
+    default_dir = tmp_path / "logs" / "auto_tower_ex"
+    default_dir.mkdir(parents=True, exist_ok=True)
+    default_log = default_dir / "爬塔纪录日志.txt"
+    default_log.write_text(SAMPLE_RECORDS_TEXT, encoding="utf-8")
+    # Ensure non-text checkpoint/trace files in the same directory are ignored cleanly
+    (default_dir / "u650_checkpoint.json").write_text('{"in_progress": false}', encoding="utf-8")
+
+    entries = scan_local_records(tmp_path)
+    assert len(entries) == 2
+    assert entries[0].score == 9480
+    assert entries[0].is_rainbow is True
+    assert Path(entries[0].source_path) == default_log
+
+    page = RecordsPage(settings_store=None, tokens=LIGHT_TOKENS, project_root=tmp_path)
+    assert page.record_list.count() == 2
+    assert "尘沙源初" in page.record_preview.toPlainText()
+
+
+# ---------------------------------------------------------------------------
+# 4. Full MainWindow Smoke Test (All 4 Pages × Both Themes)
+# ---------------------------------------------------------------------------
+
+
+def test_main_window_full_smoke_all_pages_both_themes(qapp: QApplication, tmp_path: Path) -> None:
+    from gui.main_window import MainWindow
+
+    store = SettingsStore(project_root=tmp_path)
+    win = MainWindow(
+        settings_store=store,
+        initial_theme="light",
+        initial_page="launch",
+        persist_theme_override=False,
+    )
+    try:
+        # Verify real SimPage and RecordsPage (not placeholders) are mounted
+        assert isinstance(win.sim_page, SimPage)
+        assert isinstance(win.records_page, RecordsPage)
+
+        for theme_name in ("light", "dark"):
+            win.set_theme(theme_name)
+            for page_key in ("launch", "live", "sim", "records"):
+                win.switch_page(page_key)
+                qapp.processEvents()
+                assert win.current_page_key() == page_key
+                pm = _render_widget_to_pixmap(win, QSize(1280, 720))
+                assert not pm.isNull()
+                assert _count_non_transparent_pixels(pm) > 500
+
+        # Cross-page signal integration check: RecordsPage theme switch updates MainWindow
+        win.records_page.light_theme_btn.click()
+        qapp.processEvents()
+        assert win._tokens.name == "light"
+    finally:
+        win.close()
+        qapp.processEvents()
+
+
+def test_launch_page_custom_adb_target_persists_after_refresh(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """Regression for BUG-P2-3: typing custom ADB address after refresh_windows must persist."""
+    from gui.pages.launch_page import LaunchPage
+
+    class _StubEngine:
+        def discover_windows(self):
+            return [{"window_name": "StellaSora", "hwnd": 0x1234}]
+
+        def discover_adb_devices(self):
+            return []
+
+    store = SettingsStore(project_root=tmp_path)
+    lp = LaunchPage(settings_store=store, engine=_StubEngine(), tokens=LIGHT_TOKENS)
+    lp.refresh_windows()
+    # Initially auto-selected discovered window HWND
+    assert store.get("hwnd_or_addr") == str(0x1234)
+
+    # Typing a custom ADB address must save the typed text, NOT overwrite with stale itemData(0)
+    lp._target_combo.setCurrentText("127.0.0.1:16384")
+    qapp.processEvents()
+    assert store.get("hwnd_or_addr") == "127.0.0.1:16384"
+
+    # Re-selecting the actual discovered dropdown label restores its itemData cleanly
+    lp._target_combo.setCurrentText(lp._target_combo.itemText(0))
+    qapp.processEvents()
+    assert store.get("hwnd_or_addr") == str(0x1234)
+
+
+def test_main_window_close_event_cancels_sim_and_joins_updater(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """Regression for BUG-P2-4: MainWindow.closeEvent cancels SimPage QProcess & joins RecordsPage QThread."""
+    import time
+
+    from gui.main_window import MainWindow
+
+    class _SlowCheckManager(_FakeUpdateManager):
+        def __init__(self) -> None:
+            self.finished_flag = False
+
+        def check_for_updates(self, timeout: float = 8.0) -> _FakeCheckResult:
+            time.sleep(0.15)
+            self.finished_flag = True
+            return _FakeCheckResult()
+
+    store = SettingsStore(project_root=tmp_path)
+    win = MainWindow(
+        settings_store=store,
+        initial_theme="dark",
+        initial_page="sim",
+        persist_theme_override=False,
+    )
+    slow_mgr = _SlowCheckManager()
+    win.records_page._update_manager = slow_mgr
+
+    try:
+        assert win.sim_page.start_simulation(n_runs=5000, seed=11, workers=1) is True
+        assert win.sim_page.is_running() is True
+        assert win.records_page.check_for_updates() is True
+        upd_thread = win.records_page._updater_thread
+        assert upd_thread is not None
+
+        win.close()
+        qapp.processEvents()
+
+        assert win.sim_page.is_running() is False
+        assert slow_mgr.finished_flag is True
+        try:
+            assert upd_thread.isRunning() is False
+        except RuntimeError:
+            pass  # Already deleted via deleteLater after finishing cleanly
+    finally:
+        win.sim_page.cancel_simulation()
+        win.records_page.wait_for_updater(1500)
+        qapp.processEvents()

@@ -28,8 +28,25 @@ from sim.data_loader import (
 )
 from sim.world_model import (
     DEFAULT_CALIBRATION_PROFILE,
+    R4_DRINK_PRICES,
+    R4_ENHANCE_PRICES,
+    R4_EVENT_105_TIER_PROBS,
+    R4_EVENT_105_TIER_SHARES,
+    R4_EVENT_105_WIN_PROB,
+    R4_EVENT_WEIGHTS,
+    R4_INITIAL_POOL_LENGTHS,
+    R4_REPEATABLE_EVENTS,
+    R4_ROUTE,
     Tower8WorldModel,
     load_calibration_profile,
+    ordinary_old_probability,
+    r4_enhance_prob,
+    r4_extra_event_prob,
+    r4_quality_count,
+    r4_role_weight,
+    r4_sample_note_allocation,
+    r4_scratch_prob,
+    r4_shop_shelf_counts,
     solve_optimal_potential_edit,
 )
 
@@ -127,10 +144,13 @@ def test_server_side_invariants_plus3_cap_kind_cap_enhance_and_19_exp_draws():
     assert all(r.plus3_offered_after_cap == 0 for r in light_runs)
     assert all(r.cap_violation_offers == 0 for r in light_runs)
     assert all(r.enhance_plus2_procs <= 5 for r in light_runs)
-    # Runs with >= 13 enhances must hit exactly 5 +2 procs
+    # Under R4 exact (g, f) enhance pity (3/10->6/10->9/10->10/10), >=13 enhances
+    # hits 5/5 in ~93% of runs and 4/5 in ~7% (matching real 25/28 5/5 + 3/28 4/5)
     full_enh_runs = [r for r in light_runs if r.total_enhances >= 13]
     assert full_enh_runs, "Expected completed runs to reach >= 13 enhances"
-    assert all(r.enhance_plus2_procs == 5 for r in full_enh_runs)
+    assert all(4 <= r.enhance_plus2_procs <= 5 for r in full_enh_runs)
+    assert any(r.enhance_plus2_procs == 5 for r in full_enh_runs)
+    assert (sum(r.enhance_plus2_procs for r in full_enh_runs) / len(full_enh_runs)) >= 4.7
     # Hypercarry 7/2/1 must actually trigger 3-slot padding events and open all 7 main cores in some runs
     assert sum(r.padding_events for r in light_runs) > 0
     assert any(r.main_opened == 7 for r in light_runs)
@@ -313,8 +333,110 @@ def test_calibration_profile_integration_and_rare_pool_split():
         res_w = run_benchmark("water_553", n_runs=250, seed=42, calibration_profile=profile)
         fit = evaluate_calibration_fit(res_w, profile)
         assert fit.compared_count >= 10
+        assert fit.fail_count == 0, f"Expected 0 FAIL metrics on Water 5/5/3 after R4 alignment, got: {fit}"
         assert fit.pass_count >= 9, f"Expected >=9 PASS metrics on Water 5/5/3, got: {fit}"
-        assert fit.mean_abs_rel_err_pct is not None and fit.mean_abs_rel_err_pct <= 8.0
+        assert fit.mean_abs_rel_err_pct is not None and fit.mean_abs_rel_err_pct <= 5.5
+
+
+def test_r4_exact_state_space_kernels():
+    import random
+    from fractions import Fraction
+
+    # 1) Exact R4_ROUTE composition: 14 BATTLE, 6 CORE + 13 DRAW = 19 TeamExp, 3 EVENT, 5 EXTRA, 4 SHOP
+    kinds = [k for k, _, _ in R4_ROUTE]
+    assert len(R4_ROUTE) == 45
+    assert kinds.count("BATTLE") == 14
+    assert kinds.count("CORE") == 6
+    assert kinds.count("DRAW") == 13
+    assert kinds.count("CORE") + kinds.count("DRAW") == 19
+    assert kinds.count("EVENT") == 3
+    assert kinds.count("EXTRA") == 5
+    assert kinds.count("SHOP") == 4
+    assert sum(arg for k, _, arg in R4_ROUTE if k == "BATTLE") == 4180
+    assert R4_INITIAL_POOL_LENGTHS == (3, 9, 3, 9, 3, 9)
+    assert R4_ENHANCE_PRICES == (60, 120, 180, 260, 340, 540, 740)
+    assert R4_DRINK_PRICES == (100, 160, 200)
+
+    # 2) Exact R4 EVENT_DATA weights & Event 105 stationary 200/389 identity
+    assert sum(R4_EVENT_WEIGHTS.values()) == 382
+    assert R4_EVENT_WEIGHTS[105] == 0
+    assert R4_EVENT_WEIGHTS[103] == 60
+    assert R4_EVENT_WEIGHTS[117] == 60
+    assert R4_EVENT_WEIGHTS[107] == 40
+    assert R4_EVENT_WEIGHTS[127] == 40
+    assert R4_EVENT_WEIGHTS[108] == 20
+    assert R4_REPEATABLE_EVENTS == frozenset((121,))
+    assert R4_EVENT_105_WIN_PROB == Fraction(200, 389)
+    exact_105 = sum(
+        sh * Fraction(int(round(p * 100)), 100)
+        for sh, p in zip(R4_EVENT_105_TIER_SHARES, R4_EVENT_105_TIER_PROBS)
+    )
+    assert exact_105 == Fraction(200, 389)
+
+    # 3) Exact ordinary_old_probability & role weights
+    assert [ordinary_old_probability(c, 1) for c in range(8)] == [
+        Fraction(0), Fraction(0), Fraction(1, 2), Fraction(1, 2),
+        Fraction(3, 4), Fraction(3, 4), Fraction(1), Fraction(1),
+    ]
+    assert [ordinary_old_probability(c, 2) for c in range(7)] == [
+        Fraction(0), Fraction(0), Fraction(1, 2), Fraction(1, 2),
+        Fraction(3, 4), Fraction(1), Fraction(1),
+    ]
+    assert [r4_role_weight(c, 1) for c in range(8)] == [400, 400, 400, 320, 200, 80, 4, 4]
+    assert [r4_role_weight(c, 2) for c in range(7)] == [300, 300, 240, 150, 60, 3, 3]
+
+    # 4) Exact enhance, scratch, and EXTRA pity kernels
+    assert [r4_enhance_prob(0, f) for f in range(5)] == [
+        Fraction(3, 10), Fraction(6, 10), Fraction(9, 10), Fraction(1), Fraction(1),
+    ]
+    assert r4_enhance_prob(5, 0) == Fraction(0)
+    assert [r4_scratch_prob(0, f) for f in range(4)] == [
+        Fraction(30, 101), Fraction(60, 101), Fraction(90, 101), Fraction(100, 101),
+    ]
+    assert r4_scratch_prob(5, 0) == Fraction(0)
+    assert [r4_extra_event_prob(k) for k in range(5)] == [
+        Fraction(0), Fraction(30, 101), Fraction(60, 101), Fraction(90, 101), Fraction(100, 101),
+    ]
+
+    # 5) Exact quality count (1/5 rare on regular, clamped cleanly to nr/nc)
+    rng = random.Random(2026)
+    assert r4_quality_count(3, 1, 9, "rare", rng) == 1
+    assert r4_quality_count(3, 3, 1, "common", rng) == 2
+    rare_sum = sum(r4_quality_count(3, 3, 9, "regular", rng) for _ in range(4000))
+    assert 0.185 <= (rare_sum / 12000.0) <= 0.215
+
+    # 6) Exact R4 _shelf: F5 spec bump (~36.7%) vs F12/F19/F20 (~13.8%), 4 discounted, ~78% double half-off
+    f5_drinks, f5_spec, f5_two_half = [], [], 0
+    f12_drinks, f12_spec = [], []
+    for _ in range(4000):
+        ng, nm, dset, hset = r4_shop_shelf_counts(1, rng, initial=True)
+        assert len(dset) == 4 and hset.issubset(dset) and len(hset) <= 2
+        f5_drinks.append(ng + nm)
+        f5_spec.append(nm)
+        if len(hset) == 2:
+            f5_two_half += 1
+        ng2, nm2, dset2, hset2 = r4_shop_shelf_counts(2, rng, initial=True)
+        assert len(dset2) == 4 and hset2.issubset(dset2) and len(hset2) <= 2
+        f12_drinks.append(ng2 + nm2)
+        f12_spec.append(nm2)
+    assert 4.25 <= sum(f5_drinks) / len(f5_drinks) <= 4.45
+    assert 0.34 <= sum(f5_spec) / sum(f5_drinks) <= 0.395
+    assert 0.12 <= sum(f12_spec) / sum(f12_drinks) <= 0.16
+    assert 0.75 <= f5_two_half / 4000.0 <= 0.81
+
+    # 7) Exact NoteStateSpace v5/r3 bonus budget & allocation support
+    seen_T = set()
+    for _ in range(500):
+        t_val, ef, mf, lf = r4_sample_note_allocation(rng)
+        seen_T.add(t_val)
+        assert len(lf) == 2 and lf.issubset({14, 15, 17, 18})
+        if t_val == 2:
+            assert ef is None and mf is None
+        elif t_val == 3:
+            assert ef is None and mf in {7, 8, 10, 11}
+        else:
+            assert ef in {1, 3, 4} and mf in {7, 8, 10, 11}
+    assert seen_T == {2, 3, 4}
 
 
 def test_zero_privacy_leaks_in_sim_modules():
