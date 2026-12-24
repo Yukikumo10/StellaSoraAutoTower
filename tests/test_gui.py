@@ -609,3 +609,76 @@ def test_main_window_close_event_cancels_sim_and_joins_updater(
         win.sim_page.cancel_simulation()
         win.records_page.wait_for_updater(1500)
         qapp.processEvents()
+
+
+def test_editable_saved_presets_crud_persistence_and_launch_page(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """Editable preset bar supports add, click-switch, overwrite, reorder, delete-all, and dialog validation."""
+    from gui.pages.launch_page import LaunchPage, PresetEditorDialog
+    from sim.data_loader import BENCHMARK_PRESETS
+
+    store = SettingsStore(project_root=tmp_path)
+    assert len(store.saved_presets) == 4
+
+    lp = LaunchPage(settings_store=store, tokens=LIGHT_TOKENS)
+    assert len(lp._preset_buttons) == 4
+
+    # 1. Add a custom preset with party_index=2 & forbidden potential
+    water_code = str(BENCHMARK_PRESETS["water_553"]["code"])
+    created = store.add_saved_preset("我的水队", water_code, forbidden="拼刃横扫", party_index=2)
+    lp._rebuild_preset_bar()
+    assert created["id"] in lp._preset_buttons
+    assert len(lp._preset_buttons) == 5
+
+    # 2. Clicking the custom preset applies code, forbidden, AND party_index=2
+    lp._preset_buttons[created["id"]].click()
+    qapp.processEvents()
+    assert lp._code_edit.text() == water_code
+    assert lp._forbidden_edit.text() == "拼刃横扫"
+    assert store.party_index == 2
+    assert lp._preset_buttons[created["id"]].isChecked() is True
+
+    # 3. Reorder custom preset left by 1
+    assert lp.move_saved_preset(created["id"], -1) is True
+    assert store.saved_presets[3]["id"] == created["id"]
+
+    # 4. Overwrite an existing preset with current input
+    light_code = str(BENCHMARK_PRESETS["light_721"]["code"])
+    lp._code_edit.setText(light_code)
+    lp._forbidden_edit.setText("测试禁用")
+    qapp.processEvents()
+    assert lp.overwrite_saved_preset_with_current(created["id"]) is True
+    updated = lp._find_saved_preset(created["id"])
+    assert updated is not None and updated["code"] == light_code and updated["forbidden"] == "测试禁用"
+
+    # 5. Delete ALL presets -> persists empty list even across fresh SettingsStore reload!
+    for item in list(store.saved_presets):
+        assert lp.delete_saved_preset(item["id"]) is True
+    assert store.saved_presets == []
+    assert lp._preset_buttons == {}
+
+    reloaded = SettingsStore(project_root=tmp_path)
+    assert reloaded.saved_presets == []
+
+    # 6. Reset defaults restores starter 4 cleanly
+    lp._on_reset_default_presets()
+    assert len(store.saved_presets) == 4
+    assert len(lp._preset_buttons) == 4
+
+    # 7. PresetEditorDialog live validation rejects invalid code and accepts valid code
+    dlg = PresetEditorDialog(
+        title="测试编辑",
+        name="自用光队",
+        code="NOT_A_VALID_CODE",
+        lang="cn",
+        tokens=DARK_TOKENS,
+    )
+    assert dlg._save_btn.isEnabled() is False
+    dlg._code_edit.setText(light_code)
+    qapp.processEvents()
+    assert dlg._save_btn.isEnabled() is True
+    vals = dlg.result_values()
+    assert vals["name"] == "自用光队"
+    assert vals["code"] == light_code
+    dlg.close()

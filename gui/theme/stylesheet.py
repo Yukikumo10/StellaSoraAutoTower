@@ -417,6 +417,57 @@ QPushButton#ChipButton:checked {{
     font-weight: 600;
 }}
 
+QPushButton#AddChipButton {{
+    background-color: transparent;
+    color: {t.text_muted};
+    border: 1px dashed {t.border_strong};
+    border-radius: 9px;
+    padding: 3px 10px;
+    min-height: 20px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+
+QPushButton#AddChipButton:hover {{
+    background-color: {t.gold_bg};
+    color: {t.gold};
+    border: 1px dashed {t.primary};
+}}
+
+QMenu {{
+    background-color: {combo_drop_bg};
+    color: {t.text};
+    border: 1px solid {t.border_strong};
+    border-radius: 10px;
+    padding: 5px;
+}}
+
+QMenu::item {{
+    padding: 6px 14px;
+    border-radius: 6px;
+    font-size: 12.5px;
+}}
+
+QMenu::item:selected {{
+    background-color: {combo_sel_bg};
+    color: {t.text};
+}}
+
+QMenu::item:disabled {{
+    color: {disabled_text};
+}}
+
+QMenu::separator {{
+    height: 1px;
+    background-color: {divider_color};
+    margin: 4px 8px;
+}}
+
+QDialog {{
+    background-color: {t.card_bg};
+    color: {t.text};
+}}
+
 QPushButton#GhostButton {{
     background: transparent;
     color: {t.text_muted};

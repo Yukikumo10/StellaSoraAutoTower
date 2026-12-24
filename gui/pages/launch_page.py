@@ -13,16 +13,20 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QAction, QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QComboBox,
+    QDialog,
+    QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLayout,
     QLayoutItem,
     QLineEdit,
+    QMenu,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSpinBox,
     QVBoxLayout,
@@ -31,9 +35,10 @@ from PySide6.QtWidgets import (
 
 from gui.contracts import LIGHT_TOKENS, ThemeTokens
 from gui.settings_store import SettingsStore
+from gui.theme.dwm import apply_window_titlebar_theme
 from gui.theme.stylesheet import apply_card_shadow
 from runtime.maa_engine import RunConfig, StandaloneMaaEngine
-from sim.data_loader import BENCHMARK_PRESETS, SimTeamSpec, SimTrekkerSpec, load_team_from_share_code
+from sim.data_loader import SimTeamSpec, SimTrekkerSpec, load_team_from_share_code
 
 
 REGION_OPTIONS: tuple[tuple[str, str], ...] = (
@@ -559,6 +564,131 @@ class TrekkerCard(QFrame):
         p.end()
 
 
+class PresetEditorDialog(QDialog):
+    """Compact themed dialog for creating or editing a saved LaunchPage preset."""
+
+    def __init__(
+        self,
+        *,
+        title: str,
+        name: str = "",
+        code: str = "",
+        forbidden: str = "",
+        party_index: int | None = None,
+        lang: str = "cn",
+        tokens: ThemeTokens = LIGHT_TOKENS,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._lang = lang or "cn"
+        self.setWindowTitle(title)
+        self.setModal(True)
+        self.setMinimumWidth(450)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 16)
+        root.setSpacing(12)
+
+        form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(10)
+
+        self._name_edit = QLineEdit(name, self)
+        self._name_edit.setMaxLength(32)
+        self._name_edit.setPlaceholderText("例如：光队 尘沙 / 水队 553")
+        form.addRow("预设名称", self._name_edit)
+
+        self._code_edit = QLineEdit(code, self)
+        self._code_edit.setPlaceholderText("粘贴 27B / 59B 星塔预设码 (ShareCode)")
+        self._code_edit.textChanged.connect(self._validate_code)
+        form.addRow("预设码", self._code_edit)
+
+        self._status_lbl = QLabel("", self)
+        self._status_lbl.setWordWrap(True)
+        form.addRow("", self._status_lbl)
+
+        self._forb_edit = QLineEdit(forbidden, self)
+        self._forb_edit.setPlaceholderText("选填，多个潜能用逗号分隔（如：拼刃横扫）")
+        form.addRow("禁用潜能", self._forb_edit)
+
+        self._party_combo = QComboBox(self)
+        self._party_combo.addItem("不更改当前队伍", None)
+        for i in range(1, 7):
+            self._party_combo.addItem(f"切换至 队伍 {i}", i)
+        if party_index is not None:
+            p_idx = self._party_combo.findData(int(party_index))
+            if p_idx >= 0:
+                self._party_combo.setCurrentIndex(p_idx)
+        form.addRow("联动队伍", self._party_combo)
+
+        root.addLayout(form)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        btn_row.addStretch(1)
+
+        cancel_btn = QPushButton("取消", self)
+        cancel_btn.setObjectName("SecondaryButton")
+        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel_btn.clicked.connect(self.reject)
+        btn_row.addWidget(cancel_btn)
+
+        self._save_btn = QPushButton("保存预设", self)
+        self._save_btn.setObjectName("PrimaryButton")
+        self._save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._save_btn.setDefault(True)
+        self._save_btn.clicked.connect(self.accept)
+        btn_row.addWidget(self._save_btn)
+
+        root.addLayout(btn_row)
+
+        self._validate_code()
+        self._name_edit.setFocus()
+        self._name_edit.selectAll()
+        try:
+            apply_window_titlebar_theme(self, tokens.is_dark)
+        except Exception:
+            pass
+
+    def _validate_code(self) -> None:
+        raw = self._code_edit.text().strip()
+        if not raw:
+            self._status_lbl.setObjectName("SmallMutedLabel")
+            self._status_lbl.setText("请输入预设码")
+            self._save_btn.setEnabled(False)
+            self._repolish(self._status_lbl)
+            return
+        try:
+            team = load_team_from_share_code(raw, lang=self._lang)
+            shape = "/".join(str(x) for x in team.shape)
+            names = "/".join(t.name for t in team.trekkers)
+            self._status_lbl.setObjectName("BadgeSuccess")
+            self._status_lbl.setText(f"✓ {team.element}队 {shape} · {names}")
+            self._save_btn.setEnabled(True)
+        except Exception as exc:
+            self._status_lbl.setObjectName("BadgeDanger")
+            self._status_lbl.setText(f"✕ 预设码无效：{exc}")
+            self._save_btn.setEnabled(False)
+        self._repolish(self._status_lbl)
+
+    @staticmethod
+    def _repolish(widget: QWidget) -> None:
+        st = widget.style()
+        if st is not None:
+            st.unpolish(widget)
+            st.polish(widget)
+        widget.update()
+
+    def result_values(self) -> dict[str, Any]:
+        return {
+            "name": self._name_edit.text().strip(),
+            "code": self._code_edit.text().strip(),
+            "forbidden": self._forb_edit.text().strip(),
+            "party_index": self._party_combo.currentData(),
+        }
+
+
 class LaunchPage(QWidget):
     """Primary Launch Studio page ("出征台") with live ShareCode preview and run controls."""
 
@@ -586,6 +716,7 @@ class LaunchPage(QWidget):
         self._sim_summary_live = False
         self._discovered_targets: list[dict[str, Any]] = []
         self._preset_buttons: dict[str, QPushButton] = {}
+        self._active_preset_id: str | None = None
         self._note_bars: list[tuple[QLabel, QWidget, QLabel, str]] = []
         self._shadow_cards: list[QWidget] = []
 
@@ -671,24 +802,32 @@ class LaunchPage(QWidget):
         div.setObjectName("HairlineDivider")
         ac_lay.addWidget(div)
 
-        # Row 2: Quick preset pills + inline connection summary + drawer toggle
+        # Row 2: Editable saved preset pills + inline connection summary + drawer toggle
         row2 = QHBoxLayout()
         row2.setSpacing(7)
 
-        preset_lbl = QLabel("快捷预设", action_card)
+        preset_lbl = QLabel("常用预设", action_card)
         preset_lbl.setObjectName("SmallMutedLabel")
+        preset_lbl.setToolTip("左键一键切换预设，右键预设标签可编辑、覆盖、排序或删除")
         row2.addWidget(preset_lbl)
 
-        for key, label in QUICK_PRESETS:
-            btn = QPushButton(label, action_card)
-            btn.setObjectName("ChipButton")
-            btn.setCheckable(True)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.clicked.connect(lambda _checked=False, k=key: self._apply_quick_preset(k))
-            row2.addWidget(btn)
-            self._preset_buttons[key] = btn
+        self._preset_scroll = QScrollArea(action_card)
+        self._preset_scroll.setWidgetResizable(True)
+        self._preset_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._preset_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._preset_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._preset_scroll.setFixedHeight(32)
+        self._preset_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
 
-        row2.addStretch(1)
+        self._preset_bar_host = QWidget(self._preset_scroll)
+        self._preset_bar_host.setObjectName("TransparentContainer")
+        self._preset_bar_layout = QHBoxLayout(self._preset_bar_host)
+        self._preset_bar_layout.setContentsMargins(0, 1, 0, 1)
+        self._preset_bar_layout.setSpacing(6)
+        self._preset_scroll.setWidget(self._preset_bar_host)
+        row2.addWidget(self._preset_scroll, 1)
+
+        self._add_preset_btn: QPushButton | None = None
 
         self._win_status_lbl = QLabel("未检测窗口", action_card)
         self._win_status_lbl.setObjectName("BadgeMuted")
@@ -933,14 +1072,85 @@ class LaunchPage(QWidget):
             self._loop_spin.blockSignals(False)
             self._forbidden_edit.blockSignals(False)
 
+        self._rebuild_preset_bar()
         self._validate_and_render_preset(emit_signal=False)
 
-    def _apply_quick_preset(self, key: str) -> None:
-        entry = BENCHMARK_PRESETS.get(key)
+    def _suggest_preset_name(self) -> str:
+        if self._team is not None:
+            shape = "/".join(str(x) for x in self._team.shape)
+            lead = self._team.trekkers[0].name.split("（", 1)[0].split("(", 1)[0].strip() if self._team.trekkers else ""
+            if lead:
+                return f"{self._team.element} {shape} · {lead}"[:32]
+            return f"{self._team.element} {shape}"[:32]
+        return f"预设 {len(self._store.saved_presets) + 1}"
+
+    def _rebuild_preset_bar(self) -> None:
+        self._clear_layout(self._preset_bar_layout)
+        self._preset_buttons.clear()
+
+        presets = self._store.saved_presets
+        if not presets:
+            empty_lbl = QLabel("暂无常用预设", self._preset_bar_host)
+            empty_lbl.setObjectName("SmallMutedLabel")
+            self._preset_bar_layout.addWidget(empty_lbl)
+        else:
+            for item in presets:
+                pid = str(item["id"])
+                name = str(item["name"])
+                forb = str(item.get("forbidden") or "")
+                party = item.get("party_index")
+
+                btn = QPushButton(name, self._preset_bar_host)
+                btn.setObjectName("ChipButton")
+                btn.setCheckable(True)
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+
+                tip_parts = [f"预设：{name}"]
+                if party:
+                    tip_parts.append(f"联动队伍：队伍 {party}")
+                if forb:
+                    tip_parts.append(f"禁用潜能：{forb}")
+                tip_parts.append("左键切换 · 右键编辑 / 覆盖 / 排序 / 删除")
+                btn.setToolTip("\n".join(tip_parts))
+
+                btn.clicked.connect(lambda _checked=False, target_id=pid: self._apply_saved_preset(target_id))
+                btn.customContextMenuRequested.connect(
+                    lambda pos, target_id=pid, widget=btn: self._open_preset_context_menu(
+                        target_id, widget.mapToGlobal(pos)
+                    )
+                )
+                self._preset_bar_layout.addWidget(btn)
+                self._preset_buttons[pid] = btn
+
+        add_btn = QPushButton("+ 收藏", self._preset_bar_host)
+        add_btn.setObjectName("AddChipButton")
+        add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        add_btn.setToolTip("将当前预设码保存到常用预设栏（右键可恢复默认示例）")
+        add_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        add_btn.clicked.connect(self._on_add_preset_clicked)
+        add_btn.customContextMenuRequested.connect(self._on_add_preset_context_menu)
+        self._preset_bar_layout.addWidget(add_btn)
+        self._add_preset_btn = add_btn
+
+        self._preset_bar_layout.addStretch(1)
+        self._sync_quick_preset_chips(self._code_edit.text(), self._forbidden_edit.text())
+
+    def _find_saved_preset(self, preset_id: str) -> dict[str, Any] | None:
+        for item in self._store.saved_presets:
+            if item.get("id") == preset_id:
+                return item
+        return None
+
+    def _apply_saved_preset(self, preset_id: str) -> None:
+        entry = self._find_saved_preset(preset_id)
         if not entry:
             return
-        code = str(entry["code"])
-        forb = ", ".join(entry.get("forbidden") or ())
+        self._active_preset_id = str(preset_id)
+        code = str(entry.get("code") or "").strip()
+        forb = str(entry.get("forbidden") or "").strip()
+        party = entry.get("party_index")
+
         self._code_edit.blockSignals(True)
         self._forbidden_edit.blockSignals(True)
         try:
@@ -949,14 +1159,190 @@ class LaunchPage(QWidget):
         finally:
             self._code_edit.blockSignals(False)
             self._forbidden_edit.blockSignals(False)
+
+        if party is not None:
+            p_idx = self._party_combo.findData(int(party))
+            if p_idx >= 0 and self._party_combo.currentIndex() != p_idx:
+                self._party_combo.setCurrentIndex(p_idx)
+
         self._on_code_or_options_changed()
 
-    def _sync_quick_preset_chips(self, code: str) -> None:
+    def _apply_quick_preset(self, key: str) -> None:
+        """Backward-compatible helper to apply a saved preset by id or legacy key."""
+        if self._find_saved_preset(key) is not None:
+            self._apply_saved_preset(key)
+        elif self._find_saved_preset(f"preset_{key}") is not None:
+            self._apply_saved_preset(f"preset_{key}")
+
+    def _on_add_preset_clicked(self) -> None:
+        lang = str(self._region_combo.currentData() or "cn")
+        dlg = PresetEditorDialog(
+            title="收藏到常用预设栏",
+            name=self._suggest_preset_name(),
+            code=self._code_edit.text().strip(),
+            forbidden=self._forbidden_edit.text().strip(),
+            party_index=None,
+            lang=lang,
+            tokens=self._tokens,
+            parent=self,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        vals = dlg.result_values()
+        if not vals["code"]:
+            return
+        created = self._store.add_saved_preset(
+            name=vals["name"] or self._suggest_preset_name(),
+            code=vals["code"],
+            forbidden=vals["forbidden"],
+            party_index=vals["party_index"],
+            auto_save=True,
+        )
+        self._rebuild_preset_bar()
+        self._apply_saved_preset(str(created["id"]))
+
+    def _on_add_preset_context_menu(self, pos: QPoint) -> None:
+        menu = QMenu(self)
+        act_add = QAction("新增自定义预设…", menu)
+        act_add.triggered.connect(self._on_add_preset_clicked)
+        menu.addAction(act_add)
+
+        menu.addSeparator()
+        act_reset = QAction("恢复默认示例预设", menu)
+        act_reset.triggered.connect(self._on_reset_default_presets)
+        menu.addAction(act_reset)
+        if self._add_preset_btn is not None:
+            menu.exec(self._add_preset_btn.mapToGlobal(pos))
+
+    def _on_reset_default_presets(self) -> None:
+        self._store.reset_saved_presets_to_defaults(auto_save=True)
+        self._rebuild_preset_bar()
+
+    def _open_preset_context_menu(self, preset_id: str, global_pos: QPoint) -> None:
+        presets = self._store.saved_presets
+        idx = next((i for i, p in enumerate(presets) if p.get("id") == preset_id), -1)
+        if idx < 0:
+            return
+
+        menu = QMenu(self)
+
+        act_edit = QAction("编辑预设…", menu)
+        act_edit.triggered.connect(lambda: self._edit_saved_preset_dialog(preset_id))
+        menu.addAction(act_edit)
+
+        act_overwrite = QAction("用当前预设码与禁用项覆盖", menu)
+        act_overwrite.setEnabled(self._team is not None and bool(self._code_edit.text().strip()))
+        act_overwrite.triggered.connect(lambda: self.overwrite_saved_preset_with_current(preset_id))
+        menu.addAction(act_overwrite)
+
+        menu.addSeparator()
+
+        act_left = QAction("向左移动", menu)
+        act_left.setEnabled(idx > 0)
+        act_left.triggered.connect(lambda: self.move_saved_preset(preset_id, -1))
+        menu.addAction(act_left)
+
+        act_right = QAction("向右移动", menu)
+        act_right.setEnabled(idx < len(presets) - 1)
+        act_right.triggered.connect(lambda: self.move_saved_preset(preset_id, 1))
+        menu.addAction(act_right)
+
+        menu.addSeparator()
+
+        act_del = QAction("删除此预设", menu)
+        act_del.triggered.connect(lambda: self.delete_saved_preset(preset_id))
+        menu.addAction(act_del)
+
+        menu.exec(global_pos)
+
+    def _edit_saved_preset_dialog(self, preset_id: str) -> None:
+        entry = self._find_saved_preset(preset_id)
+        if not entry:
+            return
+        was_active = entry.get("code", "").strip() == self._code_edit.text().strip()
+        lang = str(self._region_combo.currentData() or "cn")
+        dlg = PresetEditorDialog(
+            title=f"编辑预设：{entry['name']}",
+            name=str(entry.get("name") or ""),
+            code=str(entry.get("code") or ""),
+            forbidden=str(entry.get("forbidden") or ""),
+            party_index=entry.get("party_index"),
+            lang=lang,
+            tokens=self._tokens,
+            parent=self,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        vals = dlg.result_values()
+        self._store.update_saved_preset(
+            preset_id,
+            name=vals["name"] or str(entry["name"]),
+            code=vals["code"] or str(entry["code"]),
+            forbidden=vals["forbidden"],
+            party_index=vals["party_index"],
+            auto_save=True,
+        )
+        self._rebuild_preset_bar()
+        if was_active:
+            self._apply_saved_preset(preset_id)
+
+    def overwrite_saved_preset_with_current(self, preset_id: str) -> bool:
+        code = self._code_edit.text().strip()
+        if not code:
+            return False
+        updated = self._store.update_saved_preset(
+            preset_id,
+            code=code,
+            forbidden=self._forbidden_edit.text().strip(),
+            auto_save=True,
+        )
+        if updated is None:
+            return False
+        self._rebuild_preset_bar()
+        return True
+
+    def move_saved_preset(self, preset_id: str, delta: int) -> bool:
+        moved = self._store.move_saved_preset(preset_id, delta, auto_save=True)
+        if moved:
+            self._rebuild_preset_bar()
+        return moved
+
+    def delete_saved_preset(self, preset_id: str) -> bool:
+        deleted = self._store.delete_saved_preset(preset_id, auto_save=True)
+        if deleted:
+            self._rebuild_preset_bar()
+        return deleted
+
+    def _sync_quick_preset_chips(self, code: str, forbidden: str | None = None) -> None:
         cleaned = code.strip()
-        for key, btn in self._preset_buttons.items():
-            matched = BENCHMARK_PRESETS.get(key, {}).get("code", "") == cleaned
+        forb_clean = (self._forbidden_edit.text() if forbidden is None else forbidden).strip()
+        presets = self._store.saved_presets
+
+        matched_id: str | None = None
+        if self._active_preset_id:
+            for item in presets:
+                if (
+                    str(item.get("id")) == self._active_preset_id
+                    and item.get("code", "").strip() == cleaned
+                    and item.get("forbidden", "").strip() == forb_clean
+                ):
+                    matched_id = self._active_preset_id
+                    break
+        if matched_id is None:
+            for item in presets:
+                if item.get("code", "").strip() == cleaned and item.get("forbidden", "").strip() == forb_clean:
+                    matched_id = str(item["id"])
+                    break
+        if matched_id is None:
+            for item in presets:
+                if item.get("code", "").strip() == cleaned:
+                    matched_id = str(item["id"])
+                    break
+
+        self._active_preset_id = matched_id
+        for pid, btn in self._preset_buttons.items():
             btn.blockSignals(True)
-            btn.setChecked(matched)
+            btn.setChecked(pid == matched_id)
             btn.blockSignals(False)
 
     def _parse_forbidden_tuple(self) -> tuple[str, ...]:

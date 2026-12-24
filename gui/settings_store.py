@@ -18,6 +18,33 @@ from sim.data_loader import BENCHMARK_PRESETS
 
 DEFAULT_PRESET_CODE: str = str(BENCHMARK_PRESETS["light_721"]["code"])
 
+
+def build_default_saved_presets() -> list[dict[str, Any]]:
+    """Return a fresh copy of the starter presets shown on first launch."""
+    presets: list[dict[str, Any]] = []
+    starter_order = (
+        ("light_721", "光 7/2/1"),
+        ("water_553", "水 5/5/3"),
+        ("dark_5note", "暗 5 音符"),
+        ("balanced_444", "火 4/4/4"),
+    )
+    for key, label in starter_order:
+        entry = BENCHMARK_PRESETS.get(key)
+        if not entry:
+            continue
+        forb = ", ".join(entry.get("forbidden") or ())
+        presets.append(
+            {
+                "id": f"preset_{key}",
+                "name": label,
+                "code": str(entry["code"]),
+                "forbidden": forb,
+                "party_index": None,
+            }
+        )
+    return presets
+
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     "theme": "light",
     "preset_code": DEFAULT_PRESET_CODE,
@@ -34,6 +61,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "god_roll_mode": True,
     "loop_count": 5,
     "optional_wallpaper_path": "",
+    "saved_presets": build_default_saved_presets(),
 }
 
 
@@ -57,6 +85,7 @@ class SettingsStore:
     def load(self) -> dict[str, Any]:
         """Load persisted JSON settings, merging cleanly over ``DEFAULT_SETTINGS``."""
         merged = dict(DEFAULT_SETTINGS)
+        merged["saved_presets"] = build_default_saved_presets()
         if self.path.is_file():
             try:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
@@ -66,6 +95,48 @@ class SettingsStore:
                 pass
         self._data = self._sanitize(merged)
         return dict(self._data)
+
+    @staticmethod
+    def _sanitize_saved_presets(raw_list: Any) -> list[dict[str, Any]]:
+        if not isinstance(raw_list, list):
+            return build_default_saved_presets()
+        cleaned: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for idx, item in enumerate(raw_list):
+            if not isinstance(item, dict):
+                continue
+            code = str(item.get("code") or "").strip()
+            if not code:
+                continue
+            name = str(item.get("name") or "").strip() or f"预设 {len(cleaned) + 1}"
+            pid = str(item.get("id") or f"preset_{idx + 1}").strip()
+            if not pid or pid in seen_ids:
+                base = pid or "preset"
+                n = len(cleaned) + 1
+                while f"{base}_{n}" in seen_ids:
+                    n += 1
+                pid = f"{base}_{n}"
+            seen_ids.add(pid)
+            forb = str(item.get("forbidden") or "").strip()
+            raw_party = item.get("party_index")
+            party_val: int | None = None
+            if raw_party is not None and str(raw_party).strip() != "":
+                try:
+                    pv = int(raw_party)
+                    if 1 <= pv <= 6:
+                        party_val = pv
+                except (TypeError, ValueError):
+                    party_val = None
+            cleaned.append(
+                {
+                    "id": pid,
+                    "name": name[:32],
+                    "code": code,
+                    "forbidden": forb,
+                    "party_index": party_val,
+                }
+            )
+        return cleaned
 
     @staticmethod
     def _sanitize(raw: dict[str, Any]) -> dict[str, Any]:
@@ -103,6 +174,7 @@ class SettingsStore:
         data["enable_12f_abort"] = bool(data.get("enable_12f_abort", True))
         data["enable_telemetry"] = bool(data.get("enable_telemetry", False))
         data["god_roll_mode"] = bool(data.get("god_roll_mode", True))
+        data["saved_presets"] = SettingsStore._sanitize_saved_presets(data.get("saved_presets"))
         return data
 
     def save(self) -> bool:
@@ -197,6 +269,100 @@ class SettingsStore:
     @optional_wallpaper_path.setter
     def optional_wallpaper_path(self, value: str) -> None:
         self.set("optional_wallpaper_path", value)
+
+    @property
+    def saved_presets(self) -> list[dict[str, Any]]:
+        return [dict(item) for item in self._data.get("saved_presets", [])]
+
+    def set_saved_presets(self, items: list[dict[str, Any]], *, auto_save: bool = True) -> list[dict[str, Any]]:
+        self.set("saved_presets", list(items), auto_save=auto_save)
+        return self.saved_presets
+
+    def add_saved_preset(
+        self,
+        name: str,
+        code: str,
+        forbidden: str = "",
+        party_index: int | None = None,
+        *,
+        auto_save: bool = True,
+    ) -> dict[str, Any]:
+        items = self.saved_presets
+        existing_ids = {str(p.get("id") or "") for p in items}
+        idx = len(items) + 1
+        while f"user_{idx}" in existing_ids:
+            idx += 1
+        entry: dict[str, Any] = {
+            "id": f"user_{idx}",
+            "name": str(name or "").strip() or f"预设 {idx}",
+            "code": str(code or "").strip(),
+            "forbidden": str(forbidden or "").strip(),
+            "party_index": party_index,
+        }
+        items.append(entry)
+        self.set("saved_presets", items, auto_save=auto_save)
+        for saved in self.saved_presets:
+            if saved["id"] == entry["id"]:
+                return saved
+        return entry
+
+    def update_saved_preset(
+        self,
+        preset_id: str,
+        *,
+        name: str | None = None,
+        code: str | None = None,
+        forbidden: str | None = None,
+        party_index: Any = ...,
+        auto_save: bool = True,
+    ) -> dict[str, Any] | None:
+        items = self.saved_presets
+        updated_id: str | None = None
+        for item in items:
+            if item.get("id") == preset_id:
+                if name is not None:
+                    item["name"] = str(name).strip() or item["name"]
+                if code is not None and str(code).strip():
+                    item["code"] = str(code).strip()
+                if forbidden is not None:
+                    item["forbidden"] = str(forbidden).strip()
+                if party_index is not ...:
+                    item["party_index"] = party_index
+                updated_id = str(item["id"])
+                break
+        if updated_id is None:
+            return None
+        self.set("saved_presets", items, auto_save=auto_save)
+        for saved in self.saved_presets:
+            if saved["id"] == updated_id:
+                return saved
+        return None
+
+    def delete_saved_preset(self, preset_id: str, *, auto_save: bool = True) -> bool:
+        items = self.saved_presets
+        filtered = [item for item in items if item.get("id") != preset_id]
+        if len(filtered) == len(items):
+            return False
+        self.set("saved_presets", filtered, auto_save=auto_save)
+        return True
+
+    def move_saved_preset(self, preset_id: str, delta: int, *, auto_save: bool = True) -> bool:
+        items = self.saved_presets
+        pos = next((i for i, item in enumerate(items) if item.get("id") == preset_id), -1)
+        if pos < 0:
+            return False
+        new_pos = max(0, min(len(items) - 1, pos + int(delta)))
+        if new_pos == pos:
+            return False
+        entry = items.pop(pos)
+        items.insert(new_pos, entry)
+        self.set("saved_presets", items, auto_save=auto_save)
+        return True
+
+    def reset_saved_presets_to_defaults(self, *, auto_save: bool = True) -> list[dict[str, Any]]:
+        defaults = build_default_saved_presets()
+        self.set("saved_presets", defaults, auto_save=auto_save)
+        return self.saved_presets
 
     def forbidden_tuple(self) -> tuple[str, ...]:
         raw = str(self._data.get("forbidden_list") or "")
