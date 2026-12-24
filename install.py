@@ -18,6 +18,21 @@ MANAGED_REL_FILES = [
     "agent/agent_config/ascension_event_universal650_kr.json",
     "agent/agent_config/tower8_trekker_catalog.json",
     "agent/custom/climb_tower/universal_650_script.py",
+    "agent/custom/climb_tower/auto_tower_ex/__init__.py",
+    "agent/custom/climb_tower/auto_tower_ex/abort.py",
+    "agent/custom/climb_tower/auto_tower_ex/discs.py",
+    "agent/custom/climb_tower/auto_tower_ex/events.py",
+    "agent/custom/climb_tower/auto_tower_ex/harmony.py",
+    "agent/custom/climb_tower/auto_tower_ex/potential.py",
+    "agent/custom/climb_tower/auto_tower_ex/potential_handler.py",
+    "agent/custom/climb_tower/auto_tower_ex/prep.py",
+    "agent/custom/climb_tower/auto_tower_ex/preset.py",
+    "agent/custom/climb_tower/auto_tower_ex/progress.py",
+    "agent/custom/climb_tower/auto_tower_ex/screen.py",
+    "agent/custom/climb_tower/auto_tower_ex/settlement.py",
+    "agent/custom/climb_tower/auto_tower_ex/shop.py",
+    "agent/custom/climb_tower/auto_tower_ex/shop_strategy.py",
+    "agent/custom/climb_tower/auto_tower_ex/state.py",
     "resource/base/pipeline/climb_tower/climb_tower_universal650.json",
     "interface/tasks/climb_tower_universal650.json",
 ]
@@ -31,6 +46,7 @@ INIT_ALL_SYMBOLS = [
     "Universal650PopupClickAction",
     "Universal650EarlyAbortRecognition",
     "Universal650ShopAction",
+    "Universal650LeaveShopAction",
     "Universal650AbortAndDecomposeAction",
     "Universal650RecordLogAction",
     "Universal650LoopAction",
@@ -115,6 +131,9 @@ def main() -> None:
             dst = target / rel
             if dst.exists():
                 dst.unlink()
+        pkg_dir = target / "agent" / "custom" / "climb_tower" / "auto_tower_ex"
+        if pkg_dir.exists():
+            shutil.rmtree(pkg_dir)
         _patch_interface_json(target, uninstall=True)
         _patch_climb_tower_init(target, uninstall=True)
         print(f"[完成] 已干净卸载「自动毕业爬塔」全部文件与注册补丁 -> {target}")
