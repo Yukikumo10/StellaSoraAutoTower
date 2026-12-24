@@ -328,10 +328,10 @@ class SimPage(QWidget):
 
         self.kpi_rainbow = _KpiCard("彩评率 ≥9000", viewport)
         self.kpi_core_grad = _KpiCard("核心全满率", viewport)
-        self.kpi_dps = _KpiCard("改档后 DPS", viewport)
+        self.kpi_score = _KpiCard("改档后均分", viewport)
         self.kpi_hourly = _KpiCard("每小时产出", viewport)
 
-        for card in (self.kpi_rainbow, self.kpi_core_grad, self.kpi_dps, self.kpi_hourly):
+        for card in (self.kpi_rainbow, self.kpi_core_grad, self.kpi_score, self.kpi_hourly):
             kpi_row.addWidget(card, 1)
             self._cards.append(card)
 
@@ -703,7 +703,8 @@ class SimPage(QWidget):
         self._has_live_result = False
         self.kpi_rainbow.set_metric("74.8%", "+6.2%", "success", "示例基线 68.6% · 待实测")
         self.kpi_core_grad.set_metric("41.5%", "+4.9%", "success", "示例基线 36.6% · 待实测")
-        self.kpi_dps.set_metric("104.3%", "+3.1%", "success", "示例基线 101.2% · 待实测")
+        self.kpi_score.set_metric("9,280", "+185", "success", "示例基线 9,095 · 缺核 0.9 级")
+        self.kpi_score.setToolTip("改档后最终评分均值（跨配队客观硬指标）")
         self.kpi_hourly.set_metric("2.84 档", "+0.63", "success", "示例基线均值 2.21 档/h")
         self.chart_widget.set_data(_PREVIEW_BASELINE_HIST, _PREVIEW_CANDIDATE_HIST, is_preview=True)
 
@@ -802,16 +803,26 @@ class SimPage(QWidget):
             f"基线 {b_cg:.1f}% · CI [{cg_ci[0]*100:.1f}%, {cg_ci[1]*100:.1f}%]",
         )
 
-        # KPI 3: Edited DPS Index
-        b_dps = float(base.get("edited_dps_proxy_mean", 0.0))
-        c_dps = float(cand.get("edited_dps_proxy_mean", 0.0))
-        d_dps = c_dps - b_dps
+        # KPI 3: Edited Score Mean (objective cross-team metric)
+        b_score = float(base.get("edited_score_mean", 0.0))
         c_score = float(cand.get("edited_score_mean", 0.0))
-        self.kpi_dps.set_metric(
-            f"{c_dps:.1f}%",
-            f"{d_dps:+.1f}%",
-            self._delta_kind(d_dps, 0.05),
-            f"基线 {b_dps:.1f}% · 改档均分 {c_score:,.0f}",
+        d_score = c_score - b_score
+        b_metrics = base.get("metrics") or {}
+        c_metrics = cand.get("metrics") or {}
+        b_gap = float((b_metrics.get("team_gap_edited") or {}).get("mean", 0.0))
+        c_gap = float((c_metrics.get("team_gap_edited") or {}).get("mean", 0.0))
+        b_harm = float((b_metrics.get("edited_harmony_sum") or {}).get("mean", 0.0))
+        c_harm = float((c_metrics.get("edited_harmony_sum") or {}).get("mean", 0.0))
+        self.kpi_score.set_metric(
+            f"{c_score:,.0f}",
+            f"{d_score:+.0f}",
+            self._delta_kind(d_score, 5.0),
+            f"基线 {b_score:,.0f} · 缺核 {c_gap:.1f} 级",
+        )
+        self.kpi_score.setToolTip(
+            f"改档后均分：{c_score:,.1f}（基线 {b_score:,.1f}）\n"
+            f"平均缺核级数：{c_gap:.2f} 级（基线 {b_gap:.2f} 级）\n"
+            f"平均协奏总级数：{c_harm:.2f} 级（基线 {b_harm:.2f} 级）"
         )
 
         # KPI 4: Throughput (grad/hr)
@@ -868,8 +879,9 @@ class SimPage(QWidget):
                 "core_grad_rate": float(cand.get("core_grad_rate", 0.0)),
                 "grad_per_hour": c_gph,
                 "rainbow_per_hour": c_rph,
-                "edited_dps": c_dps,
                 "edited_score": c_score,
+                "team_gap_edited": c_gap,
+                "edited_harmony_sum": c_harm,
                 "preset_name": preset_name,
                 "preset_code": str(result.get("preset_code") or self._active_code),
                 "n_runs": n_runs,
@@ -897,6 +909,12 @@ class SimPage(QWidget):
             ]
         base = res.get("baseline") or {}
         cand = res.get("candidate") or {}
+        b_metrics = base.get("metrics") or {}
+        c_metrics = cand.get("metrics") or {}
+        b_gap = float((b_metrics.get("team_gap_edited") or {}).get("mean", 0.0))
+        c_gap = float((c_metrics.get("team_gap_edited") or {}).get("mean", 0.0))
+        b_harm = float((b_metrics.get("edited_harmony_sum") or {}).get("mean", 0.0))
+        c_harm = float((c_metrics.get("edited_harmony_sum") or {}).get("mean", 0.0))
         lines = [
             f"# AutoTowerEX 离线爬塔 CRN 配对消融报告",
             "",
@@ -910,7 +928,9 @@ class SimPage(QWidget):
             "| :--- | ---: | ---: | ---: |",
             f"| 彩评率 ≥9000 | {base.get('rainbow_9000_rate', 0)*100:.2f}% | {cand.get('rainbow_9000_rate', 0)*100:.2f}% | {(cand.get('rainbow_9000_rate', 0)-base.get('rainbow_9000_rate', 0))*100:+.2f}% |",
             f"| 核心全满率 | {base.get('core_grad_rate', 0)*100:.2f}% | {cand.get('core_grad_rate', 0)*100:.2f}% | {(cand.get('core_grad_rate', 0)-base.get('core_grad_rate', 0))*100:+.2f}% |",
-            f"| 改档后 DPS 指数 | {base.get('edited_dps_proxy_mean', 0):.2f}% | {cand.get('edited_dps_proxy_mean', 0):.2f}% | {cand.get('edited_dps_proxy_mean', 0)-base.get('edited_dps_proxy_mean', 0):+.2f}% |",
+            f"| 改档后均分 | {base.get('edited_score_mean', 0):,.1f} | {cand.get('edited_score_mean', 0):,.1f} | {cand.get('edited_score_mean', 0)-base.get('edited_score_mean', 0):+.1f} |",
+            f"| 平均缺核级数（改档后） | {b_gap:.2f} 级 | {c_gap:.2f} 级 | {c_gap-b_gap:+.2f} 级 |",
+            f"| 平均协奏总级数（改档后） | {b_harm:.2f} 级 | {c_harm:.2f} 级 | {c_harm-b_harm:+.2f} 级 |",
             f"| 每小时核心毕业产出 | {base.get('grad_per_hour', 0):.2f} 档/h | {cand.get('grad_per_hour', 0):.2f} 档/h | {cand.get('grad_per_hour', 0)-base.get('grad_per_hour', 0):+.2f} 档/h |",
             "",
             "## 改档评分分布（6 分箱）",
