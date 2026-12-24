@@ -205,7 +205,17 @@ if __name__ != "__main__":
             proc.errorOccurred.connect(self._on_error)
 
             self._proc = proc
-            proc.start(sys.executable, ["-u", "-m", "gui.widgets.sim_worker", "--stdin"])
+            worker_exe = sys.executable
+            if sys.platform == "win32" and Path(worker_exe).name.lower() == "pythonw.exe":
+                sibling_py = Path(worker_exe).with_name("python.exe")
+                if sibling_py.is_file():
+                    worker_exe = str(sibling_py)
+            worker_script = self._root / "gui" / "widgets" / "sim_worker.py"
+            if worker_script.is_file():
+                worker_args = ["-u", str(worker_script), "--stdin"]
+            else:
+                worker_args = ["-u", "-m", "gui.widgets.sim_worker", "--stdin"]
+            proc.start(worker_exe, worker_args)
             if not proc.waitForStarted(5000):
                 err = proc.errorString() or "无法启动离线模拟子进程"
                 self._cleanup_proc()

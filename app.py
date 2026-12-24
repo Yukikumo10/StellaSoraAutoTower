@@ -12,6 +12,8 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import traceback
+from datetime import datetime
 from pathlib import Path
 
 # Ensure repository root is importable when invoked directly as `python app.py`
@@ -19,13 +21,52 @@ _PROJECT_ROOT = Path(__file__).resolve().parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont, QFontDatabase
-from PySide6.QtWidgets import QApplication
 
-from gui.contracts import THEME_MAP
-from gui.main_window import MainWindow
-from gui.settings_store import SettingsStore
+def _report_startup_crash(exc: BaseException) -> None:
+    """Persist startup traceback and show a native Windows dialog when launched GUI-only."""
+    tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    log_path = _PROJECT_ROOT / "logs" / "startup_crash.log"
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(f"\n=== AutoTowerEX Startup Error [{stamp}] ===\n{tb}\n")
+    except Exception:
+        pass
+
+    if sys.stderr is not None:
+        try:
+            sys.stderr.write(tb)
+            sys.stderr.flush()
+        except Exception:
+            pass
+
+    is_headless = bool(os.environ.get("QT_QPA_PLATFORM", "").lower() in ("offscreen", "minimal"))
+    if sys.platform == "win32" and not is_headless and "--screenshot-dir" not in sys.argv:
+        try:
+            import ctypes
+
+            msg = (
+                f"AutoTowerEX Studio 启动失败：\n{type(exc).__name__}: {exc}\n\n"
+                f"完整错误日志已写入：\n{log_path}"
+            )
+            ctypes.windll.user32.MessageBoxW(0, msg, "AutoTowerEX Studio", 0x10)
+        except Exception:
+            pass
+
+try:
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFont, QFontDatabase
+    from PySide6.QtWidgets import QApplication
+
+    from gui.contracts import THEME_MAP
+    from gui.main_window import MainWindow
+    from gui.settings_store import SettingsStore
+except Exception as _import_exc:
+    if __name__ == "__main__":
+        _report_startup_crash(_import_exc)
+        raise SystemExit(1)
+    raise
 
 
 def _ensure_windows_fonts_loaded(app: QApplication) -> None:
@@ -154,4 +195,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except SystemExit:
+        raise
+    except Exception as _exc:
+        _report_startup_crash(_exc)
+        raise SystemExit(1)

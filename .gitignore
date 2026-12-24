@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 *.log
+*.exe
 logs/
 .venv/
 user_data/

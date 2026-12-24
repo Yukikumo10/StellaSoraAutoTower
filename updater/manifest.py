@@ -18,6 +18,7 @@ PROTECTED_TOP_DIRS: frozenset[str] = frozenset(
     {
         "user_data",
         "logs",
+        "python",
         ".venv",
         ".git",
         "dev",

@@ -13,11 +13,14 @@ import argparse
 import functools
 import http.server
 import json
+import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
+import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -73,6 +76,7 @@ EXCLUDED_PATH_PARTS: frozenset[str] = frozenset(
         ".ruff_cache",
         ".git",
         ".venv",
+        "python",
         "user_data",
         "logs",
         "dev",
@@ -84,6 +88,8 @@ EXCLUDED_PATH_PARTS: frozenset[str] = frozenset(
 EXCLUDED_DELTA_SUFFIXES: frozenset[str] = frozenset(
     {
         ".onnx",
+        ".exe",
+        ".dll",
         ".pyc",
         ".pyo",
         ".pyd",
@@ -154,6 +160,21 @@ LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 DEFAULT_MAX_DELTA_MB = 1.5
 IDEAL_DELTA_MB = 1.0
+
+PORTABLE_PYTHON_VERSION = "3.12.10"
+PORTABLE_EMBED_MIRRORS: tuple[str, ...] = (
+    "https://mirrors.huaweicloud.com/python/{version}/python-{version}-embed-amd64.zip",
+    "https://npmmirror.com/mirrors/python/{version}/python-{version}-embed-amd64.zip",
+    "https://www.python.org/ftp/python/{version}/python-{version}-embed-amd64.zip",
+)
+PORTABLE_RUNTIME_PACKAGES: tuple[str, ...] = (
+    "PySide6-Essentials==6.9.2",
+    "MaaFw==6.1.0rc1",
+    "numpy>=2.0.0,<2.6.0",
+    "json-with-comments>=1.3.0",
+    "StrEnum>=0.5.0",
+)
+LAUNCHER_CS_RELPATH = Path("tools") / "launcher" / "AutoTowerEXLauncher.cs"
 
 LAUNCHER_BAT_CONTENT = """@echo off
 chcp 65001 >nul
@@ -433,11 +454,288 @@ def sha256_bytes_hex(data: bytes) -> str:
     return sha256_bytes(data)
 
 
+def find_csc_compiler() -> Path | None:
+    """Locate the built-in Windows .NET Framework C# compiler (``csc.exe``)."""
+    if sys.platform != "win32":
+        return None
+    windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
+    candidates = (
+        windir / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe",
+        windir / "Microsoft.NET" / "Framework" / "v4.0.30319" / "csc.exe",
+    )
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    found = shutil.which("csc")
+    return Path(found) if found else None
+
+
+def compile_launcher_exe(
+    output_exe: Path,
+    *,
+    project_root: Path = PROJECT_ROOT,
+    icon_path: Path | None = None,
+    version: str = APP_VERSION,
+) -> Path:
+    """Compile the native console-free ``AutoTowerEX.exe`` thin launcher via Windows ``csc.exe``."""
+    csc = find_csc_compiler()
+    if csc is None:
+        raise RuntimeError("Windows C# compiler (csc.exe) not found; cannot compile AutoTowerEX.exe")
+
+    root = project_root.resolve()
+    cs_source = root / LAUNCHER_CS_RELPATH
+    if not cs_source.is_file():
+        raise FileNotFoundError(f"Launcher C# source not found: {cs_source}")
+
+    output_exe = Path(output_exe).resolve()
+    output_exe.parent.mkdir(parents=True, exist_ok=True)
+
+    # Normalize version to 4 numeric components for AssemblyVersion/AssemblyFileVersion
+    core_nums = re.findall(r"\d+", str(version))[:4]
+    while len(core_nums) < 4:
+        core_nums.append("0")
+    asm_ver = ".".join(core_nums)
+
+    src_text = cs_source.read_text(encoding="utf-8")
+    src_text = re.sub(r'AssemblyVersion\("[^"]+"\)', f'AssemblyVersion("{asm_ver}")', src_text)
+    src_text = re.sub(r'AssemblyFileVersion\("[^"]+"\)', f'AssemblyFileVersion("{asm_ver}")', src_text)
+
+    with tempfile.TemporaryDirectory(prefix="autotowerex_csc_") as td:
+        tmp_cs = Path(td) / "AutoTowerEXLauncher.cs"
+        tmp_cs.write_text(src_text, encoding="utf-8")
+        cmd = [
+            str(csc),
+            "/nologo",
+            "/target:winexe",
+            "/platform:x64",
+            "/optimize+",
+            "/debug-",
+            "/r:System.dll",
+            "/r:System.Windows.Forms.dll",
+            f"/out:{output_exe}",
+        ]
+        if icon_path is not None:
+            ico = Path(icon_path).resolve()
+            if not ico.is_file():
+                raise FileNotFoundError(f"Icon file not found: {ico}")
+            cmd.append(f"/win32icon:{ico}")
+        cmd.append(str(tmp_cs))
+
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0 or not output_exe.is_file():
+            detail = (proc.stdout + "\n" + proc.stderr).strip()
+            raise RuntimeError(f"csc.exe failed (rc={proc.returncode}): {detail}")
+
+    return output_exe
+
+
+def _download_embeddable_python(
+    dest_zip: Path,
+    *,
+    python_version: str = PORTABLE_PYTHON_VERSION,
+) -> Path:
+    if dest_zip.is_file() and dest_zip.stat().st_size > 1_000_000:
+        return dest_zip
+
+    dest_zip.parent.mkdir(parents=True, exist_ok=True)
+    tmp_zip = dest_zip.with_suffix(".zip.part")
+    errors: list[str] = []
+    for template in PORTABLE_EMBED_MIRRORS:
+        url = template.format(version=python_version)
+        try:
+            print(f"[INFO] Downloading embeddable Python {python_version}: {url}")
+            req = urllib.request.Request(url, headers={"User-Agent": f"AutoTowerEX-Packager/{APP_VERSION}"})
+            with urllib.request.urlopen(req, timeout=45.0) as resp, tmp_zip.open("wb") as fh:
+                shutil.copyfileobj(resp, fh, length=65536)
+            if tmp_zip.stat().st_size < 1_000_000:
+                raise RuntimeError("Downloaded embeddable zip is unexpectedly small")
+            with zipfile.ZipFile(tmp_zip, "r") as zf:
+                if "pythonw.exe" not in zf.namelist():
+                    raise RuntimeError("Embeddable zip missing pythonw.exe")
+            os.replace(tmp_zip, dest_zip)
+            return dest_zip
+        except Exception as exc:
+            errors.append(f"{url}: {exc}")
+            if tmp_zip.exists():
+                tmp_zip.unlink(missing_ok=True)
+
+    raise RuntimeError(
+        f"Failed to download embeddable Python {python_version} from all mirrors: {errors}"
+    )
+
+
+def bundle_portable_python(
+    stage_dir: Path,
+    *,
+    project_root: Path = PROJECT_ROOT,
+    cache_dir: Path | None = None,
+    python_version: str = PORTABLE_PYTHON_VERSION,
+    embed_zip_path: Path | None = None,
+    pip_index_url: str | None = None,
+) -> Path:
+    """Bundle a completely self-contained isolated Python runtime into ``<stage_dir>/python/``."""
+    root = project_root.resolve()
+    cache = (cache_dir or (root / "build" / "runtime_cache")).resolve()
+    wheel_cache = cache / "pip_cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    wheel_cache.mkdir(parents=True, exist_ok=True)
+
+    embed_zip = (
+        Path(embed_zip_path).resolve()
+        if embed_zip_path is not None
+        else _download_embeddable_python(
+            cache / f"python-{python_version}-embed-amd64.zip",
+            python_version=python_version,
+        )
+    )
+
+    py_dir = stage_dir / "python"
+    if py_dir.exists():
+        shutil.rmtree(py_dir)
+    py_dir.mkdir(parents=True, exist_ok=True)
+
+    with zipfile.ZipFile(embed_zip, "r") as zf:
+        zf.extractall(py_dir)
+
+    ver_parts = python_version.split(".")
+    py_mm = f"{ver_parts[0]}.{ver_parts[1]}"
+    py_tag = f"{ver_parts[0]}{ver_parts[1]}"
+
+    # Configure strict embeddable ._pth isolation while exposing app root (`..`)
+    # so `-m` subprocesses and multiprocessing workers work cleanly without PYTHONPATH.
+    pth_path = py_dir / f"python{py_tag}._pth"
+    pth_content = (
+        f"python{py_tag}.zip\n"
+        ".\n"
+        "..\n"
+        "Lib\n"
+        "Lib\\site-packages\n"
+        "import site\n"
+    )
+    pth_path.write_text(pth_content, encoding="utf-8", newline="\r\n")
+
+    site_packages = py_dir / "Lib" / "site-packages"
+    site_packages.mkdir(parents=True, exist_ok=True)
+
+    pip_cmd = [
+        sys.executable,
+        "-m",
+        "pip",
+        "install",
+        "--target",
+        str(site_packages),
+        "--platform",
+        "win_amd64",
+        "--python-version",
+        py_mm,
+        "--implementation",
+        "cp",
+        "--abi",
+        f"cp{py_tag}",
+        "--only-binary=:all:",
+        "--upgrade",
+        "--no-compile",
+        "--cache-dir",
+        str(wheel_cache),
+    ]
+    if pip_index_url:
+        pip_cmd.extend(["-i", pip_index_url])
+    pip_cmd.extend(PORTABLE_RUNTIME_PACKAGES)
+
+    print(f"[INFO] Installing portable runtime wheels into {site_packages} ...")
+    proc = subprocess.run(pip_cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        detail = (proc.stdout + "\n" + proc.stderr).strip()
+        raise RuntimeError(f"Portable wheel installation failed (rc={proc.returncode}):\n{detail}")
+
+    # Strip any __pycache__ / *.pyc directories to keep archive lean and deterministic
+    for cache_folder in list(site_packages.rglob("__pycache__")):
+        if cache_folder.is_dir():
+            shutil.rmtree(cache_folder, ignore_errors=True)
+    # Remove unused console entry scripts generated under site-packages/bin by pip --target
+    bin_dir = site_packages / "bin"
+    if bin_dir.is_dir():
+        shutil.rmtree(bin_dir, ignore_errors=True)
+
+    # Ensure MSVC C++ runtime DLLs sit alongside pythonw.exe so MaaFramework/ONNX/Qt6
+    # load cleanly even on fresh Windows installs without VC++ Redistributable.
+    pyside_dir = site_packages / "PySide6"
+    copied_vc_dlls: list[str] = []
+    if pyside_dir.is_dir():
+        for dll_name in ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "concrt140.dll"):
+            src_dll = pyside_dir / dll_name
+            dst_dll = py_dir / dll_name
+            if src_dll.is_file() and not dst_dll.is_file():
+                shutil.copy2(src_dll, dst_dll)
+                copied_vc_dlls.append(dll_name)
+
+    py_total_mb = sum(f.stat().st_size for f in py_dir.rglob("*") if f.is_file()) / (1024.0 * 1024.0)
+    print(
+        f"[PASS] Bundled portable Python {python_version} into {py_dir} "
+        f"({py_total_mb:.1f} MB unpacked, VC++ DLLs copied: {copied_vc_dlls})"
+    )
+    return py_dir
+
+
+def create_portable_zip(
+    stage_dir: Path,
+    *,
+    out_dir: Path | None = None,
+    version: str = APP_VERSION,
+    update_manifest_path: Path | None = None,
+) -> tuple[Path, str]:
+    """Archive ``stage_dir`` into ``AutoTowerEX-win-x64-v{version}.zip`` with top-level folder."""
+    stage = Path(stage_dir).resolve()
+    target_dist = (out_dir or stage.parent).resolve()
+    target_dist.mkdir(parents=True, exist_ok=True)
+
+    zip_name = f"AutoTowerEX-win-x64-v{version}.zip"
+    zip_path = target_dist / zip_name
+    if zip_path.exists():
+        zip_path.unlink()
+
+    root_folder = stage.name
+    file_count = 0
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for item in sorted(stage.rglob("*")):
+            if not item.is_file():
+                continue
+            rel = item.relative_to(stage).as_posix()
+            arcname = f"{root_folder}/{rel}"
+            zf.write(item, arcname=arcname)
+            file_count += 1
+
+    digest = sha256_file(zip_path)
+    sha_file = target_dist / f"{zip_name}.sha256"
+    sha_file.write_text(f"{digest}  {zip_name}\n", encoding="utf-8")
+
+    if update_manifest_path is not None and Path(update_manifest_path).is_file():
+        mpath = Path(update_manifest_path)
+        raw_manifest = json.loads(mpath.read_text(encoding="utf-8"))
+        raw_manifest["portable_filename"] = zip_name
+        raw_manifest["portable_sha256"] = digest
+        # Re-validate via parse_manifest before persisting
+        parsed = parse_manifest(raw_manifest)
+        mpath.write_text(parsed.to_json(indent=2), encoding="utf-8")
+
+    zip_mb = zip_path.stat().st_size / (1024.0 * 1024.0)
+    print(
+        f"[PASS] Portable ZIP built: {zip_path.name} ({zip_mb:.1f} MB, {file_count} files, "
+        f"sha256={digest[:16]}...)"
+    )
+    return zip_path, digest
+
+
 def build_portable_stage(
     *,
     project_root: Path = PROJECT_ROOT,
     out_dir: Path | None = None,
     version: str = APP_VERSION,
+    compile_exe: bool = True,
+    icon_path: Path | None = None,
+    bundle_python: bool = False,
+    cache_dir: Path | None = None,
+    pip_index_url: str | None = None,
 ) -> Path:
     """Stage a runnable standalone portable directory ``dist/AutoTowerEX-win-x64-v{version}/``."""
     root = project_root.resolve()
@@ -489,13 +787,36 @@ def build_portable_stage(
     if missing_req:
         raise RuntimeError(f"Portable staging missing required files: {missing_req}")
 
-    # 4) Write Windows launchers (console BAT + console-free VBS)
-    (stage_dir / "AutoTowerEX.bat").write_text(LAUNCHER_BAT_CONTENT, encoding="utf-8", newline="\r\n")
-    (stage_dir / "AutoTowerEX.vbs").write_text(LAUNCHER_VBS_CONTENT, encoding="utf-8", newline="\r\n")
+    # 4) Build native Windows GUI launcher AutoTowerEX.exe (or fallback BAT/VBS when csc unavailable)
+    launcher_summary: str
+    if compile_exe and find_csc_compiler() is not None:
+        exe_path = compile_launcher_exe(
+            stage_dir / "AutoTowerEX.exe",
+            project_root=root,
+            icon_path=icon_path,
+            version=version,
+        )
+        exe_kb = exe_path.stat().st_size / 1024.0
+        launcher_summary = f"AutoTowerEX.exe ({exe_kb:.1f} KB)"
+    else:
+        (stage_dir / "AutoTowerEX.bat").write_text(LAUNCHER_BAT_CONTENT, encoding="utf-8", newline="\r\n")
+        (stage_dir / "AutoTowerEX.vbs").write_text(LAUNCHER_VBS_CONTENT, encoding="utf-8", newline="\r\n")
+        launcher_summary = "AutoTowerEX.bat / AutoTowerEX.vbs"
+
+    # 5) Optionally bundle self-contained portable Python runtime for zero-prerequisite unzip-and-run
+    runtime_summary = "no bundled python/"
+    if bundle_python:
+        bundle_portable_python(
+            stage_dir,
+            project_root=root,
+            cache_dir=cache_dir,
+            pip_index_url=pip_index_url,
+        )
+        runtime_summary = f"bundled Python {PORTABLE_PYTHON_VERSION}"
 
     print(
         f"[PASS] Portable staged: {stage_dir} | {len(members)} app files + {onnx_count} OCR .onnx models "
-        f"+ AutoTowerEX.bat / AutoTowerEX.vbs"
+        f"+ {launcher_summary} ({runtime_summary})"
     )
     return stage_dir
 
@@ -690,6 +1011,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--delta-only", action="store_true", help="Build delta ZIP + manifest.json")
     parser.add_argument("--portable", action="store_true", help="Stage runnable Windows portable directory")
     parser.add_argument(
+        "--bundle-python",
+        action="store_true",
+        help="Bundle self-contained embeddable Python 3.12 + runtime wheels into portable stage (implies --portable)",
+    )
+    parser.add_argument(
+        "--zip-portable",
+        action="store_true",
+        help="Archive staged portable directory into AutoTowerEX-win-x64-v{version}.zip (implies --portable)",
+    )
+    parser.add_argument(
+        "--icon",
+        default=None,
+        help="Optional .ico path embedded into AutoTowerEX.exe (omitted by default)",
+    )
+    parser.add_argument(
+        "--pip-index-url",
+        default=None,
+        help="Optional custom PyPI index URL when bundling portable Python wheels",
+    )
+    parser.add_argument(
+        "--build-local-exe",
+        action="store_true",
+        help="Also compile AutoTowerEX.exe into the repository root for local double-click testing",
+    )
+    parser.add_argument(
         "--verify",
         action="store_true",
         help="Run local HTTP end-to-end upgrade + corrupt-SHA256/rollback verification drills",
@@ -710,8 +1056,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--release-notes", default="", help="Optional release notes embedded in manifest.json")
     args = parser.parse_args(argv)
 
-    do_delta = args.delta_only or (not args.portable and not args.verify)
+    do_portable = bool(args.portable or args.bundle_python or args.zip_portable)
+    do_delta = args.delta_only or (not do_portable and not args.verify and not args.build_local_exe)
     out_dir = Path(args.out_dir).resolve() if args.out_dir else (PROJECT_ROOT / "dist")
+    icon_path = Path(args.icon).resolve() if args.icon else None
 
     delta_zip_path = out_dir / f"AutoTowerEX-delta-v{args.version}.zip"
     manifest_path = out_dir / "manifest.json"
@@ -726,12 +1074,32 @@ def main(argv: list[str] | None = None) -> int:
             max_delta_mb=args.max_delta_mb,
         )
 
-    if args.portable:
-        build_portable_stage(
+    if do_portable:
+        stage_dir = build_portable_stage(
             project_root=PROJECT_ROOT,
             out_dir=out_dir,
             version=args.version,
+            compile_exe=True,
+            icon_path=icon_path,
+            bundle_python=bool(args.bundle_python),
+            pip_index_url=args.pip_index_url,
         )
+        if args.zip_portable:
+            create_portable_zip(
+                stage_dir,
+                out_dir=out_dir,
+                version=args.version,
+                update_manifest_path=manifest_path if manifest_path.is_file() else None,
+            )
+
+    if args.build_local_exe:
+        local_exe = compile_launcher_exe(
+            PROJECT_ROOT / "AutoTowerEX.exe",
+            project_root=PROJECT_ROOT,
+            icon_path=icon_path,
+            version=args.version,
+        )
+        print(f"[PASS] Compiled local repo launcher: {local_exe} ({local_exe.stat().st_size / 1024.0:.1f} KB)")
 
     if args.verify:
         run_verify_drill(

@@ -218,6 +218,8 @@ def test_validate_safe_relpath_accepts_valid(raw: str, expected: str) -> None:
         r"user_data\settings.json",
         "logs/run.log",
         "LOGS/app.log",
+        "python/pythonw.exe",
+        "PYTHON/python312.dll",
         ".venv/Scripts/python.exe",
         ".git/config",
         "dev/secret.py",
@@ -315,6 +317,8 @@ def test_build_standalone_delta_pack_size_integrity_and_zero_leaks(tmp_path: Pat
 
 
 def test_build_standalone_portable_stage(tmp_path: Path) -> None:
+    from tools.build_standalone import find_csc_compiler
+
     out_dir = tmp_path / "dist"
     stage_dir = build_portable_stage(
         project_root=PROJECT_ROOT,
@@ -322,8 +326,13 @@ def test_build_standalone_portable_stage(tmp_path: Path) -> None:
         version=APP_VERSION,
     )
     assert stage_dir.is_dir()
-    assert (stage_dir / "AutoTowerEX.bat").is_file()
-    assert (stage_dir / "AutoTowerEX.vbs").is_file()
+    if find_csc_compiler() is not None:
+        exe = stage_dir / "AutoTowerEX.exe"
+        assert exe.is_file()
+        assert exe.read_bytes()[:2] == b"MZ"
+    else:
+        assert (stage_dir / "AutoTowerEX.bat").is_file()
+        assert (stage_dir / "AutoTowerEX.vbs").is_file()
     assert (stage_dir / "requirements.txt").is_file()
     assert (stage_dir / "LICENSE").is_file()
     assert (stage_dir / "vendor" / "maastellasora_ct" / "LICENSE_MaaStellaSora.txt").is_file()
