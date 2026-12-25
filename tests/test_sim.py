@@ -1023,3 +1023,112 @@ def test_owned_plus2_donor_beats_plus1_core_all_floors_and_lv1_must():
         reserved_coin=0,
     )
     assert reason4 == "picked" and idx4 == 0
+
+
+def test_heart_lv6_same_tier_tiebreak_without_cross_span_override():
+    bootstrap_auto_tower_ex()
+    from custom.climb_tower.climb_tower_potential.context import Trekker
+    from custom.climb_tower.climb_tower_potential.state import OwnedPotential
+
+    team = load_team_from_share_code("dark_5note")
+    assert team.has_lv6_tier_split is True
+    main_tk = team.trekkers[0]
+    assert main_tk.lv6_t0 and main_tk.lv6_t1
+    t0_name = main_tk.lv6_t0[0]
+    t1_name = main_tk.lv6_t1[0]
+
+    # 1) All Lv.6 rules use flat base priorities (no 4 / 7 / 8 tier-split penalty)
+    prios = {r.get("priority") for r in team.priority_list if r.get("priority") is not None}
+    assert 4 not in prios and 7 not in prios and 8 not in prios
+
+    adapter = ProductionPolicyAdapter()
+    adapter.start_run(team, PolicyOverrides(), starting_notes=dict(team.starting_notes), ocr_seed=0)
+    st = adapter.u650_state
+    State = adapter.pot_state
+
+    # 2) Opening cross-span: unmarked T1 0->3 MUST beat heart-marked T0 0->2!
+    State.owned_potentials.potentials = []
+    idx_open_cross, r1, _ = adapter.choose_potential_screen(
+        [
+            (0, main_tk.name, t0_name, 0, 2, "common"),
+            (0, main_tk.name, t1_name, 0, 3, "common"),
+        ],
+        source="default",
+        coins=1000,
+        initial_coin=1000,
+        refresh_count=0,
+        refresh_cost=40,
+        reserved_coin=0,
+    )
+    assert r1 == "picked" and idx_open_cross == 1
+
+    # 3) Opening same-span tie-break: heart-marked T0 0->3 MUST beat unmarked T1 0->3!
+    State.owned_potentials.potentials = []
+    idx_open_tie, r2, _ = adapter.choose_potential_screen(
+        [
+            (0, main_tk.name, t1_name, 0, 3, "common"),
+            (0, main_tk.name, t0_name, 0, 3, "common"),
+        ],
+        source="default",
+        coins=1000,
+        initial_coin=1000,
+        refresh_count=0,
+        refresh_cost=40,
+        reserved_coin=0,
+    )
+    assert r2 == "picked" and idx_open_tie == 1
+
+    # 4) Upgrading cross-span: unmarked T1 +2 (2->4) MUST beat heart-marked T0 +1 (2->3)!
+    State.owned_potentials.potentials = [
+        OwnedPotential(t0_name, 2, 6, Trekker(0, None, main_tk.name, True), "common"),
+        OwnedPotential(t1_name, 2, 6, Trekker(0, None, main_tk.name, True), "common"),
+    ]
+    idx_upg_cross, r3, _ = adapter.choose_potential_screen(
+        [
+            (0, main_tk.name, t0_name, 2, 3, "common"),
+            (0, main_tk.name, t1_name, 2, 4, "common"),
+        ],
+        source="default",
+        coins=1000,
+        initial_coin=1000,
+        refresh_count=0,
+        refresh_cost=40,
+        reserved_coin=0,
+    )
+    assert r3 == "picked" and idx_upg_cross == 1
+
+    # 5) Upgrading & enhance same-span tie-break: heart-marked T0 +2 MUST beat unmarked T1 +2!
+    for src in ("default", "enhance"):
+        State.owned_potentials.potentials = [
+            OwnedPotential(t0_name, 2, 6, Trekker(0, None, main_tk.name, True), "common"),
+            OwnedPotential(t1_name, 2, 6, Trekker(0, None, main_tk.name, True), "common"),
+        ]
+        idx_tie, r_tie, _ = adapter.choose_potential_screen(
+            [
+                (0, main_tk.name, t1_name, 2, 4, "common"),
+                (0, main_tk.name, t0_name, 2, 4, "common"),
+            ],
+            source=src,
+            coins=1000,
+            initial_coin=1000,
+            refresh_count=0,
+            refresh_cost=-1 if src == "enhance" else 40,
+            reserved_coin=0,
+        )
+        assert r_tie == "picked" and idx_tie == 1
+
+    # 6) +3 quota guard: unmarked T1 0->3 MUST NOT be blocked even when remaining +3 <= unopened T0!
+    State.owned_potentials.potentials = []
+    st.new_plus3_count = 9  # only 1 +3 quota left while multiple T0 cores remain unopened
+    idx_p3, r_p3, _ = adapter.choose_potential_screen(
+        [
+            (0, main_tk.name, t1_name, 0, 3, "common"),
+        ],
+        source="default",
+        coins=1000,
+        initial_coin=1000,
+        refresh_count=0,
+        refresh_cost=40,
+        reserved_coin=0,
+    )
+    assert r_p3 == "picked" and idx_p3 == 0

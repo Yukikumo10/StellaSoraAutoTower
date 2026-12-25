@@ -345,8 +345,8 @@ class _PotentialDecision(NamedTuple):
 
             def key(p):
                 finish = p.main_target and p.new >= 6
-                # 只有首个补位窗口允许主控满级优先于跨度。
-                head = (p.secondary, not finish, -p.span) if cross else (-p.span, p.secondary, not finish)
+                # 只有首个补位窗口允许主控满级优先于跨度；♥ 心标仅作同阶同跨度破平。
+                head = (not finish, -p.span, p.secondary) if cross else (-p.span, not finish, p.secondary)
                 assist = self.yield_assist and p.role != self.main and p.new >= 6
                 return (*head, not p.main_target, assist, self._upgrade_order(p), p.rank, p.sub_rank)
 
@@ -356,15 +356,17 @@ class _PotentialDecision(NamedTuple):
             return _Pick(chosen, "偏主控强化")
         if self.light_mode:
             chosen = min(valid, key=lambda p: (
-                p.span < 2, p.secondary, p.role != self.main, self._upgrade_order(p), p.rank, p.sub_rank,
+                p.span < 2, p.role != self.main, self._upgrade_order(p), p.secondary, p.rank, p.sub_rank,
             ))
         elif self.prefer_support:
             chosen = min(valid, key=lambda p: (
-                -p.span, p.secondary, p.new != 6, self._upgrade_order(p) if self.has_plus2 else 1,
-                p.role == self.main, -p.old, p.rank, p.sub_rank,
+                -p.span, p.new != 6, self._upgrade_order(p) if self.has_plus2 else 1,
+                p.role == self.main, p.secondary, -p.old, p.rank, p.sub_rank,
             ))
         else:
-            chosen = min(valid, key=lambda p: (p.span < 2, p.rank, self._upgrade_order(p), p.sub_rank))
+            chosen = min(valid, key=lambda p: (
+                p.span < 2, p.rank, self._upgrade_order(p), p.secondary, p.sub_rank,
+            ))
         return _Pick(chosen, "强化")
 
     def _ordinary(self, valid) -> _Pick:
@@ -372,7 +374,7 @@ class _PotentialDecision(NamedTuple):
         if hp and self.lock_main and hp.regular >= 6:
             openings = [p for p in valid if p.missing_main]
             if openings:
-                chosen = min(openings, key=lambda p: (p.secondary, -p.span, p.rank, p.sub_rank))
+                chosen = min(openings, key=lambda p: (-p.span, p.secondary, p.rank, p.sub_rank))
                 return _Pick(chosen, "偏主控优先接住主控缺核")
 
         yield_early = hp and self.yield_assist and self.visits < 3
@@ -383,10 +385,10 @@ class _PotentialDecision(NamedTuple):
                 return _Pick(None, "偏主控+3保护让牌")
 
         def key(p):
-            # 备选优先集中升级，核心同档优先开卡。
+            # 备选优先集中升级，核心同档优先开卡；♥ 心标仅在同屏同阶同跨度时破平。
             owned = (p.old < 1) if p.optional else p.in_owned
             head = (p.rank, owned, -p.span)
-            tail = (self._upgrade_order(p) if self.has_plus2 else 1, p.sub_rank)
+            tail = (self._upgrade_order(p) if self.has_plus2 else 1, p.secondary, p.sub_rank)
             if not yield_early:
                 return (*head, *tail)
             assist = p.role != self.main

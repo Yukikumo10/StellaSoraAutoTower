@@ -297,9 +297,6 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
             reason = "基线留给未开六级核心"
         elif missing and self._matches_any(pot_name, st.all_lv1_must_names):
             reason = "机制卡留待低跨度开卡"
-        elif (st.has_lv6_tier_split and self._matches_any(pot_name, st.t1_core_names)
-              and left <= self._count_below(st.t0_core_targets, 1)):
-            reason = "留给未开心标核心"
         else:
             return False
         st.plus3_rejection_reasons.add(reason)
@@ -326,9 +323,7 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
             return True
         if st.shop_visits < 2 or opened < len(targets) - 1:
             return False
-        return maxed >= max(1, len(targets) - 2) or (
-            st.has_lv6_tier_split and cls._matches_any(pot_name, st.t0_core_targets.get(trekker, ()))
-        )
+        return maxed >= max(1, len(targets) - 2)
 
     def _is_trekker_restricted_draw(self) -> bool:
         """判断本次潜能抽取是否锁定单一角色（限定援护/限定主控/定向特饮/强化均不可通过刷新切换角色）."""
@@ -406,8 +401,7 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
                    and self._role_in_scope(owner))
         if st.hypercarry_full_mode and owner != main and inventory.missing_for(main):
             opening = False
-        defer = (opening and can_defer and not p.in_preset
-                 and not (st.has_lv6_tier_split and canonical in st.t0_core_targets.get(owner, ())))
+        defer = opening and can_defer and not p.in_preset
 
         def matches(names):
             return self._matches_any(name, names)

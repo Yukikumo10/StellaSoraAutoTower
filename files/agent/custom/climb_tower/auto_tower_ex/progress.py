@@ -633,8 +633,7 @@ def _resolve_effective_note_tier(
     - 仅确认潜能状态完整可信 (potentials_reliable)、全必需卡已开且 D==0 时进入 0 档；
     - 极端偏主控 (>=7 核) 在主控未开齐前不降到 1 档；
     - 5 层保持基础档；12/19 层（及未来标定的同阶段）仅存在同构筑同阶段基准时，按 L = baseline_D - D 相对基础档平移至多 ±1 档（限制在 1~4，绝不累积、绝不进 0 档）；
-    - 20 层不跨阶段借用 19 层基准；无匹配基准时安全回退基础档；
-    - 19 层起仍缺 T0 心标主核时，禁止下调放松档位。
+    - 20 层不跨阶段借用 19 层基准；无匹配基准时安全回退基础档。
     """
     st = Universal650State
     base_tier = _compute_base_note_tier()
@@ -696,9 +695,6 @@ def _resolve_effective_note_tier(
         eff = base_tier
         reason = "on_pace"
 
-    if st.shop_visits >= 3 and unopened_t0 > 0 and eff < base_tier:
-        eff = base_tier
-        reason = "t0_unopened_guard"
     if hypercarry_guard and eff < 2:
         eff = 2
         reason = "hypercarry_guard"

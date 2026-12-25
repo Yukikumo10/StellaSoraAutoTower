@@ -412,41 +412,20 @@ def build_priority_list_from_decoded(
             })
 
     # 2) Lv.6 主力核心开卡 (0->2/3)
-    # 若预设码中仅部分 Lv.6 打了 ♥ 心标，则自动分 T0(带♥, prio 2) > T1(无♥, 主控 4 / 援护 5)；
-    # 若全标或全未标，则维持原平级规则 (主控 2 / 援护 3)。
-    tier_split = bool(decoded.get("has_lv6_tier_split", False))
-    if tier_split:
-        for t in decoded["trekkers"]:
-            t0 = [p for p in t.get("lv6_t0", []) if p not in bad]
-            if t0:
-                rules.append({
-                    "trekker": t["name"],
-                    "potential": t0,
-                    "max_level": 1,
-                    "level_span": 2,
-                    "priority": 2,
-                })
-        for t in decoded["trekkers"]:
-            t1 = [p for p in t.get("lv6_t1", []) if p not in bad]
-            if t1:
-                rules.append({
-                    "trekker": t["name"],
-                    "potential": t1,
-                    "max_level": 1,
-                    "level_span": 2,
-                    "priority": 4 if t["slot"] == 0 else 5,
-                })
-    else:
-        for t in decoded["trekkers"]:
-            cores = [p for p in t["lv6_cores"] if p not in bad]
-            if cores:
-                rules.append({
-                    "trekker": t["name"],
-                    "potential": cores,
-                    "max_level": 1,
-                    "level_span": 2,
-                    "priority": 2 if t["slot"] == 0 else 3,
-                })
+    # 全部 Lv.6 核心平级 (主控 2 / 援护 3)，不因 ♥ 心标拉开跨跨度/跨级差距；
+    # 同角色内将带 ♥ 的排在列表靠前位置，同屏同跨度时再由 potential.py 按 ♥ 破平。
+    for t in decoded["trekkers"]:
+        t0 = [p for p in t.get("lv6_t0", []) if p not in bad]
+        t0_set = set(t0)
+        cores = t0 + [p for p in t["lv6_cores"] if p not in bad and p not in t0_set]
+        if cores:
+            rules.append({
+                "trekker": t["name"],
+                "potential": cores,
+                "max_level": 1,
+                "level_span": 2,
+                "priority": 2 if t["slot"] == 0 else 3,
+            })
 
     # 2.5) Lv.1 + ♥ 必抓 1 级机制核：0->1 直接拿下 (priority 3, max_level=1, level_span=1, no_upgrade=True, no_enhance=True)
     # 排在 Lv.6 开卡 0->2/3 (actual 0~1) 之后、Lv.6 核心升级 (actual 5~8) 之前，确保 1 级机制必进包且拿到后绝不继续升级/不进强化机。
@@ -474,37 +453,20 @@ def build_priority_list_from_decoded(
                 ]
             rules.append(entry_m1)
 
-    # 3) Lv.6 主力核心升级 (old >= 1):
-    # 分档模式: T0 主控 5 / 援护 6，T1 主控 7 / 援护 8；平级模式: 主控 5 / 援护 6
-    if tier_split:
-        for t in decoded["trekkers"]:
-            for cname in [p for p in t.get("lv6_t0", []) if p not in bad]:
-                rules.append({
-                    "trekker": t["name"],
-                    "potential": cname,
-                    "priority": 5 if t["slot"] == 0 else 6,
-                    "condition": [{"trekker": t["name"], "potential": cname, "level_at_least": 1}],
-                })
-        for t in decoded["trekkers"]:
-            for cname in [p for p in t.get("lv6_t1", []) if p not in bad]:
-                rules.append({
-                    "trekker": t["name"],
-                    "potential": cname,
-                    "priority": 7 if t["slot"] == 0 else 8,
-                    "condition": [{"trekker": t["name"], "potential": cname, "level_at_least": 1}],
-                })
-    else:
-        for t in decoded["trekkers"]:
-            cores = [p for p in t["lv6_cores"] if p not in bad]
-            for cname in cores:
-                rules.append({
-                    "trekker": t["name"],
-                    "potential": cname,
-                    "priority": 5 if t["slot"] == 0 else 6,
-                    "condition": [
-                        {"trekker": t["name"], "potential": cname, "level_at_least": 1}
-                    ],
-                })
+    # 3) Lv.6 主力核心升级 (old >= 1): 全 Lv.6 平级 (主控 5 / 援护 6)，同屏同级时按 ♥ 破平
+    for t in decoded["trekkers"]:
+        t0 = [p for p in t.get("lv6_t0", []) if p not in bad]
+        t0_set = set(t0)
+        cores = t0 + [p for p in t["lv6_cores"] if p not in bad and p not in t0_set]
+        for cname in cores:
+            rules.append({
+                "trekker": t["name"],
+                "potential": cname,
+                "priority": 5 if t["slot"] == 0 else 6,
+                "condition": [
+                    {"trekker": t["name"], "potential": cname, "level_at_least": 1}
+                ],
+            })
 
     # 4) Lv.1~5 备选：仅在该角色全部 Lv.6 核心均已满级 Lv.6 后解锁（全条目 no_enhance=True，受全队替补总和<=6级上限约束）
     for t in decoded["trekkers"]:
@@ -545,42 +507,20 @@ def build_priority_list_from_decoded(
                 }
                 rules.append(entry_upg)
 
-    # 5) Lv.6 主力核心 refresh=2 放开 0->1 安全网 (分档时 T0 12/13, T1 13/14)
-    if tier_split:
-        for t in decoded["trekkers"]:
-            t0 = [p for p in t.get("lv6_t0", []) if p not in bad]
-            if t0:
-                rules.append({
-                    "trekker": t["name"],
-                    "potential": t0,
-                    "max_level": 1,
-                    "level_span": 1,
-                    "refresh": 2,
-                    "priority": 12 if t["slot"] == 0 else 13,
-                })
-        for t in decoded["trekkers"]:
-            t1 = [p for p in t.get("lv6_t1", []) if p not in bad]
-            if t1:
-                rules.append({
-                    "trekker": t["name"],
-                    "potential": t1,
-                    "max_level": 1,
-                    "level_span": 1,
-                    "refresh": 2,
-                    "priority": 13 if t["slot"] == 0 else 14,
-                })
-    else:
-        for t in decoded["trekkers"]:
-            cores = [p for p in t["lv6_cores"] if p not in bad]
-            if cores:
-                rules.append({
-                    "trekker": t["name"],
-                    "potential": cores,
-                    "max_level": 1,
-                    "level_span": 1,
-                    "refresh": 2,
-                    "priority": 12 if t["slot"] == 0 else 13,
-                })
+    # 5) Lv.6 主力核心 refresh=2 放开 0->1 安全网 (全 Lv.6 平级: 主控 12 / 援护 13)
+    for t in decoded["trekkers"]:
+        t0 = [p for p in t.get("lv6_t0", []) if p not in bad]
+        t0_set = set(t0)
+        cores = t0 + [p for p in t["lv6_cores"] if p not in bad and p not in t0_set]
+        if cores:
+            rules.append({
+                "trekker": t["name"],
+                "potential": cores,
+                "max_level": 1,
+                "level_span": 1,
+                "refresh": 2,
+                "priority": 12 if t["slot"] == 0 else 13,
+            })
 
     # 6) Lv.1~5 替补 refresh>=2 接盘（按 5>4>3>2>1 顺序，全条目 no_enhance=True，运行时严格受「全队替补总和<=6级 + 优先升已有单张 + 禁抢+3」约束）
     for lv in (5, 4, 3, 2, 1):
