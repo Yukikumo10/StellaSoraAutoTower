@@ -1,11 +1,11 @@
-"""Canonical version metadata and update mirror configuration for AutoTowerEX Studio."""
+"""Canonical version metadata and update mirror configuration for SuperVita."""
 
 from __future__ import annotations
 
 import os
 from typing import Iterable
 
-APP_NAME = "AutoTowerEX Studio"
+APP_NAME = "SuperVita"
 APP_VERSION = "2.0.0"
 MIN_RUNTIME_VERSION = "2.0.0"
 GITHUB_REPO = "Yukikumo10/StellaSoraAutoTower"

@@ -1,4 +1,4 @@
-# StellaSoraAutoTower (AutoTowerEX)
+# SuperVita (StellaSoraAutoTower)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![GitHub](https://img.shields.io/badge/GitHub-Yukikumo10%2FStellaSoraAutoTower-181717?logo=github)](https://github.com/Yukikumo10/StellaSoraAutoTower)
@@ -13,7 +13,7 @@ An automated, preset-driven Tower 8 endgame record farming extension for **MaaSt
 
 - **Any Element, Any 3-Trekker Team via In-Game Preset ShareCode**: Supports both the latest share codes (with Main Discs & `♥` heart marks) and legacy share codes. Automatically switches between Water/Wind, Fire/Dark, and Light/Earth towers based on the Main Trekker's element.
 - **Intuitive Preset Marking Rules (`Lv.6` / `♥` / `Lv.1–5`)**:
-  - **`Lv.6`**: Mandatory max-level core potentials. If you mark *some* (not all) `Lv.6` potentials with `♥`, marked cores are prioritized for opening, upgrading, and reserving the global `10×` `0→3` bonus cap; if all or none are marked, all `Lv.6` cores share equal priority.
+  - **`Lv.6`**: Mandatory max-level core potentials. All `Lv.6` cores share equal priority so heart marks never sacrifice level spans; `♥` acts as a same-screen same-tier tie-breaker (and preferred recipient when post-run edit points are scarce).
   - **`Lv.1` + `♥`**: Mandatory **1-level mechanic unlock** (grabbed immediately on `0→1`, never upgraded or enhanced, does not consume substitute budget, and automatically waits for all `Lv.6` cores to open if a trekker's `Lv.6 + Lv.1♥` exceeds the 8/7/7 regular slot cap).
   - **Other `Lv.1` (unmarked) & `Lv.2–5`**: Optional substitutes / record-edit donors (ordered `5 > 4 > 3 > 2 > 1`, `no_enhance: true`, whole-team substitute level total capped at `<= 6` and concentrated onto one card to align with the 5-point record edit cap).
 - **Zero-Click Disc & Concerto Recognition**: Decodes all 3 Main Discs and 6 Concertos straight from new preset codes, or reads them directly from the pre-start Disc Setup screen (with automatic 5F bag scan fallback when starting mid-run).

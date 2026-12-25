@@ -6,17 +6,17 @@ using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("AutoTowerEX Studio")]
-[assembly: AssemblyDescription("AutoTowerEX Studio Native Windows Launcher")]
-[assembly: AssemblyProduct("AutoTowerEX Studio")]
+[assembly: AssemblyTitle("SuperVita")]
+[assembly: AssemblyDescription("SuperVita Native Windows Launcher")]
+[assembly: AssemblyProduct("SuperVita")]
 [assembly: AssemblyVersion("2.0.0.0")]
 [assembly: AssemblyFileVersion("2.0.0.0")]
 
-namespace AutoTowerEXLauncher
+namespace SuperVitaLauncher
 {
     internal static class Program
     {
-        private const string AppTitle = "AutoTowerEX Studio";
+        private const string AppTitle = "SuperVita";
 
         [STAThread]
         private static int Main(string[] args)
@@ -37,7 +37,7 @@ namespace AutoTowerEXLauncher
                     ShowError(
                         "未在当前目录找到主程序文件 (app.py)。\n\n" +
                         "请确认已将完整压缩包解压到同一文件夹后再运行，\n" +
-                        "不要只单独复制 AutoTowerEX.exe。\n\n" +
+                        "不要只单独复制 SuperVita.exe。\n\n" +
                         "当前目录：" + appDir
                     );
                     return 2;
@@ -50,7 +50,7 @@ namespace AutoTowerEXLauncher
                 {
                     ShowError(
                         "未找到内置 Python 运行环境 (python\\pythonw.exe) 或开发虚拟环境 (.venv)。\n\n" +
-                        "请确认您下载的是完整绿色便携包 (AutoTowerEX-win-x64-*.zip)\n" +
+                        "请确认您下载的是完整绿色便携包 (SuperVita-win-x64-*.zip)\n" +
                         "并已完整解压，或先在源码目录配置好 .venv 环境。\n\n" +
                         "当前目录：" + appDir
                     );
@@ -149,7 +149,7 @@ namespace AutoTowerEXLauncher
                             ? "\n详细错误日志已保存到：\n" + crashLog
                             : "\n可能是系统缺少 VC++ 运行库，或安全软件拦截了 python 目录下的 DLL 文件。";
                         ShowError(
-                            "AutoTowerEX Studio 启动异常退出（退出码：" + proc.ExitCode + " / " + hexCode + "）。" + extra
+                            "SuperVita 启动异常退出（退出码：" + proc.ExitCode + " / " + hexCode + "）。" + extra
                         );
                         return proc.ExitCode;
                     }
@@ -159,7 +159,7 @@ namespace AutoTowerEXLauncher
             }
             catch (Exception ex)
             {
-                ShowError("启动 AutoTowerEX Studio 时发生异常：\n\n" + ex.Message);
+                ShowError("启动 SuperVita 时发生异常：\n\n" + ex.Message);
                 return 1;
             }
         }

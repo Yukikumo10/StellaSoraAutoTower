@@ -73,7 +73,7 @@ def _create_synthetic_delta(
 ) -> tuple[Path, Path, dict[str, Any]]:
     """Build a synthetic delta zip + manifest.json inside ``serve_dir``."""
     serve_dir.mkdir(parents=True, exist_ok=True)
-    delta_name = f"AutoTowerEX-delta-v{version}.zip"
+    delta_name = f"SuperVita-delta-v{version}.zip"
     zip_path = serve_dir / delta_name
 
     entries = raw_zip_entries if raw_zip_entries is not None else files
@@ -113,7 +113,7 @@ def _create_synthetic_delta(
 
 
 def test_version_constants_and_mirror_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert APP_NAME == "AutoTowerEX Studio"
+    assert APP_NAME == "SuperVita"
     assert APP_VERSION == "2.0.0"
     assert MIN_RUNTIME_VERSION == "2.0.0"
     assert len(DEFAULT_UPDATE_MIRRORS) == 2
@@ -237,7 +237,7 @@ def test_parse_manifest_rejects_unsafe_file_and_removed_paths() -> None:
         "schema_version": 1,
         "version": "2.0.1",
         "min_runtime_version": "2.0.0",
-        "delta_filename": "AutoTowerEX-delta-v2.0.1.zip",
+        "delta_filename": "SuperVita-delta-v2.0.1.zip",
         "delta_size": 123,
         "delta_sha256": good_hash,
         "files": {"app.py": good_hash},
@@ -271,7 +271,7 @@ def test_leak_scanner_catches_synthetic_leaks() -> None:
     assert scan_text_for_leaks("a.py", sample_user_path)
     assert scan_text_for_leaks("b.py", sample_uid)
     assert scan_text_for_leaks("c.py", sample_water)
-    assert not scan_text_for_leaks("clean.py", 'APP_NAME = "AutoTowerEX Studio"\n')
+    assert not scan_text_for_leaks("clean.py", 'APP_NAME = "SuperVita"\n')
 
 
 def test_build_standalone_delta_pack_size_integrity_and_zero_leaks(tmp_path: Path) -> None:
@@ -284,7 +284,7 @@ def test_build_standalone_delta_pack_size_integrity_and_zero_leaks(tmp_path: Pat
 
     assert zip_path.is_file()
     assert manifest_path.is_file()
-    assert zip_path.name == f"AutoTowerEX-delta-v{APP_VERSION}.zip"
+    assert zip_path.name == f"SuperVita-delta-v{APP_VERSION}.zip"
 
     # Size budget check (< 1.5 MB hard cap, ideally < 1 MB)
     zip_size = zip_path.stat().st_size
@@ -327,12 +327,12 @@ def test_build_standalone_portable_stage(tmp_path: Path) -> None:
     )
     assert stage_dir.is_dir()
     if find_csc_compiler() is not None:
-        exe = stage_dir / "AutoTowerEX.exe"
+        exe = stage_dir / "SuperVita.exe"
         assert exe.is_file()
         assert exe.read_bytes()[:2] == b"MZ"
     else:
-        assert (stage_dir / "AutoTowerEX.bat").is_file()
-        assert (stage_dir / "AutoTowerEX.vbs").is_file()
+        assert (stage_dir / "SuperVita.bat").is_file()
+        assert (stage_dir / "SuperVita.vbs").is_file()
     assert (stage_dir / "requirements.txt").is_file()
     assert (stage_dir / "LICENSE").is_file()
     assert (stage_dir / "vendor" / "maastellasora_ct" / "LICENSE_MaaStellaSora.txt").is_file()
@@ -714,15 +714,16 @@ def test_release_proxy_snippet_allowlist_rules() -> None:
     snippet = (PROJECT_ROOT / "telemetry-worker" / "release-proxy-snippet.js").read_text(encoding="utf-8")
     assert "Yukikumo10/StellaSoraAutoTower" in snippet
     assert "manifest\\.json" in snippet
-    assert "AutoTowerEX-" in snippet
+    assert "SuperVita" in snippet
     assert "Method not allowed" in snippet
 
     latest_re = re.compile(
-        r"^/releases/latest/download/(manifest\.json|AutoTowerEX-[A-Za-z0-9._-]+\.zip)$"
+        r"^/releases/latest/download/(manifest\.json|(?:SuperVita|AutoTowerEX)-[A-Za-z0-9._-]+\.zip)$"
     )
     assert latest_re.match("/releases/latest/download/manifest.json")
+    assert latest_re.match("/releases/latest/download/SuperVita-delta-v2.0.0.zip")
+    assert latest_re.match("/releases/latest/download/SuperVita-win-x64-v2.0.0.zip")
     assert latest_re.match("/releases/latest/download/AutoTowerEX-delta-v2.0.0.zip")
-    assert latest_re.match("/releases/latest/download/AutoTowerEX-win-x64-v2.0.0.zip")
     assert not latest_re.match("/releases/latest/download/evil.exe")
     assert not latest_re.match("/releases/latest/download/../../secrets")
     assert not latest_re.match("/other/repo/releases/latest/download/manifest.json")

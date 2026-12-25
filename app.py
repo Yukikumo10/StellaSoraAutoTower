@@ -1,4 +1,4 @@
-"""Standalone PySide6 desktop GUI entry point for AutoTowerEX Studio.
+"""Standalone PySide6 desktop GUI entry point for SuperVita.
 
 Supports interactive desktop launch as well as CLI preview and automated
 offscreen visual verification:
@@ -30,7 +30,7 @@ def _report_startup_crash(exc: BaseException) -> None:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with log_path.open("a", encoding="utf-8") as fh:
-            fh.write(f"\n=== AutoTowerEX Startup Error [{stamp}] ===\n{tb}\n")
+            fh.write(f"\n=== SuperVita Startup Error [{stamp}] ===\n{tb}\n")
     except Exception:
         pass
 
@@ -47,10 +47,10 @@ def _report_startup_crash(exc: BaseException) -> None:
             import ctypes
 
             msg = (
-                f"AutoTowerEX Studio 启动失败：\n{type(exc).__name__}: {exc}\n\n"
+                f"SuperVita 启动失败：\n{type(exc).__name__}: {exc}\n\n"
                 f"完整错误日志已写入：\n{log_path}"
             )
-            ctypes.windll.user32.MessageBoxW(0, msg, "AutoTowerEX Studio", 0x10)
+            ctypes.windll.user32.MessageBoxW(0, msg, "SuperVita", 0x10)
         except Exception:
             pass
 
@@ -98,7 +98,7 @@ def _ensure_windows_fonts_loaded(app: QApplication) -> None:
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="AutoTowerEX Studio Standalone Desktop GUI")
+    parser = argparse.ArgumentParser(description="SuperVita Standalone Desktop GUI")
     parser.add_argument(
         "--theme",
         choices=("light", "dark"),
@@ -162,8 +162,8 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
     app = QApplication(sys.argv[:1])
-    app.setApplicationName("AutoTowerEX Studio")
-    app.setOrganizationName("AutoTowerEX")
+    app.setApplicationName("SuperVita")
+    app.setOrganizationName("SuperVita")
     _ensure_windows_fonts_loaded(app)
 
     store = SettingsStore(project_root=_PROJECT_ROOT)

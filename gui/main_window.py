@@ -1,4 +1,4 @@
-"""Main application window shell for AutoTowerEX Studio (pure PySide6, LGPLv3).
+"""Main application window shell for SuperVita (pure PySide6, LGPLv3).
 
 Provides:
 - Soft Astral Pearl (light) and Soft Twilight Slate (dark) ambient gradient canvas
@@ -562,7 +562,7 @@ class _PlaceholderPage(QWidget):
 
 
 class MainWindow(QMainWindow):
-    """Standalone desktop main window for AutoTowerEX Studio."""
+    """Standalone desktop main window for SuperVita."""
 
     PAGE_ORDER: tuple[tuple[str, str], ...] = (
         ("launch", "出征台"),
@@ -598,7 +598,7 @@ class MainWindow(QMainWindow):
         self._page_indices: dict[str, int] = {}
         self._window_detected_count = 0
 
-        self.setWindowTitle("AutoTowerEX Studio")
+        self.setWindowTitle("SuperVita")
         self.setWindowIcon(build_app_icon(self._tokens))
         self.resize(1280, 720)
         self.setMinimumSize(1040, 640)
@@ -649,7 +649,7 @@ class MainWindow(QMainWindow):
 
         brand_text = QVBoxLayout()
         brand_text.setSpacing(1)
-        b_title = QLabel("AutoTowerEX", self._sidebar)
+        b_title = QLabel("SuperVita", self._sidebar)
         b_title.setObjectName("BrandTitle")
         b_sub = QLabel("星塔自动爬塔", self._sidebar)
         b_sub.setObjectName("BrandSubtitle")
@@ -699,7 +699,7 @@ class MainWindow(QMainWindow):
         tb_lay.setContentsMargins(24, 8, 24, 2)
         tb_lay.setSpacing(10)
 
-        self._header_title = QLabel(f"AutoTowerEX Studio · v{self._app_version}", top_bar)
+        self._header_title = QLabel(f"SuperVita · v{self._app_version}", top_bar)
         self._header_title.setObjectName("HeaderTitle")
         tb_lay.addWidget(self._header_title)
         tb_lay.addStretch(1)
@@ -828,10 +828,10 @@ class MainWindow(QMainWindow):
         return True
 
     def _on_update_available(self, remote_version: str, _size_kb: float) -> None:
-        self._header_title.setText(f"AutoTowerEX Studio · v{self._app_version} · 发现新版本 v{remote_version}")
+        self._header_title.setText(f"SuperVita · v{self._app_version} · 发现新版本 v{remote_version}")
 
     def _on_auto_update_applied(self, new_version: str) -> None:
-        self._header_title.setText(f"AutoTowerEX Studio · 已更新至 v{new_version}（重启生效）")
+        self._header_title.setText(f"SuperVita · 已更新至 v{new_version}（重启生效）")
 
     def switch_page(self, key: str) -> None:
         idx = self._page_indices.get(key)

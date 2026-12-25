@@ -190,7 +190,7 @@ class UpdateManager:
             str(github_api_url).strip() if github_api_url is not None else GITHUB_API_LATEST_RELEASE_URL
         )
         self._github_asset_urls: dict[str, str] = {}
-        self._user_agent = f"AutoTowerEX-Updater/{self.current_version}"
+        self._user_agent = f"SuperVita-Updater/{self.current_version}"
 
     def set_github_token(self, token: str) -> None:
         """Update the optional GitHub Personal Access Token used for GitHub hosts."""

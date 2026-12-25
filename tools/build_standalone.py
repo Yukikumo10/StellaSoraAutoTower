@@ -1,4 +1,4 @@
-"""Standalone portable & < 1 MB delta release packager for AutoTowerEX Studio.
+"""Standalone portable & < 1 MB delta release packager for SuperVita.
 
 Usage:
   python tools/build_standalone.py --delta-only
@@ -174,7 +174,7 @@ PORTABLE_RUNTIME_PACKAGES: tuple[str, ...] = (
     "json-with-comments>=1.3.0",
     "StrEnum>=0.5.0",
 )
-LAUNCHER_CS_RELPATH = Path("tools") / "launcher" / "AutoTowerEXLauncher.cs"
+LAUNCHER_CS_RELPATH = Path("tools") / "launcher" / "SuperVitaLauncher.cs"
 
 LAUNCHER_BAT_CONTENT = """@echo off
 chcp 65001 >nul
@@ -198,7 +198,7 @@ if not exist "%APP_DIR%\\app.py" (
 set "EXIT_CODE=%ERRORLEVEL%"
 if not "%EXIT_CODE%"=="0" (
     echo.
-    echo [AutoTowerEX Studio] Exited with code %EXIT_CODE%.
+    echo [SuperVita] Exited with code %EXIT_CODE%.
     echo If dependencies are missing, run: "%PY_EXE%" -m pip install -r "%APP_DIR%\\requirements.txt"
     pause
 )
@@ -214,7 +214,7 @@ appDir = fso.GetParentFolderName(WScript.ScriptFullName)
 appPy = fso.BuildPath(appDir, "app.py")
 
 If Not fso.FileExists(appPy) Then
-    MsgBox "app.py not found in: " & appDir, vbCritical, "AutoTowerEX Studio"
+    MsgBox "app.py not found in: " & appDir, vbCritical, "SuperVita"
     WScript.Quit 1
 End If
 
@@ -371,12 +371,12 @@ def build_delta_pack(
     max_delta_mb: float = DEFAULT_MAX_DELTA_MB,
     removed_files: list[str] | None = None,
 ) -> tuple[Path, Path, UpdateManifest]:
-    """Build ``AutoTowerEX-delta-v{version}.zip`` and ``manifest.json`` with strict leak & size checks."""
+    """Build ``SuperVita-delta-v{version}.zip`` and ``manifest.json`` with strict leak & size checks."""
     root = project_root.resolve()
     target_dist = (out_dir or (root / "dist")).resolve()
     target_dist.mkdir(parents=True, exist_ok=True)
 
-    delta_filename = f"AutoTowerEX-delta-v{version}.zip"
+    delta_filename = f"SuperVita-delta-v{version}.zip"
     zip_path = target_dist / delta_filename
     manifest_path = target_dist / "manifest.json"
 
@@ -477,10 +477,10 @@ def compile_launcher_exe(
     icon_path: Path | None = None,
     version: str = APP_VERSION,
 ) -> Path:
-    """Compile the native console-free ``AutoTowerEX.exe`` thin launcher via Windows ``csc.exe``."""
+    """Compile the native console-free ``SuperVita.exe`` thin launcher via Windows ``csc.exe``."""
     csc = find_csc_compiler()
     if csc is None:
-        raise RuntimeError("Windows C# compiler (csc.exe) not found; cannot compile AutoTowerEX.exe")
+        raise RuntimeError("Windows C# compiler (csc.exe) not found; cannot compile SuperVita.exe")
 
     root = project_root.resolve()
     cs_source = root / LAUNCHER_CS_RELPATH
@@ -500,8 +500,8 @@ def compile_launcher_exe(
     src_text = re.sub(r'AssemblyVersion\("[^"]+"\)', f'AssemblyVersion("{asm_ver}")', src_text)
     src_text = re.sub(r'AssemblyFileVersion\("[^"]+"\)', f'AssemblyFileVersion("{asm_ver}")', src_text)
 
-    with tempfile.TemporaryDirectory(prefix="autotowerex_csc_") as td:
-        tmp_cs = Path(td) / "AutoTowerEXLauncher.cs"
+    with tempfile.TemporaryDirectory(prefix="supervita_csc_") as td:
+        tmp_cs = Path(td) / "SuperVitaLauncher.cs"
         tmp_cs.write_text(src_text, encoding="utf-8")
         cmd = [
             str(csc),
@@ -544,7 +544,7 @@ def _download_embeddable_python(
         url = template.format(version=python_version)
         try:
             print(f"[INFO] Downloading embeddable Python {python_version}: {url}")
-            req = urllib.request.Request(url, headers={"User-Agent": f"AutoTowerEX-Packager/{APP_VERSION}"})
+            req = urllib.request.Request(url, headers={"User-Agent": f"SuperVita-Packager/{APP_VERSION}"})
             with urllib.request.urlopen(req, timeout=45.0) as resp, tmp_zip.open("wb") as fh:
                 shutil.copyfileobj(resp, fh, length=65536)
             if tmp_zip.stat().st_size < 1_000_000:
@@ -684,12 +684,12 @@ def create_portable_zip(
     version: str = APP_VERSION,
     update_manifest_path: Path | None = None,
 ) -> tuple[Path, str]:
-    """Archive ``stage_dir`` into ``AutoTowerEX-win-x64-v{version}.zip`` with top-level folder."""
+    """Archive ``stage_dir`` into ``SuperVita-win-x64-v{version}.zip`` with top-level folder."""
     stage = Path(stage_dir).resolve()
     target_dist = (out_dir or stage.parent).resolve()
     target_dist.mkdir(parents=True, exist_ok=True)
 
-    zip_name = f"AutoTowerEX-win-x64-v{version}.zip"
+    zip_name = f"SuperVita-win-x64-v{version}.zip"
     zip_path = target_dist / zip_name
     if zip_path.exists():
         zip_path.unlink()
@@ -737,10 +737,10 @@ def build_portable_stage(
     cache_dir: Path | None = None,
     pip_index_url: str | None = None,
 ) -> Path:
-    """Stage a runnable standalone portable directory ``dist/AutoTowerEX-win-x64-v{version}/``."""
+    """Stage a runnable standalone portable directory ``dist/SuperVita-win-x64-v{version}/``."""
     root = project_root.resolve()
     target_dist = (out_dir or (root / "dist")).resolve()
-    stage_dir = target_dist / f"AutoTowerEX-win-x64-v{version}"
+    stage_dir = target_dist / f"SuperVita-win-x64-v{version}"
 
     if stage_dir.exists():
         shutil.rmtree(stage_dir)
@@ -787,21 +787,21 @@ def build_portable_stage(
     if missing_req:
         raise RuntimeError(f"Portable staging missing required files: {missing_req}")
 
-    # 4) Build native Windows GUI launcher AutoTowerEX.exe (or fallback BAT/VBS when csc unavailable)
+    # 4) Build native Windows GUI launcher SuperVita.exe (or fallback BAT/VBS when csc unavailable)
     launcher_summary: str
     if compile_exe and find_csc_compiler() is not None:
         exe_path = compile_launcher_exe(
-            stage_dir / "AutoTowerEX.exe",
+            stage_dir / "SuperVita.exe",
             project_root=root,
             icon_path=icon_path,
             version=version,
         )
         exe_kb = exe_path.stat().st_size / 1024.0
-        launcher_summary = f"AutoTowerEX.exe ({exe_kb:.1f} KB)"
+        launcher_summary = f"SuperVita.exe ({exe_kb:.1f} KB)"
     else:
-        (stage_dir / "AutoTowerEX.bat").write_text(LAUNCHER_BAT_CONTENT, encoding="utf-8", newline="\r\n")
-        (stage_dir / "AutoTowerEX.vbs").write_text(LAUNCHER_VBS_CONTENT, encoding="utf-8", newline="\r\n")
-        launcher_summary = "AutoTowerEX.bat / AutoTowerEX.vbs"
+        (stage_dir / "SuperVita.bat").write_text(LAUNCHER_BAT_CONTENT, encoding="utf-8", newline="\r\n")
+        (stage_dir / "SuperVita.vbs").write_text(LAUNCHER_VBS_CONTENT, encoding="utf-8", newline="\r\n")
+        launcher_summary = "SuperVita.bat / SuperVita.vbs"
 
     # 5) Optionally bundle self-contained portable Python runtime for zero-prerequisite unzip-and-run
     runtime_summary = "no bundled python/"
@@ -846,7 +846,7 @@ def run_verify_drill(
 
     manifest = parse_manifest(json.loads(manifest_path.read_text(encoding="utf-8")))
 
-    with tempfile.TemporaryDirectory(prefix="autotowerex_verify_") as td:
+    with tempfile.TemporaryDirectory(prefix="supervita_verify_") as td:
         tmp_root = Path(td)
 
         # Serve real dist directory for Drill 1 & Drill 2b
@@ -1006,7 +1006,7 @@ def run_verify_drill(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Build AutoTowerEX Studio standalone portable staging & < 1 MB delta pack."
+        description="Build SuperVita standalone portable staging & < 1 MB delta pack."
     )
     parser.add_argument("--delta-only", action="store_true", help="Build delta ZIP + manifest.json")
     parser.add_argument("--portable", action="store_true", help="Stage runnable Windows portable directory")
@@ -1018,12 +1018,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--zip-portable",
         action="store_true",
-        help="Archive staged portable directory into AutoTowerEX-win-x64-v{version}.zip (implies --portable)",
+        help="Archive staged portable directory into SuperVita-win-x64-v{version}.zip (implies --portable)",
     )
     parser.add_argument(
         "--icon",
         default=None,
-        help="Optional .ico path embedded into AutoTowerEX.exe (omitted by default)",
+        help="Optional .ico path embedded into SuperVita.exe (omitted by default)",
     )
     parser.add_argument(
         "--pip-index-url",
@@ -1033,7 +1033,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--build-local-exe",
         action="store_true",
-        help="Also compile AutoTowerEX.exe into the repository root for local double-click testing",
+        help="Also compile SuperVita.exe into the repository root for local double-click testing",
     )
     parser.add_argument(
         "--verify",
@@ -1061,7 +1061,7 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = Path(args.out_dir).resolve() if args.out_dir else (PROJECT_ROOT / "dist")
     icon_path = Path(args.icon).resolve() if args.icon else None
 
-    delta_zip_path = out_dir / f"AutoTowerEX-delta-v{args.version}.zip"
+    delta_zip_path = out_dir / f"SuperVita-delta-v{args.version}.zip"
     manifest_path = out_dir / "manifest.json"
 
     if do_delta or (args.verify and (not delta_zip_path.is_file() or not manifest_path.is_file())):
@@ -1094,7 +1094,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.build_local_exe:
         local_exe = compile_launcher_exe(
-            PROJECT_ROOT / "AutoTowerEX.exe",
+            PROJECT_ROOT / "SuperVita.exe",
             project_root=PROJECT_ROOT,
             icon_path=icon_path,
             version=args.version,

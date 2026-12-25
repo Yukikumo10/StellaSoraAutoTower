@@ -1,4 +1,4 @@
-"""Headless PySide6 GUI test suite for AutoTowerEX Studio.
+"""Headless PySide6 GUI test suite for SuperVita.
 
 Verifies:
   1. Custom QPainter widgets paint cleanly in both Light and Dark themes.
@@ -335,7 +335,7 @@ class _FakeApplyResult:
     applied_files: list[str] = field(default_factory=lambda: ["gui/pages/sim_page.py"])
     removed_files: list[str] = field(default_factory=list)
     rolled_back: bool = False
-    active_mirror: str = "https://github.com/Yukikumo10/StellaSoraAutoTower/releases/latest/download/AutoTowerEX-delta-v2.1.0.zip"
+    active_mirror: str = "https://github.com/Yukikumo10/StellaSoraAutoTower/releases/latest/download/SuperVita-delta-v2.1.0.zip"
     delta_sha256: str = "a" * 64
     error: str = ""
     needs_restart: bool = True
@@ -515,6 +515,8 @@ def test_main_window_full_smoke_all_pages_both_themes(qapp: QApplication, tmp_pa
         persist_theme_override=False,
     )
     try:
+        assert win.windowTitle() == "SuperVita"
+        assert win._header_title.text().startswith("SuperVita · v")
         # Verify real SimPage and RecordsPage (not placeholders) are mounted
         assert isinstance(win.sim_page, SimPage)
         assert isinstance(win.records_page, RecordsPage)

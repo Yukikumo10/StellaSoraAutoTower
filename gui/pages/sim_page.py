@@ -909,7 +909,7 @@ class SimPage(QWidget):
         res = self._last_result
         if not res:
             return [
-                "# AutoTowerEX 离线爬塔模拟报告（示例预览）",
+                "# SuperVita 离线爬塔模拟报告（示例预览）",
                 "",
                 f"- 预设：`{self._active_code}`",
                 "- 状态：尚未运行实时 CRN 配对消融。",
@@ -923,7 +923,7 @@ class SimPage(QWidget):
         b_harm = float((b_metrics.get("edited_harmony_sum") or {}).get("mean", 0.0))
         c_harm = float((c_metrics.get("edited_harmony_sum") or {}).get("mean", 0.0))
         lines = [
-            f"# AutoTowerEX 离线爬塔 CRN 配对消融报告",
+            f"# SuperVita 离线爬塔 CRN 配对消融报告",
             "",
             f"- 预设：**{res.get('preset_name', self._active_code)}**",
             f"- 配对局数：**N = {res.get('n_runs', 0):,}**（种子 `#{res.get('seed', 42)}`）",

@@ -1,15 +1,15 @@
 /**
- * Read-Only GitHub Releases Proxy Route Snippet for AutoTowerEX Studio (Cloudflare Workers)
+ * Read-Only GitHub Releases Proxy Route Snippet for SuperVita (Cloudflare Workers)
  *
  * Purpose:
- *   Accelerates AutoTowerEX Studio delta auto-updates for domestic users via your
+ *   Accelerates SuperVita delta auto-updates for domestic users via your
  *   existing custom domain (e.g. https://logs.yukikumo.top/releases/latest/download/manifest.json)
  *   without requiring any GitHub token and WITHOUT creating an open proxy.
  *
  * Security Guarantees:
  *   1) Read-only: ONLY accepts GET and HEAD methods.
  *   2) Hardcoded upstream repository: Yukikumo10/StellaSoraAutoTower.
- *   3) Strict filename allowlist: ONLY serves "manifest.json" or "AutoTowerEX-*.zip".
+ *   3) Strict filename allowlist: ONLY serves "manifest.json", "SuperVita-*.zip", or legacy "AutoTowerEX-*.zip".
  *   4) Rejects path traversal (".."), encoded slashes, backslashes, and arbitrary GitHub URLs.
  *
  * Integration with telemetry-worker/worker.js:
@@ -23,9 +23,9 @@
 
 const RELEASE_UPSTREAM_REPO = "Yukikumo10/StellaSoraAutoTower";
 const ALLOWED_LATEST_RE =
-  /^\/releases\/latest\/download\/(manifest\.json|AutoTowerEX-[A-Za-z0-9._-]+\.zip)$/;
+  /^\/releases\/latest\/download\/(manifest\.json|(?:SuperVita|AutoTowerEX)-[A-Za-z0-9._-]+\.zip)$/;
 const ALLOWED_TAGGED_RE =
-  /^\/releases\/download\/(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\/(manifest\.json|AutoTowerEX-[A-Za-z0-9._-]+\.zip)$/;
+  /^\/releases\/download\/(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\/(manifest\.json|(?:SuperVita|AutoTowerEX)-[A-Za-z0-9._-]+\.zip)$/;
 
 function releaseError(status, message) {
   return new Response(JSON.stringify({ ok: false, error: message }), {
@@ -97,7 +97,7 @@ export async function handleReleaseProxy(request) {
     method: request.method,
     redirect: "follow",
     headers: {
-      "User-Agent": "AutoTowerEX-ReleaseProxy/2.0",
+      "User-Agent": "SuperVita-ReleaseProxy/2.0",
     },
     cf: {
       cacheEverything: true,
@@ -129,7 +129,7 @@ export async function handleReleaseProxy(request) {
   );
   headers.set("Access-Control-Allow-Origin", "*");
   headers.set("X-Content-Type-Options", "nosniff");
-  headers.set("X-AutoTowerEX-Asset", target.filename);
+  headers.set("X-SuperVita-Asset", target.filename);
 
   return new Response(request.method === "HEAD" ? null : upstreamResp.body, {
     status: 200,
