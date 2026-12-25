@@ -1132,3 +1132,97 @@ def test_heart_lv6_same_tier_tiebreak_without_cross_span_override():
         reserved_coin=0,
     )
     assert r_p3 == "picked" and idx_p3 == 0
+
+
+def test_lv1_must_have_plus3_allowed_when_donor_gain_full_and_guarded():
+    bootstrap_auto_tower_ex()
+    from custom.climb_tower.climb_tower_potential.context import Trekker
+    from custom.climb_tower.climb_tower_potential.state import OwnedPotential
+
+    fire_code = "AAAAcgAAAHkAAAB+MAbA7ADNsAMAAMwGGAGBtwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADFG44glEA="
+    team = load_team_from_share_code(fire_code, lang="cn")
+    adapter = ProductionPolicyAdapter()
+    adapter.start_run(team, PolicyOverrides(), starting_notes=dict(team.starting_notes), ocr_seed=0)
+    st = adapter.u650_state
+    State = adapter.pot_state
+
+    main_tk, a1_tk, a2_tk = team.trekkers
+    assert "优势火力" in main_tk.lv1_must_have
+    core_m = main_tk.lv6_cores[0]
+    core_a = a1_tk.lv6_cores[0]
+    opt_name = a2_tk.optionals[0][0]
+
+    # 1) Normal state with opened core gap >= 2 and spare donor room -> Lv.1+♥ 0->3 MUST be picked (NOT refreshed)!
+    State.owned_potentials.potentials = [
+        OwnedPotential(core_m, 3, 6, Trekker(0, None, main_tk.name, True), "common"),
+    ]
+    idx1, r1, _ = adapter.choose_potential_screen(
+        [
+            (0, main_tk.name, "优势火力", 0, 3, "common"),
+            (0, main_tk.name, core_m, 3, 4, "common"),
+        ],
+        source="default",
+        coins=1200,
+        initial_coin=1200,
+        refresh_count=0,
+        refresh_cost=40,
+        reserved_coin=0,
+    )
+    assert r1 == "picked" and idx1 == 0
+
+    # 2) Same-screen Lv.6 0->2 STILL beats Lv.1+♥ 0->3!
+    State.owned_potentials.potentials = [
+        OwnedPotential(core_m, 3, 6, Trekker(0, None, main_tk.name, True), "common"),
+    ]
+    idx2, r2, _ = adapter.choose_potential_screen(
+        [
+            (0, main_tk.name, "优势火力", 0, 3, "common"),
+            (1, a1_tk.name, core_a, 0, 2, "common"),
+        ],
+        source="default",
+        coins=1200,
+        initial_coin=1200,
+        refresh_count=0,
+        refresh_cost=40,
+        reserved_coin=0,
+    )
+    assert r2 == "picked" and idx2 == 1
+
+    # 3) Guard: when 5-pt donor cap has < 2 room left (surplus=4 -> donor_gain=1 < 2), Lv.1+♥ 0->3 MUST be blocked/refreshed!
+    State.owned_potentials.potentials = [
+        OwnedPotential(core_m, 3, 6, Trekker(0, None, main_tk.name, True), "common"),
+        OwnedPotential(opt_name, 5, 1, Trekker(2, None, a2_tk.name, False), "common"),  # +4 surplus
+    ]
+    idx3, r3, _ = adapter.choose_potential_screen(
+        [
+            (0, main_tk.name, "优势火力", 0, 3, "common"),
+        ],
+        source="default",
+        coins=1200,
+        initial_coin=1200,
+        refresh_count=0,
+        refresh_cost=40,
+        reserved_coin=0,
+    )
+    assert idx3 is None and r3 == "refresh"
+
+    # 4) Guard: in hypercarry_full_mode while main still misses a core, Lv.1+♥ 0->3 stays blocked!
+    State.owned_potentials.potentials = [
+        OwnedPotential(core_m, 3, 6, Trekker(0, None, main_tk.name, True), "common"),
+    ]
+    st.hypercarry_full_mode = True
+    try:
+        idx4, r4, _ = adapter.choose_potential_screen(
+            [
+                (0, main_tk.name, "优势火力", 0, 3, "common"),
+            ],
+            source="default",
+            coins=1200,
+            initial_coin=1200,
+            refresh_count=0,
+            refresh_cost=40,
+            reserved_coin=0,
+        )
+        assert idx4 is None and r4 == "refresh"
+    finally:
+        st.hypercarry_full_mode = False

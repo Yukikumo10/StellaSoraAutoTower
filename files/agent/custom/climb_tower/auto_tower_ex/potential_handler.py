@@ -296,6 +296,12 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
         if missing and self._is_optional_potential(pot_name):
             reason = "基线留给未开六级核心"
         elif missing and self._matches_any(pot_name, st.all_lv1_must_names):
+            # 必开机制卡迟早占一格；当改档池还能吃满 2 级且非偏主控主控缺核期时，直接放行 0->3 白嫖 2 点可转等级。
+            if _donor_inventory_reliable():
+                inv = self._screen_inventory or facade_attr("_potential_edit_inventory", _potential_edit_inventory)()
+                protected = st.hypercarry_full_mode and inv.missing_for(st.main_trekker) > 0
+                if not protected and inv.donor_gain(0, 3) >= 2:
+                    return False
             reason = "机制卡留待低跨度开卡"
         else:
             return False
