@@ -189,6 +189,8 @@ class Universal650State:
     enable_donor_stop_loss: bool = False
     donor_stop_loss_after_f12: bool = False
     donor_effective_cap: bool = False
+    enable_whitelist_sealing: bool = True
+    enable_9k_note_cap: bool = True
     donor_shop_context: Any = None
 
     @classmethod
@@ -217,6 +219,8 @@ class Universal650State:
         enable_donor_stop_loss: bool = False,
         donor_stop_loss_after_f12: bool = False,
         donor_effective_cap: bool = False,
+        enable_whitelist_sealing: bool = True,
+        enable_9k_note_cap: bool = True,
     ) -> None:
         from .discs import _build_harmonies_spec_from_disc_ids
         from .progress import _compute_base_note_tier, _compute_hypercarry_mode
@@ -227,6 +231,8 @@ class Universal650State:
         cls.enable_donor_stop_loss = enable_donor_stop_loss
         cls.donor_stop_loss_after_f12 = donor_stop_loss_after_f12
         cls.donor_effective_cap = donor_effective_cap
+        cls.enable_whitelist_sealing = bool(enable_whitelist_sealing)
+        cls.enable_9k_note_cap = bool(enable_9k_note_cap)
         cls.share_code = str(decoded_preset.get("code") or "")
         cls.decoded_preset = decoded_preset
         cls.main_trekker = str(decoded_preset.get("main_trekker") or "")

@@ -22,6 +22,7 @@ from .potential import (
     _Pick,
     _PotentialDecision,
     _PotentialInventory,
+    _SealCandidate,
     _donor_edit_gain,
 )
 from .progress import (
@@ -460,6 +461,52 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
                 legacy_cap=not st.donor_effective_cap and self._exceeds_optional_level_cap(self.data.potentials[p.index]),
             )
 
+    def _read_seal_candidates(self, offers, inventory) -> tuple[_SealCandidate, ...]:
+        """筛选预设手标替补白名单（Lv.1~5 非♥）中可安全用于角色封口降权的新卡。
+        仅在另一名队友仍有未开必需核时启用，绝不碰预设外未标卡、禁抓卡，且未满+3额度时不抢占0->3。
+        """
+        st = Universal650State
+        if not st.enable_whitelist_sealing or not inventory.unopened:
+            return ()
+        opt_priorities = {
+            (t["name"], name): rank
+            for t in st.decoded_preset.get("trekkers", ())
+            for name, rank in t["optionals"]
+            if not any(bad in name for bad in st.forbidden_names)
+        }
+        if not opt_priorities:
+            return ()
+        team_unop_lv6 = sum(1 for g in inventory.unopened.values() if g == 6)
+        protect_plus3 = team_unop_lv6 > 0 and (not st.plus3_count_reliable or st.new_plus3_count < 10)
+        cands: list[_SealCandidate] = []
+        for p in offers:
+            if p.forbidden or p.old != 0 or p.new <= 0:
+                continue
+            if p.identity not in opt_priorities or inventory.levels.get(p.identity, 0) > 0:
+                continue
+            role, _ = p.identity
+            if not self._role_in_scope(role):
+                continue
+            if inventory.missing_for(role) > 0:
+                continue
+            free = inventory.free_slots(role, st.main_trekker)
+            if free <= 0:
+                continue
+            if not any(tk != role for tk, _ in inventory.unopened):
+                continue
+            role_gap = sum(v for (tk, _), v in inventory.gaps.items() if tk == role)
+            can_seal = (role_gap == 0) or (
+                st.hypercarry_full_mode
+                and role != st.main_trekker
+                and inventory.missing_for(st.main_trekker) > 0
+            )
+            if not can_seal:
+                continue
+            if p.new >= 3 and protect_plus3:
+                continue
+            cands.append(_SealCandidate(card=p, priority=opt_priorities[p.identity], free_slots=free))
+        return tuple(cands)
+
     def _decision_snapshot(self) -> _PotentialDecision:
         """只在本屏取一次库存。每次刷新、购买、强化之后都重新取数。"""
         st = Universal650State
@@ -502,6 +549,11 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
         owned_upgrade = late and reliable and not data.core_potential and (regular or enhance)
         if not protected and (threshold is not None or stop_loss or owned_upgrade):
             donors = tuple(self._read_donors(offers, inventory))
+        seal_candidates = (
+            self._read_seal_candidates(offers, inventory)
+            if (regular and reliable and not enhance)
+            else ()
+        )
         shop = st.donor_shop_context
         remaining = 10 - st.new_plus3_count if st.plus3_count_reliable and 0 <= st.new_plus3_count <= 10 else None
         main_count = len(st.trekker_core_targets.get(st.main_trekker, ()))
@@ -523,6 +575,7 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
                          and getattr(data, "refresh_cost", -1) != 0
                          and data.refreshable and int(data.current_coin) >= 1500
                          and self._count_below(st.trekker_core_targets, 1) > 1),
+            seal_candidates=seal_candidates,
         )
 
     @property

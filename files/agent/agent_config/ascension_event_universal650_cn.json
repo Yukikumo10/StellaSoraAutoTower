@@ -27,7 +27,8 @@
     ]
   },
   {
-    "description": "【2 免费拿潜能】无消耗直接拿潜能",
+    "description": "【2 免费拿潜能】无消耗直接拿潜能（Event127 援护毕业时改领免费音符）",
+    "custom": "u650_pick_free_potential",
     "consequences": [
       "^获得\\d+个.*潜能"
     ]
@@ -64,9 +65,9 @@
     ]
   },
   {
-    "description": "【4d 免费赌随机变化】",
+    "description": "【4d 免费赌潜能随机变化】仅含潜能的 E118/E119 才赌；E117 币/血0期望随机变化跳至保底拿30币",
     "consequences": [
-      "发生随机变化"
+      "潜能.*发生随机变化"
     ]
   },
   {

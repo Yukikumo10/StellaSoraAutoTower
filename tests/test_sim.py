@@ -660,3 +660,201 @@ def test_fidelity_timing_event_reserve_and_e105_sample_guard():
     assert abs(mean_clear_sec - base_clear) <= 45.0, (
         f"Mean full-clear elapsed_sec={mean_clear_sec:.1f}s drifted too far from calibrated {base_clear:.1f}s"
     )
+
+
+def test_whitelist_role_cap_sealing_guards_and_priority():
+    bootstrap_auto_tower_ex()
+    from custom.climb_tower.climb_tower_potential.context import Trekker
+    from custom.climb_tower.climb_tower_potential.state import OwnedPotential
+
+    wide_light_code = "AAAAogAAAHMAAABrzbADZYbJmCkcSWxSZCJJ"
+    team = load_team_from_share_code(wide_light_code, forbidden=("光涟扩散",))
+    adapter = ProductionPolicyAdapter()
+    adapter.start_run(team, PolicyOverrides(enable_whitelist_sealing=True), starting_notes=dict(team.starting_notes), ocr_seed=0)
+    st = adapter.u650_state
+    State = adapter.pot_state
+    st.shop_visits = 2
+
+    # Main (尘沙) has 6/7 Lv.6 cores (missing 启明之星); Assist1 (火垂) has 2/2 Lv.6 cores opened (Lv.3)
+    main_tk = team.trekkers[0]
+    hc_tk = team.trekkers[1]
+    tl_tk = team.trekkers[2]
+    for nm in main_tk.lv6_cores[:6]:
+        State.owned_potentials.potentials.append(OwnedPotential(nm, 4, 6, Trekker(0, None, main_tk.name, True), "common"))
+    for nm in hc_tk.lv6_cores:
+        State.owned_potentials.potentials.append(OwnedPotential(nm, 3, 6, Trekker(1, None, hc_tk.name, False), "common"))
+    State.owned_potentials.potentials.append(OwnedPotential(tl_tk.lv6_cores[0], 3, 6, Trekker(2, None, tl_tk.name, False), "rare"))
+
+    # A) Unmarked card (重剑迅影) and forbidden card (光涟扩散) MUST be ignored; whitelisted opt (绝光庇护) picked!
+    pick, rsn, _ = adapter.choose_potential_screen(
+        [
+            (1, hc_tk.name, "重剑迅影", 0, 2, "rare"),
+            (1, hc_tk.name, "光涟扩散", 0, 2, "common"),
+            (1, hc_tk.name, "绝光庇护", 0, 2, "common"),
+        ],
+        source="default", coins=1000, initial_coin=1000, refresh_count=0, refresh_cost=40, reserved_coin=180,
+    )
+    assert rsn == "picked" and pick == 2
+
+    # Remove 绝光庇护 from owned for clean subsequent checks
+    State.owned_potentials.potentials = [p for p in State.owned_potentials.potentials if p.name != "绝光庇护"]
+
+    # B) Protect 0->3 while Lv.6 cores remain unopened and +3 quota < 10
+    st.new_plus3_count = 5
+    pick, rsn, _ = adapter.choose_potential_screen(
+        [
+            (1, hc_tk.name, "重剑迅影", 0, 2, "rare"),
+            (1, hc_tk.name, "归刃散华", 0, 3, "common"),
+        ],
+        source="default", coins=1000, initial_coin=1000, refresh_count=0, refresh_cost=40, reserved_coin=180,
+    )
+    assert pick is None and rsn == "refresh"
+
+    # Once +3 quota is exhausted (10/10), whitelisted 0->3 is allowed for sealing
+    st.new_plus3_count = 10
+    pick, rsn, _ = adapter.choose_potential_screen(
+        [
+            (1, hc_tk.name, "重剑迅影", 0, 2, "rare"),
+            (1, hc_tk.name, "归刃散华", 0, 3, "common"),
+        ],
+        source="default", coins=1000, initial_coin=1000, refresh_count=0, refresh_cost=40, reserved_coin=180,
+    )
+    assert rsn == "picked" and pick == 1
+    State.owned_potentials.potentials = [p for p in State.owned_potentials.potentials if p.name != "归刃散华"]
+    st.new_plus3_count = 0
+
+    # C) Higher optional rank beats lower rank; same rank prefers 0->2 over 0->1
+    pick, rsn, _ = adapter.choose_potential_screen(
+        [
+            (1, hc_tk.name, "光流蓄锋", 0, 2, "common"),  # opt Lv.1
+            (1, hc_tk.name, "归刃散华", 0, 1, "common"),  # opt Lv.3
+        ],
+        source="default", coins=1000, initial_coin=1000, refresh_count=0, refresh_cost=40, reserved_coin=180,
+    )
+    assert rsn == "picked" and pick == 1
+    State.owned_potentials.potentials = [p for p in State.owned_potentials.potentials if p.name != "归刃散华"]
+
+    pick, rsn, _ = adapter.choose_potential_screen(
+        [
+            (1, hc_tk.name, "余辉留温", 0, 1, "common"),  # opt Lv.1, 0->1
+            (1, hc_tk.name, "光流蓄锋", 0, 2, "common"),  # opt Lv.1, 0->2
+        ],
+        source="default", coins=1000, initial_coin=1000, refresh_count=0, refresh_cost=40, reserved_coin=180,
+    )
+    assert rsn == "picked" and pick == 1
+    State.owned_potentials.potentials = [p for p in State.owned_potentials.potentials if p.name != "光流蓄锋"]
+
+    # D) Once ALL team cores are opened, sealing MUST turn OFF to avoid enhance-pool dilution
+    State.owned_potentials.potentials.append(
+        OwnedPotential(main_tk.lv6_cores[6], 3, 6, Trekker(0, None, main_tk.name, True), "common")
+    )
+    pick, rsn, _ = adapter.choose_potential_screen(
+        [
+            (1, hc_tk.name, "光流蓄锋", 0, 2, "common"),
+            (1, hc_tk.name, "绝光庇护", 0, 2, "common"),
+        ],
+        source="default", coins=1000, initial_coin=1000, refresh_count=0, refresh_cost=40, reserved_coin=180,
+    )
+    assert pick is None and rsn == "refresh"
+
+
+def test_event_ev_upgrades_e117_e127_e102_all_languages():
+    import json
+    import re
+
+    # 1) All 5 regional event JSONs skip E117 (no Potential keyword) and gamble E118/E119 (with Potential)
+    cfg_dir = Path(__file__).resolve().parents[1] / "files" / "agent" / "agent_config"
+    samples = {
+        "cn": ("辉光币或生命值发生随机变化！", "辉光币或生命值或潜能发生随机变化！", "获得30辉光币"),
+        "tw": ("輝光幣或生命值隨機發生變化！", "輝光幣或生命值或潛能隨機發生變化！", "獲得30輝光幣"),
+        "en": ("Coins or HP randomly changes!", "Coins or Potential randomly changes!", "Obtain 30 Coins"),
+        "jp": ("コインまたはHPがランダムで変動する！", "コインまたは素質がランダムで変動する！", "コインを30枚獲得する"),
+        "kr": ("코인 또는 HP 랜덤 변화!", "코인 또는 잠재력 랜덤 변화!", "30 코인 획득"),
+    }
+    for lang, (e117_txt, e118_txt, coin30_txt) in samples.items():
+        rules = json.loads((cfg_dir / f"ascension_event_universal650_{lang}.json").read_text(encoding="utf-8"))
+        # Rule 4d must NOT match E117, MUST match E118
+        r4d = next(r for r in rules if "4d" in r.get("description", ""))
+        assert not any(re.search(p, e117_txt) for p in r4d["consequences"]), f"{lang} 4d falsely matched E117"
+        assert any(re.search(p, e118_txt) for p in r4d["consequences"]), f"{lang} 4d missed E118"
+        # Rule 2 must have custom u650_pick_free_potential
+        r2 = next(r for r in rules if "2 " in r.get("description", "") or "2 無料" in r.get("description", "") or "2 免费" in r.get("description", "") or "2 免費" in r.get("description", "") or "2 무료" in r.get("description", ""))
+        assert r2.get("custom") == "u650_pick_free_potential"
+        # Fallback rule 9 must match +30c
+        r9 = rules[-1]
+        assert any(re.search(p, coin30_txt) for p in r9["consequences"]), f"{lang} fallback missed +30c"
+
+    # 2) Live ProductionPolicyAdapter verification for E117, E127, and E102
+    bootstrap_auto_tower_ex()
+    from custom.climb_tower.climb_tower_potential.context import Trekker
+    from custom.climb_tower.climb_tower_potential.state import OwnedPotential
+
+    team = load_team_from_share_code("balanced_444")
+    adapter = ProductionPolicyAdapter()
+    adapter.start_run(team, PolicyOverrides(), starting_notes=dict(team.starting_notes), ocr_seed=0)
+    State = adapter.pot_state
+
+    # E117 picks +30c (idx 1); E118 picks gamble (idx 0)
+    assert adapter.choose_event_choice("117", [("赌", "辉光币或生命值发生随机变化！"), ("拿30", "获得30辉光币")], 800, dict(team.starting_notes)) == 1
+    assert adapter.choose_event_choice("118", [("赌", "辉光币或生命值或潜能发生随机变化！"), ("拿30", "获得30辉光币")], 800, dict(team.starting_notes)) == 0
+
+    # E127: while supports unfinished -> takes free support potential (idx 0)
+    m_tk, a1_tk, a2_tk = team.trekkers
+    State.owned_potentials.potentials.append(OwnedPotential(m_tk.lv6_cores[0], 3, 6, Trekker(0, None, m_tk.name, True), "common"))
+    assert adapter.choose_event_choice("e127", [("援护", "获得1个援护潜能"), ("音符", "获得5个随机音符")], 800, dict(team.starting_notes)) == 0
+
+    # Once both supports are maxed (gap == 0), E127 switches to 5 free notes (idx 1),
+    # and E102 switches to 160c main (idx 1) when coins>=160 or +30c (idx 3) when coins<160!
+    for nm in a1_tk.lv6_cores:
+        State.owned_potentials.potentials.append(OwnedPotential(nm, 6, 6, Trekker(1, None, a1_tk.name, False), "common"))
+    for nm in a2_tk.lv6_cores:
+        State.owned_potentials.potentials.append(OwnedPotential(nm, 6, 6, Trekker(2, None, a2_tk.name, False), "common"))
+    assert adapter.choose_event_choice("e127", [("援护", "获得1个援护潜能"), ("音符", "获得5个随机音符")], 800, dict(team.starting_notes)) == 1
+    e102_choices = [
+        ("援护", "消耗120辉光币，获得1个援护潜能"),
+        ("主控", "消耗160辉光币，获得1个主控潜能"),
+        ("稀有", "消耗200辉光币，获得1个稀有潜能"),
+        ("拿30", "获得30辉光币"),
+    ]
+    assert adapter.choose_event_choice("102", e102_choices, 500, dict(team.starting_notes)) == 1
+    assert adapter.choose_event_choice("102", e102_choices, 140, dict(team.starting_notes)) == 3
+
+
+def test_9000_cliff_note_cap_guard():
+    bootstrap_auto_tower_ex()
+    from custom.climb_tower.auto_tower_ex.shop_strategy import _should_cap_surplus_notes_for_9k
+    from custom.climb_tower.climb_tower_potential.context import Trekker
+    from custom.climb_tower.climb_tower_potential.state import OwnedPotential
+    from custom.climb_tower.climb_tower_shop.context import ShopContext
+
+    team = load_team_from_share_code("water_553")
+    adapter = ProductionPolicyAdapter()
+    adapter.start_run(team, PolicyOverrides(enable_9k_note_cap=True), starting_notes=dict(team.starting_notes), ocr_seed=0)
+    st = adapter.u650_state
+    State = adapter.pot_state
+    st.shop_visits = 4
+
+    # High note counts (projected >= 9180) + unfinished cores -> MUST cap surplus notes!
+    rich_notes = {m: 40 for m in team.core_note_ids}
+    adapter.sync_notes(rich_notes, verified=True)
+    for si, tk in enumerate(team.trekkers):
+        for nm in tk.lv6_cores:
+            State.owned_potentials.potentials.append(OwnedPotential(nm, 5, 6, Trekker(si, None, tk.name, si == 0), "common"))
+    sd = ShopContext(adapter._shop_params)
+    sd.melodies.update_from_count_dict(rich_notes)
+    prog = adapter.core_progress()
+    assert _should_cap_surplus_notes_for_9k(sd, prog, set(team.core_note_ids)) is True
+
+    # Low note counts (projected < 9180) -> MUST NOT cap!
+    poor_notes = {m: 5 for m in team.core_note_ids}
+    adapter.sync_notes(poor_notes, verified=True)
+    sd.melodies.update_from_count_dict(poor_notes)
+    assert _should_cap_surplus_notes_for_9k(sd, prog, set(team.core_note_ids)) is False
+
+    # Once cores are fully graduated (all Lv.6), MUST NOT cap even with high notes!
+    adapter.sync_notes(rich_notes, verified=True)
+    sd.melodies.update_from_count_dict(rich_notes)
+    for p in State.owned_potentials.potentials:
+        p.level = 6
+    prog_grad = adapter.core_progress()
+    assert _should_cap_surplus_notes_for_9k(sd, prog_grad, set(team.core_note_ids)) is False

@@ -111,6 +111,16 @@ class _Donor(NamedTuple):
         return -self.gain, self.card.old == 0, self.card.plus3, -self.priority
 
 
+class _SealCandidate(NamedTuple):
+    """预设白名单内可用于封口降权的新卡候选（绝不触碰预设外未标卡）."""
+    card: _Offer
+    priority: int
+    free_slots: int
+
+    def order(self):
+        return -self.priority, self.card.new != 2, self.free_slots, self.card.index
+
+
 class _Pick(NamedTuple):
     """card 为空时交由宿主刷新或兜底。仅名册重新确认的牌需要写回身份。"""
     card: _Offer | None
@@ -144,6 +154,7 @@ class _PotentialDecision(NamedTuple):
     yield_assist: bool
     hunt_main: bool
     rich_search: bool
+    seal_candidates: tuple[_SealCandidate, ...] = ()
 
     @property
     def late(self) -> bool:
@@ -152,7 +163,18 @@ class _PotentialDecision(NamedTuple):
     def choose(self) -> tuple[_Pick, frozenset[str]]:
         reasons = set()
         action = self._select(reasons)
+        if action.card is None and not self.enhance and self.seal_candidates:
+            sealed = self._seal_role_with_whitelist()
+            if sealed is not None:
+                return sealed, frozenset(reasons)
         return action, frozenset(reasons)
+
+    def _seal_role_with_whitelist(self) -> _Pick | None:
+        """利用主控6/援护5持卡权重断崖，在队友仍缺未开核时优先用预设白名单替补封口降权."""
+        best = min(self.seal_candidates, key=_SealCandidate.order, default=None)
+        if best is None:
+            return None
+        return _Pick(best.card, f"替补白名单封口降权(余{best.free_slots}槽)", True)
 
     def _select(self, reasons: set[str]) -> _Pick:
         valid = [p for p in self.offers if p.in_preset]

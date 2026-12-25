@@ -337,6 +337,60 @@ def _f12_note_signature(data, item) -> tuple[int, int, str, int, int]:
     return data.refresh_remaining, item.grid_num, item.internal_name, item.quantity, item.price
 
 
+def _should_cap_surplus_notes_for_9k(data, progress: CoreProgress, core_ids: set[str]) -> bool:
+    """9000 彩评悬崖停买保护：核心尚未毕业且背包全音符已核验时，按保守自然掉落估算终局改档分；
+    若稳过各阶段安全缓冲线（F5 9700 / F12 9500 / F19 9350 / F20 9180），停止购买溢出音符将金币留给潜能。
+    """
+    st = Universal650State
+    if (
+        not st.enable_9k_note_cap
+        or not st.potentials_reliable
+        or st.resumed_without_checkpoint
+        or progress.missing <= 0
+        or (not progress.unopened and progress.after_edit <= 0)
+        or st.shop_visits not in (1, 2, 3, 4)
+        or not _are_final_notes_verified(core_ids)
+    ):
+        return False
+
+    rem_notes_est = {1: 72, 2: 42, 3: 15, 4: 0}[st.shop_visits]
+    rem_levels_est = {1: 42, 2: 24, 3: 10, 4: 4}[st.shop_visits]
+    score_buffer = {1: 9700, 2: 9500, 3: 9350, 4: 9180}[st.shop_visits]
+
+    proj_counts: dict[str, int] = {}
+    for mid, _ in ALL_MELODY_CN_NAMES:
+        m = data.melodies.get(mid) if getattr(data, "melodies", None) is not None else None
+        if m is not None and m.count >= 0:
+            val = int(m.count)
+        else:
+            val = int(st.note_counts.get(mid, 0))
+        proj_counts[mid] = min(NOTE_COUNT_LIMIT, max(0, val))
+
+    core_list = st.core_note_ids or list(core_ids)
+    if rem_notes_est > 0 and core_list:
+        per_core = int(round((rem_notes_est * 0.72) / len(core_list)))
+        for mid in core_list:
+            proj_counts[mid] = min(NOTE_COUNT_LIMIT, proj_counts.get(mid, 0) + per_core)
+        extra_other = max(0, rem_notes_est - per_core * len(core_list))
+        if extra_other > 0:
+            proj_counts["melody_of_stamina"] = min(
+                NOTE_COUNT_LIMIT, proj_counts.get("melody_of_stamina", 0) + extra_other
+            )
+
+    note_plan = facade_attr("_plan_note_edit", _plan_note_edit)(proj_counts)
+    cur_reg = sum(min(6, int(p.level)) for p in State.owned_potentials if not p.core and p.level > 0)
+    proj_reg = cur_reg + rem_levels_est
+    notes_pts = sum(min(NOTE_COUNT_LIMIT, v) for v in proj_counts.values()) * 15
+    proj_score = notes_pts + int(note_plan.levels) * 120 + proj_reg * 60 + 6 * 180
+    if proj_score >= score_buffer:
+        logger.info(
+            f"[通用650] 9000彩评悬崖停买音符(第{st.shop_visits}店)：预计改档终局分={proj_score}>={score_buffer}，"
+            f"核心未毕业(缺={progress.after_edit},未开={len(progress.unopened)})，保留金币给潜能"
+        )
+        return True
+    return False
+
+
 def _universal650_select_melody_item(items: list, data, *, displaced: list | None = None) -> Any:
     """两阶段选音符：
     - 常规页 (5/12/19F 及 20F 仍可刷新页)：按 5 级有效档位、安全垫（45 币五折主干豁免、200 币大包受约束）、关键刷新/额外强化保护与库存短板筛选；
@@ -366,6 +420,8 @@ def _universal650_select_melody_item(items: list, data, *, displaced: list | Non
 
     profile = _get_active_note_profile(data)
     progress = _core_progress()
+    if _should_cap_surplus_notes_for_9k(data, progress, core_ids):
+        return None
     st = Universal650State
     f12 = st.enable_harmony_floor and st.shop_visits == 2 and data.shop_type == "regular"
     coverage_stock = _shop_harmony_stock(data, progress, include_f12=f12)

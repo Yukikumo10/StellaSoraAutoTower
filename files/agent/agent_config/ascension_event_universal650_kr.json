@@ -27,7 +27,8 @@
     ]
   },
   {
-    "description": "【2 무료 잠재력】",
+    "description": "【2 무료 잠재력】E127 지원 졸업 시 무료 음표 양보",
+    "custom": "u650_pick_free_potential",
     "consequences": [
       "^랜[덤럼] ?\\d+개의? ?.*잠재력"
     ]
@@ -64,9 +65,9 @@
     ]
   },
   {
-    "description": "【4d 무료 랜덤 변화】",
+    "description": "【4d 무료 잠재력 랜덤 변화】잠재력 포함 E118/E119만 도박, E117은 30코인 선택",
     "consequences": [
-      "랜[덤럼] ?변화"
+      "잠재력.*랜[덤럼] ?변화"
     ]
   },
   {

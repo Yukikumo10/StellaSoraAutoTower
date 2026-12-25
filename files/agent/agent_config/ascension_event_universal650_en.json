@@ -27,7 +27,8 @@
     ]
   },
   {
-    "description": "[2 Free Potential] Free potential with zero cost",
+    "description": "[2 Free Potential] Free potential with zero cost (yields to free notes on E127 once supports are graduated)",
+    "custom": "u650_pick_free_potential",
     "consequences": [
       "^Obtain random .*Potential"
     ]
@@ -64,9 +65,9 @@
     ]
   },
   {
-    "description": "[4d Free Random Change]",
+    "description": "[4d Free Potential Random Change] Only gamble E118/E119 mentioning Potential; let 0-EV E117 take +30c",
     "consequences": [
-      "randomly changes"
+      "Potential.*randomly changes"
     ]
   },
   {

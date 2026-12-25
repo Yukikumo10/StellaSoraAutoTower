@@ -1674,6 +1674,8 @@ class PolicyOverrides:
     enable_donor_stop_loss: bool = True
     donor_stop_loss_after_f12: bool = True
     donor_effective_cap: bool = True
+    enable_whitelist_sealing: bool = True
+    enable_9k_note_cap: bool = True
     enable_hypercarry_mode: bool = True
     f12_strictness: float = 1.0
     f12_min_core_grabs: int | None = None
@@ -1897,6 +1899,8 @@ class ProductionPolicyAdapter:
             enable_donor_stop_loss=overrides.enable_donor_stop_loss,
             donor_stop_loss_after_f12=overrides.donor_stop_loss_after_f12,
             donor_effective_cap=overrides.donor_effective_cap,
+            enable_whitelist_sealing=overrides.enable_whitelist_sealing,
+            enable_9k_note_cap=overrides.enable_9k_note_cap,
         )
         st.generated_priority_list = list(team.priority_list)
         st.max_refresh_general = int(overrides.max_refresh_general)

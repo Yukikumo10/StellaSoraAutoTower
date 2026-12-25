@@ -16,6 +16,7 @@ from custom.climb_tower.climb_tower_potential.state import State
 from . import facade_attr, get_u650_logger
 from .preset import LANG_EVENT_KEYWORDS
 from .progress import (
+    _donor_inventory_reliable,
     _effective_donor_enabled,
     _get_event_note_profile,
     _hypercarry_progress,
@@ -79,6 +80,67 @@ def _find_free_leave_choice(event_info: EventInfo | None) -> Choice | None:
         if not cons and any(fk in txt_low for fk in free_text_kws):
             return ch
     return None
+
+
+def _find_30_coin_choice(event_info: EventInfo | None) -> Choice | None:
+    """查找事件中明确免费赠送 30 辉光币的保守选项（兼容五区服后果文本）."""
+    if event_info is None or not getattr(event_info, "choices", None):
+        return None
+    spend_kws = ("消耗", "spend", "消費", "소모")
+    coin30_re = re.compile(
+        r"(?:获得|獲得|obtain\s*\S{0,6})\s*30(?!\d)|30\s*枚\s*獲得|30(?:0|(?![\d%]))\D{0,4}?획득",
+        re.IGNORECASE,
+    )
+    for ch in event_info.choices:
+        cons = (ch.consequence or "").strip()
+        if not cons:
+            continue
+        cons_low = cons.lower()
+        if any(sk in cons_low for sk in spend_kws):
+            continue
+        if coin30_re.search(cons):
+            return ch
+    return None
+
+
+@custom_rule("u650_pick_free_potential")
+def u650_pick_free_potential(
+    context: Context,
+    rule: dict,
+    event_info: EventInfo,
+    matched_choices: list[Choice],
+) -> Choice | None:
+    """免费潜能事件（含 Event127 免费援护潜能 vs 免费 5 音符）：
+    当仅匹配到限定援护免费潜能、同屏存在免费音符项且全队援护已基本毕业（无未开核且总缺级 <= 1）时，
+    放行让后续规则改领免费音符冲彩评；其余情况直接领取免费潜能。
+    """
+    if not matched_choices:
+        return None
+    kw = LANG_EVENT_KEYWORDS.get(Universal650State.lang) or LANG_EVENT_KEYWORDS["cn"]
+    sup_kws = kw["support"] + ("援护", "援護", "Support", "支援", "지원")
+    non_sup = [c for c in matched_choices if not any(k in (c.consequence or "") for k in sup_kws)]
+    if non_sup:
+        return non_sup[0]
+
+    if event_info is not None and _donor_inventory_reliable():
+        spend_kws = ("消耗", "spend", "消費", "소모")
+        note_kws = ("音符", "musical note", "소리")
+        has_free_notes = any(
+            not any(sk in (ch.consequence or "").lower() for sk in spend_kws)
+            and any(nk in (ch.consequence or "").lower() for nk in note_kws)
+            for ch in (event_info.choices or ())
+        )
+        if has_free_notes:
+            st = Universal650State
+            inv = facade_attr("_potential_edit_inventory", _potential_edit_inventory)()
+            supports = [r for r in st.trekker_order if r != st.main_trekker]
+            if supports:
+                sup_unop = sum(inv.missing_for(r) for r in supports)
+                sup_gap = sum(v for (tk, _), v in inv.gaps.items() if tk in supports)
+                if sup_unop == 0 and sup_gap <= 1:
+                    logger.info("[通用650] 免费援护事件：全队援护核心已基本毕业(缺级<=1)，转领免费音符保彩评")
+                    return None
+    return matched_choices[0]
 
 
 @custom_rule("u650_pick_event102_potential")
@@ -170,6 +232,31 @@ def u650_pick_event102_potential(
     if Universal650State.shop_visits >= 2 and main_missing and main_choice:
         logger.info(f"[通用650] Event102 过12层且主控「{main_tk}」仍缺核心 {main_missing}，切选160币主控潜能")
         return main_choice
+    if _donor_inventory_reliable():
+        inv = facade_attr("_potential_edit_inventory", _potential_edit_inventory)()
+        supports = [r for r in st.trekker_order if r != main_tk]
+        if supports:
+            sup_unop = sum(inv.missing_for(r) for r in supports)
+            sup_gap = sum(v for (tk, _), v in inv.gaps.items() if tk in supports)
+            if sup_unop == 0 and sup_gap <= 2:
+                main_need = inv.missing_for(main_tk) > 0 or any(tk == main_tk for tk, _ in inv.gaps)
+                coins_now = -1
+                if context is not None:
+                    try:
+                        img = getattr(context.tasker.controller, "cached_image", None)
+                        if img is None:
+                            img = capture(context)
+                        if img is not None:
+                            coins_now = read_wallet_coins(context, img)
+                    except Exception:
+                        coins_now = -1
+                if main_need and main_choice is not None and coins_now >= 160:
+                    logger.info(f"[通用650] Event102 援护核心已近满(缺级={sup_gap})，切选160币主控潜能(金币={coins_now})")
+                    return main_choice
+                safe_30 = _find_30_coin_choice(event_info) or _find_free_leave_choice(event_info)
+                if safe_30 is not None and (not main_need or (0 <= coins_now < 160)):
+                    logger.info(f"[通用650] Event102 援护已近满且无需120币盲抽，改拿保守项「{safe_30.consequence or safe_30.text}」省币")
+                    return safe_30
     logger.info(f"[通用650] Event102 默认选120币援护潜能（省40币，主控未拥有核心={main_missing or '无'}）")
     return assist_choice
 

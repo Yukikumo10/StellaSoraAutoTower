@@ -1291,8 +1291,8 @@ class Tower8WorldModel:
                 return True
 
             if eid == 117:
-                # R4 exact: (1/4 +100c, 1/4 -100c, 1/2 nothing)
-                choices_spec = [("随机变化", "发生随机变化"), ("拿30币", "获得30辉光币")]
+                # R4 exact: (1/4 +100c, 1/4 -100c, 1/2 nothing) — CN text has NO 「潜能」
+                choices_spec = [("随机变化", "辉光币或生命值发生随机变化！"), ("拿30币", "获得30辉光币")]
                 idx = self.adapter.choose_event_choice("117", choices_spec, coins, note_counts)
                 if idx == 0:
                     outcome = rng_ev.randrange(4)
@@ -1305,8 +1305,8 @@ class Tower8WorldModel:
                 return True
 
             if eid == 118:
-                # R4 exact: (1/3 +100c, 1/3 -100c, 1/6 nothing, 1/6 regular pot)
-                choices_spec = [("随机变化", "发生随机变化"), ("拿30币", "获得30辉光币")]
+                # R4 exact: (1/3 +100c, 1/3 -100c, 1/6 nothing, 1/6 regular pot) — CN text includes 「潜能」
+                choices_spec = [("随机变化", "辉光币或生命值或潜能发生随机变化！"), ("拿30币", "获得30辉光币")]
                 idx = self.adapter.choose_event_choice("118", choices_spec, coins, note_counts)
                 if idx == 0:
                     outcome = rng_ev.randrange(6)
@@ -1321,8 +1321,8 @@ class Tower8WorldModel:
                 return True
 
             if eid == 119:
-                # R4 exact: (1/3 +120c, 1/3 -120c, 1/3 rare pot)
-                choices_spec = [("随机变化", "发生随机变化"), ("拿30币", "获得30辉光币")]
+                # R4 exact: (1/3 +120c, 1/3 -120c, 1/3 rare pot) — CN text includes 「潜能」
+                choices_spec = [("随机变化", "辉光币或潜能发生随机变化！"), ("拿30币", "获得30辉光币")]
                 idx = self.adapter.choose_event_choice("119", choices_spec, coins, note_counts)
                 if idx == 0:
                     outcome = rng_ev.randrange(3)

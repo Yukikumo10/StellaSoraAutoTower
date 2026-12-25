@@ -54,9 +54,11 @@ from custom.climb_tower.auto_tower_ex.discs import (
 )
 from custom.climb_tower.auto_tower_ex.events import (
     Universal650EventRecognition,
+    _find_30_coin_choice,
     _find_free_leave_choice,
     u650_buy_random_notes_if_junk_low,
     u650_pick_event102_potential,
+    u650_pick_free_potential,
     u650_pick_lowest_core_note,
     u650_track_650_gamble,
     u650_trade_notes_for_coins_if_needed,
@@ -80,6 +82,7 @@ from custom.climb_tower.auto_tower_ex.potential import (
     _Pick,
     _PotentialDecision,
     _PotentialInventory,
+    _SealCandidate,
     _donor_edit_gain,
     _donor_levels,
 )
@@ -177,6 +180,7 @@ from custom.climb_tower.auto_tower_ex.shop_strategy import (
     _select_final_notes,
     _shop_harmony_coverage,
     _shop_harmony_stock,
+    _should_cap_surplus_notes_for_9k,
     _u650_sort_drink,
     _universal650_select_melody_item,
     _urgent_remaining_drink_u650,
