@@ -36,6 +36,100 @@ from .state import (
 
 logger = get_u650_logger()
 
+# 官方 CN StarTowerBuildRank.json: 纪录等级 -> (最小评分, 最大评分; Lv.40 无上限)
+BUILD_RANK_SCORE_BOUNDS: dict[int, tuple[int, int | None]] = {
+    1: (0, 199),
+    2: (200, 499),
+    3: (500, 999),
+    4: (1000, 1499),
+    5: (1500, 2299),
+    6: (2300, 2639),
+    7: (2640, 2979),
+    8: (2980, 3319),
+    9: (3320, 3659),
+    10: (3660, 3999),
+    11: (4000, 4179),
+    12: (4180, 4359),
+    13: (4360, 4539),
+    14: (4540, 4719),
+    15: (4720, 4899),
+    16: (4900, 5079),
+    17: (5080, 5259),
+    18: (5260, 5439),
+    19: (5440, 5619),
+    20: (5620, 5799),
+    21: (5800, 6119),
+    22: (6120, 6439),
+    23: (6440, 6759),
+    24: (6760, 7079),
+    25: (7080, 7399),
+    26: (7400, 7719),
+    27: (7720, 8039),
+    28: (8040, 8359),
+    29: (8360, 8679),
+    30: (8680, 8999),
+    31: (9000, 9329),
+    32: (9330, 9659),
+    33: (9660, 9989),
+    34: (9990, 10319),
+    35: (10320, 10649),
+    36: (10650, 10979),
+    37: (10980, 11309),
+    38: (11310, 11639),
+    39: (11640, 11999),
+    40: (12000, None),
+}
+
+
+def _score_in_rank_bounds(score: int | None, rec_level: int) -> bool:
+    if score is None or rec_level not in BUILD_RANK_SCORE_BOUNDS:
+        return True
+    lo, hi = BUILD_RANK_SCORE_BOUNDS[rec_level]
+    return score >= lo and (hi is None or score <= hi)
+
+
+def _validate_and_correct_panel_score(panel_score: int | None, rec_level: int) -> tuple[int | None, str]:
+    """用官方纪录等级评分区间校验结算 OCR 分数，自动修正首位数字误识（如 8->3: Lv.30 3685->8685）."""
+    if panel_score is None or rec_level not in BUILD_RANK_SCORE_BOUNDS:
+        return panel_score, ""
+    if _score_in_rank_bounds(panel_score, rec_level):
+        return panel_score, ""
+    if panel_score < 100:
+        return panel_score, ""
+
+    lo, hi = BUILD_RANK_SCORE_BOUNDS[rec_level]
+    s = str(int(panel_score))
+    candidates: set[int] = set()
+    # 1) 同位数首位误识（如 3685 -> 8685, 6685 -> 8685, 3120 -> 9120）
+    for d in "123456789":
+        if d == s[0]:
+            continue
+        val = int(d + s[1:])
+        if val >= lo and (hi is None or val <= hi):
+            candidates.add(val)
+    # 2) 万分以上首位 1 漏识（如 11230->1230 或 10450->0450->450）
+    if lo >= 10000:
+        if len(s) == 4:
+            val = int("1" + s)
+            if val >= lo and (hi is None or val <= hi):
+                candidates.add(val)
+        elif len(s) == 3:
+            val = int("10" + s)
+            if val >= lo and (hi is None or val <= hi):
+                candidates.add(val)
+    # 3) 千分档首位漏识（3位数 -> 4位数，例如 685 -> 8685）
+    if 1000 <= lo < 10000 and len(s) == 3:
+        for d in "123456789":
+            val = int(d + s)
+            if val >= lo and (hi is None or val <= hi):
+                candidates.add(val)
+
+    if len(candidates) == 1:
+        fixed = next(iter(candidates))
+        hi_str = str(hi) if hi is not None else "∞"
+        return fixed, f"结算页评分OCR校验修正: {panel_score} -> {fixed} (Lv.{rec_level} 区间 {lo}~{hi_str})"
+    return panel_score, ""
+
 @AgentServer.custom_action("u650_record_log")
 class Universal650RecordLogAction(CustomAction):
     """完整通关结算页读取评级、潜能、全部音符与 6 协奏并追加写入文字日志."""
@@ -69,9 +163,13 @@ class Universal650RecordLogAction(CustomAction):
             click_box_center(context, tab_hits[0].box)
             time.sleep(0.55)
             skill_img = capture(context)
-            note_counts, concertos_ocr, panel_score = self._read_settlement_notes_and_concertos(context, skill_img)
+            note_counts, concertos_ocr, panel_score = self._read_settlement_notes_and_concertos(
+                context, skill_img, rec_level=rec_level
+            )
         else:
-            note_counts, concertos_ocr, panel_score = self._read_settlement_notes_and_concertos(context, image)
+            note_counts, concertos_ocr, panel_score = self._read_settlement_notes_and_concertos(
+                context, image, rec_level=rec_level
+            )
 
         settlement_notes_read = bool(note_counts)
         if not note_counts and Universal650State.note_counts:
@@ -113,7 +211,7 @@ class Universal650RecordLogAction(CustomAction):
         if not conc_lines:
             conc_lines.append("  (未读取到协奏技能)")
 
-        can_edit = panel_score is None or panel_score >= 5800
+        can_edit = (rec_level != UNKNOWN and rec_level >= 21) or panel_score is None or panel_score >= 5800
         progress = _core_progress(suggest=True)
         retained = None
         targets_open = None
@@ -149,14 +247,29 @@ class Universal650RecordLogAction(CustomAction):
             if progress.changes:
                 conc_lines.append("  按预设补级 | " + " / ".join(f"{k}{v:+d}" for k, v in progress.changes.items()))
         if (
-            can_edit and settlement_notes_read and len(calc_h) == 6
+            can_edit and settlement_notes_read and len(calc_h) == len(Universal650State.harmonies_spec)
+            and len(calc_h) >= 3
             and all(mid in note_counts for mid in Universal650State.core_note_ids)
         ):
-            plan = facade_attr("_plan_note_edit", _plan_note_edit)(note_counts)
+            cur_reg = sum(min(6, int(p.level)) for p in State.owned_potentials if not p.core and p.level > 0)
+            pink_cnt = sum(1 for p in State.owned_potentials if p.core and p.level > 0)
+            base_score_no_h = (
+                sum(min(NOTE_COUNT_LIMIT, max(0, int(v))) for v in note_counts.values()) * 15
+                + cur_reg * 60
+                + max(6, pink_cnt) * 180
+            )
+            plan_fn = facade_attr("_plan_note_edit", _plan_note_edit)
+            try:
+                plan = plan_fn(note_counts, base_score_no_h=base_score_no_h)
+            except TypeError:
+                plan = plan_fn(note_counts)
             changes = " / ".join(f"{MELODY_ID_TO_CN.get(k, k)}{v:+d}" for k, v in plan.changes.items())
+            hw = Universal650State.harmony_weights
+            has_mixed_hw = bool(hw and any(w >= 2 for w in hw) and any(w < 2 for w in hw))
+            mode_note = "9000彩评优先，卡池高档秘纹优先" if has_mixed_hw else "按总级数与高档秘纹优先"
             conc_lines.append(
                 f"【音符改档估算】按已读库存，协奏总级数 {calc_sum}→{plan.levels}，"
-                f"搬运{plan.moved}/15枚 | {changes or '无需调整'}（仅按总级数，非伤害排名）"
+                f"搬运{plan.moved}/15枚 | {changes or '无需调整'}（{mode_note}）"
             )
 
         ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -207,7 +320,7 @@ class Universal650RecordLogAction(CustomAction):
 
     @staticmethod
     def _read_settlement_notes_and_concertos(
-        context: Context, image
+        context: Context, image, *, rec_level: int = UNKNOWN
     ) -> tuple[dict[str, int], list[tuple[str, int | None]], int | None]:
         note_counts: dict[str, int] = {}
         concertos_ocr: list[tuple[str, int | None]] = []
@@ -224,7 +337,12 @@ class Universal650RecordLogAction(CustomAction):
 
             settle = read_settlement(context, norm_img, concerto_order=None)
             panel_score = settle.get("score")
-            if panel_score is None or panel_score < 2000:
+            needs_wide_retry = (
+                panel_score is None
+                or panel_score < 2000
+                or not _score_in_rank_bounds(panel_score, rec_level)
+            )
+            if needs_wide_retry:
                 wide_hits = _ocr_region(
                     context,
                     norm_img,
@@ -239,9 +357,16 @@ class Universal650RecordLogAction(CustomAction):
                     if digits:
                         candidates.append(int(digits))
                 if candidates:
-                    best_score = max(candidates)
-                    if panel_score is None or best_score > panel_score:
-                        panel_score = best_score
+                    in_bounds = [c for c in candidates if _score_in_rank_bounds(c, rec_level)]
+                    if in_bounds:
+                        panel_score = max(in_bounds)
+                    else:
+                        best_score = max(candidates)
+                        if panel_score is None or best_score > panel_score:
+                            panel_score = best_score
+            panel_score, fix_msg = _validate_and_correct_panel_score(panel_score, rec_level)
+            if fix_msg:
+                logger.info(f"[通用650] {fix_msg}")
             for row in settle.get("actual_concertos") or []:
                 nm = (row.get("name") or f"协奏#{row.get('slot', '?')}").strip()
                 concertos_ocr.append((nm, row.get("level")))

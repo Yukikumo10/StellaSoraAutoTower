@@ -41,9 +41,12 @@ def _load_merged_disc_rules() -> tuple[dict[int, dict[str, Any]], dict[str, Any]
                 did = int(d["id"])
                 if did not in disc_by_id:
                     disc_by_id[did] = dict(d)
-                elif d.get("names"):
+                else:
                     merged_d = dict(disc_by_id[did])
-                    merged_d["names"] = dict(d["names"])
+                    if d.get("names"):
+                        merged_d["names"] = dict(d["names"])
+                    if d.get("lv90_atk") is not None:
+                        merged_d["lv90_atk"] = int(d["lv90_atk"])
                     disc_by_id[did] = merged_d
         for k, v in (overlay.get("concerto_groups") or {}).items():
             cg_map.setdefault(str(k), v)
@@ -100,6 +103,64 @@ def _resolve_disc_from_overlay(text: str, disc_by_id: dict[int, dict[str, Any]])
                 best_score = score
                 best = d
     return best if best_score >= 0.72 else None
+
+
+def _disc_atk_to_harmony_weight(lv90_atk: int | None) -> int:
+    """按官方 Lv.90 满级秘纹白值攻击划分通用档位：
+    981 限定 5★ -> 3，932 常驻/纪行 5★ -> 2，883 免费/活动 5★ -> 1，654 四星 -> 0；未知回退 1。"""
+    atk = int(lv90_atk or 0)
+    if atk >= 981:
+        return 3
+    if atk >= 932:
+        return 2
+    if atk >= 883:
+        return 1
+    if atk > 0:
+        return 0
+    return 1
+
+
+def _infer_harmony_weights(
+    disc_names: list[str],
+    harmonies_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]],
+    disc_ids: list[int] | tuple[int, ...] | None = None,
+) -> list[int]:
+    """根据已识别的主秘纹（优先 ID，其次五语名称）从合并底表推导每条协奏的通用档位权重."""
+    n_h = len(harmonies_spec)
+    if n_h <= 0:
+        return []
+    disc_by_id, _, _ = _load_merged_disc_rules()
+    if not disc_by_id:
+        return [1] * n_h
+
+    matched_discs: list[dict[str, Any] | None] = []
+    if disc_ids:
+        seen: set[int] = set()
+        for did in disc_ids:
+            id_int = int(did)
+            if id_int in seen or id_int not in disc_by_id:
+                continue
+            seen.add(id_int)
+            matched_discs.append(disc_by_id[id_int])
+    if not matched_discs and disc_names:
+        for nm in disc_names:
+            matched_discs.append(_resolve_disc_from_overlay(nm, disc_by_id))
+
+    weights: list[int] = []
+    for d in matched_discs:
+        if d is None:
+            weights.extend([1, 1])
+            continue
+        w = _disc_atk_to_harmony_weight(d.get("lv90_atk"))
+        gids = d.get("secondary_group_ids") or []
+        cnt = len(gids) if gids else (1 if 0 < int(d.get("lv90_atk") or 0) <= 654 else 2)
+        weights.extend([w] * cnt)
+
+    if len(weights) == n_h:
+        return weights
+    if len(weights) > n_h:
+        return weights[:n_h]
+    return weights + [1] * (n_h - len(weights))
 
 
 def _build_harmonies_spec_from_disc_ids(disc_ids: list[int], lang: str | None = None) -> tuple[list[str], list[tuple[str, list[tuple[int, dict[str, int]]]]]]:
@@ -235,9 +296,11 @@ def _discover_concertos_from_bag_image(context: Context, norm_img) -> bool:
         lg = Universal650State.lang
 
         disc_names: list[str] = []
+        disc_ids: list[int] = []
         for d in (bag_info.get("main_discs") or []):
             did = d.get("id")
             if did is not None and int(did) in disc_by_id:
+                disc_ids.append(int(did))
                 disc_names.append(_pick_localized_name(disc_by_id[int(did)], lg, fallback=str(d.get("name_zh") or d.get("text") or "")))
             else:
                 disc_names.append((d.get("name_zh") or d.get("text") or f"秘纹#{d.get('slot', '?')}").strip())
@@ -267,7 +330,11 @@ def _discover_concertos_from_bag_image(context: Context, norm_img) -> bool:
                 harmonies_spec.append((h_name, lv_rows))
 
         if harmonies_spec:
-            Universal650State.set_discovered_concertos(disc_names, harmonies_spec)
+            Universal650State.set_discovered_concertos(
+                disc_names,
+                harmonies_spec,
+                disc_ids=disc_ids if len(disc_ids) == len(disc_names) else None,
+            )
             core_cn = [MELODY_ID_TO_CN.get(m, m) for m in Universal650State.core_note_ids]
             logger.info(
                 f"[通用650] 背包自动识别主秘纹={disc_names} | 协奏={len(harmonies_spec)}个 | "

@@ -1226,3 +1226,200 @@ def test_lv1_must_have_plus3_allowed_when_donor_gain_full_and_guarded():
         assert idx4 is None and r4 == "refresh"
     finally:
         st.hypercarry_full_mode = False
+
+
+def test_visible_plus3_cliff_guard_blocks_1_slot_buffer_and_allows_2_slot_buffer():
+    bootstrap_auto_tower_ex()
+    from custom.climb_tower.climb_tower_potential.context import Trekker
+    from custom.climb_tower.climb_tower_potential.state import OwnedPotential
+
+    fire_code = "AAAAcgAAAHkAAAB+MAbA7ADNsAMAAMwGGAGBtwADRDYAA0QNAANEAwAAAAAAAAAAAAAAAADFG44glEA="
+    team = load_team_from_share_code(fire_code, lang="cn")
+    adapter = ProductionPolicyAdapter()
+    adapter.start_run(team, PolicyOverrides(), starting_notes=dict(team.starting_notes), ocr_seed=0)
+    st = adapter.u650_state
+    State = adapter.pot_state
+
+    _, _, a2_tk = team.trekkers
+    # Support role (5 regular slots) with 4 Lv.6 cores: open 3 cores + 1 missing -> free_slots=2, free-missing=1 (<2!)
+    assert len(a2_tk.lv6_cores) == 4 and a2_tk.optionals
+    opt_a2 = a2_tk.optionals[0][0]
+    State.owned_potentials.potentials = [
+        OwnedPotential(a2_tk.lv6_cores[0], 3, 6, Trekker(2, None, a2_tk.name, False), "common"),
+        OwnedPotential(a2_tk.lv6_cores[1], 3, 6, Trekker(2, None, a2_tk.name, False), "common"),
+        OwnedPotential(a2_tk.lv6_cores[2], 3, 6, Trekker(2, None, a2_tk.name, False), "common"),
+    ]
+    idx_blk, r_blk, _ = adapter.choose_potential_screen(
+        [(2, a2_tk.name, opt_a2, 0, 3, "common")],
+        source="default",
+        coins=1200,
+        initial_coin=1200,
+        refresh_count=0,
+        refresh_cost=40,
+        reserved_coin=0,
+    )
+    assert idx_blk is None and r_blk == "refresh"
+    assert "替补+3防卡池断崖" in st.plus3_rejection_reasons
+
+    # Once all 4 cores on that role are opened (missing=0, free_slots=1), new optional 0->3 IS safe and picked!
+    st.plus3_rejection_reasons.clear()
+    State.owned_potentials.potentials.append(
+        OwnedPotential(a2_tk.lv6_cores[3], 2, 6, Trekker(2, None, a2_tk.name, False), "common")
+    )
+    idx_ok, r_ok, _ = adapter.choose_potential_screen(
+        [(2, a2_tk.name, opt_a2, 0, 3, "common")],
+        source="default",
+        coins=1200,
+        initial_coin=1200,
+        refresh_count=0,
+        refresh_cost=40,
+        reserved_coin=0,
+    )
+    assert r_ok == "picked" and idx_ok == 0
+
+    # Role with >=2 free buffer after reserving missing cores (wind_534 assist1: 3 cores, 1 opened + 2 missing -> free=4, 4-2=2>=2) -> allowed!
+    wind_code = "AAAApgAAAIkAAAB7zbAjAAbDiAMMAKGGwYwAtwADRDgAA0P/AANEKwADRDkAA0PyAAND9QDF6hQoWIA="
+    team_w = load_team_from_share_code(wind_code, lang="cn")
+    adapter.start_run(team_w, PolicyOverrides(), starting_notes=dict(team_w.starting_notes), ocr_seed=0)
+    a1_w = team_w.trekkers[1]
+    assert len(a1_w.lv6_cores) == 3 and a1_w.optionals
+    State.owned_potentials.potentials = [
+        OwnedPotential(a1_w.lv6_cores[0], 3, 6, Trekker(1, None, a1_w.name, False), "common"),
+    ]
+    idx_buf, r_buf, _ = adapter.choose_potential_screen(
+        [(1, a1_w.name, a1_w.optionals[0][0], 0, 3, "common")],
+        source="default",
+        coins=1200,
+        initial_coin=1200,
+        refresh_count=0,
+        refresh_cost=40,
+        reserved_coin=0,
+    )
+    assert r_buf == "picked" and idx_buf == 0
+
+
+def test_hf_low_core_9k_bypass_only_applies_to_tier1_below_9180():
+    bootstrap_auto_tower_ex()
+    import types
+    import custom.climb_tower.auto_tower_ex.shop_strategy as ss_mod
+
+    # 1) Low-core 10-core team (light_721, base_note_tier=1): F19/F20P1 below 9180 bypasses harmony_floor
+    team_l = load_team_from_share_code("light_721", lang="cn")
+    adapter = ProductionPolicyAdapter()
+    adapter.start_run(team_l, PolicyOverrides(enable_harmony_floor=True), starting_notes=dict(team_l.starting_notes), ocr_seed=0)
+    st = adapter.u650_state
+    assert st.base_note_tier == 1
+    st.shop_visits = 3
+    st.bag_notes_verified = True
+    st.verified_note_ids = set(st.core_note_ids)
+    low_mel = {mid: types.SimpleNamespace(count=20) for mid in st.core_note_ids}
+    data_f19 = types.SimpleNamespace(shop_type="regular", should_refresh=False, melodies=low_mel)
+    assert ss_mod._should_bypass_harmony_floor_for_low_core_9k(data_f19, set(st.core_note_ids)) is True
+
+    # Once notes are abundant (proj >= 9180), harmony_floor stays active!
+    high_mel = {mid: types.SimpleNamespace(count=65) for mid in st.core_note_ids}
+    data_high = types.SimpleNamespace(shop_type="regular", should_refresh=False, melodies=high_mel)
+    assert ss_mod._should_bypass_harmony_floor_for_low_core_9k(data_high, set(st.core_note_ids)) is False
+
+    # 2) 12-core team (balanced_444, base_note_tier=2): NEVER bypasses harmony_floor even with low notes
+    team_b = load_team_from_share_code("balanced_444", lang="cn")
+    adapter.start_run(team_b, PolicyOverrides(enable_harmony_floor=True), starting_notes=dict(team_b.starting_notes), ocr_seed=0)
+    assert st.base_note_tier == 2
+    st.shop_visits = 3
+    st.bag_notes_verified = True
+    st.verified_note_ids = set(st.core_note_ids)
+    low_mel_b = {mid: types.SimpleNamespace(count=20) for mid in st.core_note_ids}
+    data_b = types.SimpleNamespace(shop_type="regular", should_refresh=False, melodies=low_mel_b)
+    assert ss_mod._should_bypass_harmony_floor_for_low_core_9k(data_b, set(st.core_note_ids)) is False
+
+
+def test_universal_disc_atk_weights_and_9k_safe_gacha_harmony_priority():
+    bootstrap_auto_tower_ex()
+    import types
+    import custom.climb_tower.auto_tower_ex.harmony as hm
+    import custom.climb_tower.auto_tower_ex.shop_strategy as ss_mod
+    from custom.climb_tower.auto_tower_ex.discs import _disc_atk_to_harmony_weight
+
+    assert _disc_atk_to_harmony_weight(981) == 3
+    assert _disc_atk_to_harmony_weight(932) == 2
+    assert _disc_atk_to_harmony_weight(883) == 1
+    assert _disc_atk_to_harmony_weight(654) == 0
+    assert _disc_atk_to_harmony_weight(0) == 1
+
+    # Verify live catalog loads exact [3,3,3,3,1,1] for Fire (2x981 + 1x883 一发破的)
+    fire_code = "AAAAcgAAAHkAAAB+MAbA7ADNsAMAAMwGGAGBtwADRDYAA0QNAANEAwAAAAAAAAAAAAAAAADFG44glEA="
+    team_f = load_team_from_share_code(fire_code, lang="cn")
+    adapter = ProductionPolicyAdapter()
+    adapter.start_run(team_f, PolicyOverrides(), starting_notes=dict(team_f.starting_notes), ocr_seed=0)
+    assert adapter.u650_state.harmony_weights == [3, 3, 3, 3, 1, 1]
+
+    # Synthetic 3-harmony test: H0 (981, w=3) needs ignis; H1 & H2 (883, w=1) need ult
+    spec = [
+        ("LimH", [(1, {"melody_of_ignis": 10}), (2, {"melody_of_ignis": 25})]),
+        ("FreeH1", [(1, {"melody_of_ultimate": 10}), (2, {"melody_of_ultimate": 20})]),
+        ("FreeH2", [(1, {"melody_of_ultimate": 10}), (2, {"melody_of_ultimate": 20})]),
+    ]
+    weights = [3, 1, 1]
+    # Stock: ignis=10 (Lv.1, needs +15 for Lv.2), ult=10 (Lv.1+Lv.1, needs +10 for Lv.2+Lv.2 -> +2 total levels!), stamina=15
+    counts = {"melody_of_ignis": 10, "melody_of_ultimate": 10, "melody_of_stamina": 15}
+
+    # Case A: Below 9000 unless we grab +2 free levels (base=8400 -> 4 lvs=8880<9000, 5 lvs=9000>=9000) -> MUST secure 9000!
+    plan_rb = hm._plan_note_edit(counts, spec, harmony_weights=weights, base_score_no_h=8400)
+    assert plan_rb.levels == 5 and plan_rb.changes.get("melody_of_ultimate", 0) == 10
+
+    # Case B: Already >= 9000 with 4 levels (base=8520 -> 4 lvs=9000>=9000) -> upgrades 981 LimH to Lv.2 instead of FreeH1/H2!
+    plan_lim = hm._plan_note_edit(counts, spec, harmony_weights=weights, base_score_no_h=8520)
+    assert plan_lim.levels == 4 and plan_lim.changes.get("melody_of_ignis", 0) == 15
+
+    # Case C: F20P2 _select_final_notes skips buying pure 883 Lv.1->2 pack once 9000 is already locked,
+    # while still buying 981 Lv.1->2 pack!
+    st = adapter.u650_state
+    st.harmonies_spec = spec
+    st.harmony_weights = weights
+    st.effective_note_tier = 2
+    st.shop_tier_locked_on_page = True
+    # Graduated reg = 12*6 + 1 = 73 -> 73*60 + 1080 = 5460; spread notes <=99 each so base_score_no_h >= 9000!
+    f20_counts_low = {"melody_of_ignis": 10, "melody_of_ultimate": 10, "melody_of_stamina": 99}
+    f20_counts_high = {
+        "melody_of_ignis": 10,
+        "melody_of_ultimate": 10,
+        "melody_of_stamina": 99,
+        "melody_of_pummel": 99,
+        "melody_of_luck": 50,
+    }
+    free_item = types.SimpleNamespace(internal_name="melody_of_ultimate", display_name="绝招之音", quantity=10, price=180, grid_num=1)
+    lim_item = types.SimpleNamespace(internal_name="melody_of_ignis", display_name="火之音", quantity=15, price=200, grid_num=2)
+    # Below 9000: free pack IS bought to help reach Rainbow 9000
+    assert ss_mod._select_final_notes([free_item], f20_counts_low, budget=500) is free_item
+    # Already >= 9000: pure 883 Lv.1->2 pack is skipped; 981 Lv.1->2 pack IS bought!
+    assert ss_mod._select_final_notes([free_item], f20_counts_high, budget=500) is None
+    picked = ss_mod._select_final_notes([free_item, lim_item], f20_counts_high, budget=500)
+    assert picked is lim_item
+
+
+def test_settlement_panel_score_rank_cross_check_fixes_leading_digit_ocr_error():
+    bootstrap_auto_tower_ex()
+    from custom.climb_tower.auto_tower_ex.settlement import _validate_and_correct_panel_score
+
+    # Live reported 8->3 misreads
+    fixed1, msg1 = _validate_and_correct_panel_score(3685, 30)
+    assert fixed1 == 8685 and "3685 -> 8685" in msg1
+
+    fixed2, msg2 = _validate_and_correct_panel_score(3640, 29)
+    assert fixed2 == 8640 and "3640 -> 8640" in msg2
+
+    # 9->3 misread on Rainbow Lv.31
+    fixed3, msg3 = _validate_and_correct_panel_score(3120, 31)
+    assert fixed3 == 9120 and "3120 -> 9120" in msg3
+
+    # Dropped leading '1' on 10k+ Rainbow Lv.35 (10450 -> 0450 -> 450)
+    fixed4, msg4 = _validate_and_correct_panel_score(450, 35)
+    assert fixed4 == 10450 and "450 -> 10450" in msg4
+
+    # Already valid score must remain untouched
+    ok_score, ok_msg = _validate_and_correct_panel_score(9150, 31)
+    assert ok_score == 9150 and ok_msg == ""
+
+    # Tiny noise (<100) must not be fabricated
+    low_score, low_msg = _validate_and_correct_panel_score(42, 30)
+    assert low_score == 42 and low_msg == ""

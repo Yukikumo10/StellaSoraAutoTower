@@ -259,8 +259,15 @@ class _PotentialDecision(NamedTuple):
         for d in self.donors:
             if not d.card.plus3:
                 continue
+            role = d.card.identity[0]
             if d.slot_blocked:
                 reasons.add("替补常规位不足")
+            elif (
+                not d.card.old
+                and d.missing > 0
+                and (self.inventory.free_slots(role, self.main) - d.missing) < 2
+            ):
+                reasons.add("替补+3防卡池断崖")
             elif d.gain >= threshold:
                 choices.append(d)
         if not choices:

@@ -1920,9 +1920,13 @@ class ProductionPolicyAdapter:
             # Recompute initial effective note tier without hypercarry guard
             st.effective_note_tier = st.base_note_tier
 
-        # Load resolved 6 concertos & starting note supply
+        # Load resolved 6 concertos & starting note supply (preserving disc IDs for Lv.90 Atk weights)
         if team.harmonies_spec:
-            st.set_discovered_concertos(list(team.main_disc_names), team.harmonies_spec)
+            st.set_discovered_concertos(
+                list(team.main_disc_names),
+                team.harmonies_spec,
+                disc_ids=team.main_disc_ids,
+            )
         st.starting_note_counts = dict(starting_notes)
         st.note_counts = dict(starting_notes)
         self.sync_notes(starting_notes, verified=False)
@@ -2298,9 +2302,32 @@ class ProductionPolicyAdapter:
         return shop_stats
 
     def plan_note_edit(self, note_counts: dict[str, int]):
-        """Run REAL ``auto_tower_ex.harmony._plan_note_edit``."""
+        """Run REAL ``auto_tower_ex.harmony._plan_note_edit`` with universal disc weights & 9000-safe priority."""
         assert self._team is not None
-        return self._harmony._plan_note_edit(note_counts, self._team.harmonies_spec)
+        st = self._state.Universal650State
+        weights = (
+            st.harmony_weights
+            if len(st.harmony_weights) == len(self._team.harmonies_spec)
+            else None
+        )
+        base_score_no_h: int | None = None
+        if self._State.owned_potentials:
+            cur_reg = sum(
+                min(6, int(p.level))
+                for p in self._State.owned_potentials
+                if not p.core and p.level > 0
+            )
+            base_score_no_h = (
+                sum(min(99, max(0, int(v))) for v in note_counts.values()) * 15
+                + cur_reg * 60
+                + 6 * 180
+            )
+        return self._harmony._plan_note_edit(
+            note_counts,
+            self._team.harmonies_spec,
+            harmony_weights=weights,
+            base_score_no_h=base_score_no_h,
+        )
 
     def compute_harmony_sum(self, note_counts: dict[str, int]) -> int:
         assert self._team is not None

@@ -37,6 +37,7 @@ I18N_FILES: tuple[str, ...] = (
 
 REQUIRED_REL_FILES: tuple[str, ...] = (
     "bin/Disc.json",
+    "bin/Attribute.json",
     "bin/SecondarySkill.json",
     "bin/Character.json",
     "bin/CharPotential.json",
@@ -98,7 +99,7 @@ def _load_cn_tables(local_cn: Path | None, custom_base: str | None) -> dict[str,
         return tables
 
     bases = [custom_base] + list(DEFAULT_BASES) if custom_base else list(DEFAULT_BASES)
-    print("[信息] 正在从上游 Hiro420/StellaSoraData 拉取最新国服底表（共 7 个文件，约 1 MB）...")
+    print(f"[信息] 正在从上游 Hiro420/StellaSoraData 拉取最新国服底表（共 {len(REQUIRED_REL_FILES)} 个文件，约 1.5 MB）...")
     for idx, rel in enumerate(REQUIRED_REL_FILES, start=1):
         print(f"  ({idx}/{len(REQUIRED_REL_FILES)}) 下载 {rel} ...")
         tables[rel] = _fetch_json(rel, bases)
@@ -157,6 +158,7 @@ def _build_disc_data(
     sec_bin: dict[str, Any],
     item_zh: dict[str, Any],
     sec_zh: dict[str, Any],
+    attr_bin: dict[str, Any] | None = None,
     i18n_tables: dict[str, dict[str, dict[str, Any]]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]]]:
     sec_by_group: dict[int, list[dict[str, Any]]] = {}
@@ -164,6 +166,12 @@ def _build_disc_data(
         gid = s.get("GroupId")
         if gid:
             sec_by_group.setdefault(int(gid), []).append(s)
+
+    abg_lv90_atk: dict[int, int] = {}
+    if attr_bin:
+        for row in attr_bin.values():
+            if row.get("lvl") == 90 and row.get("GroupId") is not None:
+                abg_lv90_atk[int(row["GroupId"])] = int(row.get("Atk", 0) or 0)
 
     i18n_tables = i18n_tables or {}
     discs: list[dict[str, Any]] = []
@@ -188,6 +196,9 @@ def _build_disc_data(
             if lnm:
                 names_map[lang] = lnm
         disc_entry: dict[str, Any] = {"id": did, "name_zh": nm, "secondary_group_ids": gids}
+        lv90_atk = abg_lv90_atk.get(int(d.get("AttrBaseGroupId", 0) or 0), 0)
+        if lv90_atk > 0:
+            disc_entry["lv90_atk"] = lv90_atk
         if len(names_map) > 1:
             disc_entry["names"] = names_map
         discs.append(disc_entry)
@@ -326,6 +337,7 @@ def _update_trekker_catalog(
             }
 
         is_new = cid_str not in trekkers
+        existing_i18n = (trekkers.get(cid_str) or {}).get("i18n") if not is_new else None
         entry_t: dict[str, Any] = {
             "id": cid,
             "name": nm,
@@ -339,6 +351,8 @@ def _update_trekker_catalog(
         }
         if i18n_block:
             entry_t["i18n"] = i18n_block
+        elif existing_i18n:
+            entry_t["i18n"] = existing_i18n
         trekkers[cid_str] = entry_t
         if is_new:
             added_chars.append((cid, nm, elem))
@@ -381,6 +395,7 @@ def main() -> None:
         tables["bin/SecondarySkill.json"],
         tables["language/zh_CN/Item.json"],
         tables["language/zh_CN/SecondarySkill.json"],
+        attr_bin=tables.get("bin/Attribute.json"),
         i18n_tables=i18n_tables,
     )
 

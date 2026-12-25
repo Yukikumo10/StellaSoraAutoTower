@@ -12,7 +12,9 @@ from . import facade_attr, get_u650_logger
 from .harmony import (
     NOTE_COUNT_LIMIT,
     HarmonyCoverage,
+    _effective_harmony_sum,
     _plan_harmony_coverage,
+    _weighted_harmony_sum,
 )
 from .potential import CoreProgress
 from .preset import ALL_MELODY_CN_NAMES
@@ -27,7 +29,12 @@ from .progress import (
     _is_edit_graduated,
     _verified_harmony_counts,
 )
-from .state import Universal650State, _compute_harmony_sum, _plan_note_edit
+from .state import (
+    Universal650State,
+    _compute_harmonies_from_notes,
+    _compute_harmony_sum,
+    _plan_note_edit,
+)
 
 logger = get_u650_logger()
 
@@ -131,6 +138,26 @@ URGENT_REMAINING_DRINKS_STRATEGY = shop_pipeline.BuyPipeline(
 )
 
 
+def _grad_base_score_no_h(counts: dict[str, int]) -> int:
+    """估算不含协奏加分的毕业态评分基准（音符×15 + 毕业潜能级×60 + 6粉核×180）."""
+    st = Universal650State
+    n_lv6 = sum(len(v) for v in st.trekker_core_targets.values())
+    n_lv1 = sum(len(v) for v in st.trekker_lv1_must_targets.values())
+    cur_reg = sum(min(6, int(p.level)) for p in State.owned_potentials if not p.core and p.level > 0)
+    grad_reg = max(cur_reg, 6 * n_lv6 + n_lv1)
+    return sum(min(NOTE_COUNT_LIMIT, max(0, int(v))) for v in counts.values()) * 15 + grad_reg * 60 + 6 * 180
+
+
+def _call_plan_note_edit(counts: dict[str, int], *, base_score_no_h: int | None = None):
+    fn = facade_attr("_plan_note_edit", _plan_note_edit)
+    if base_score_no_h is None:
+        return fn(counts)
+    try:
+        return fn(counts, base_score_no_h=base_score_no_h)
+    except TypeError:
+        return fn(counts)
+
+
 def _select_final_notes(
     items: list,
     counts: dict[str, int],
@@ -140,13 +167,28 @@ def _select_final_notes(
     edit_cap: int | None = None,
     coverage_stock: dict[str, int] | None = None,
 ) -> Any:
-    """按改档后协奏净增、花费、未改档收益选择组合，预算上限按当前有效档位动态取值。每次购买后用真实余额重算。"""
+    """按改档后协奏净增、秘纹档位权重、花费与未改档收益选组合；稳过 9000 彩评后仅给卡池秘纹与 1 级开启拨预算。"""
     profile = _get_active_note_profile()
     eff_raw_cap = int(raw_cap if raw_cap is not None else profile.final_raw_cap)
     eff_edit_cap = int(edit_cap if edit_cap is not None else profile.final_edit_cap)
-    base = _compute_harmony_sum(counts)
-    before = facade_attr("_plan_note_edit", _plan_note_edit)(counts)
+    st = Universal650State
+    weights = st.harmony_weights if len(st.harmony_weights) == len(st.harmonies_spec) else None
+    has_mixed_tiers = bool(
+        weights and any(w >= 2 for w in weights) and any(w < 2 for w in weights)
+    )
+    base_raw_lvs = tuple(lv for _, lv in _compute_harmonies_from_notes(counts))
+    base = sum(base_raw_lvs)
+    base_score_0 = _grad_base_score_no_h(counts) if has_mixed_tiers else None
+    before = _call_plan_note_edit(counts, base_score_no_h=base_score_0)
+    before_ed_counts = counts | {k: counts.get(k, 0) + d for k, d in before.changes.items()}
+    before_ed_lvs = tuple(lv for _, lv in _compute_harmonies_from_notes(before_ed_counts))
+    before_w = _weighted_harmony_sum(before_ed_lvs, weights)
+    before_eff = _effective_harmony_sum(before_ed_lvs, weights)
+    before_raw_eff = _effective_harmony_sum(base_raw_lvs, weights)
+    before_rb = base_score_0 is not None and (base_score_0 + int(before.levels) * 120) >= 9000
+
     best_key = None
+    best_meta = (0, 0, 0)
     choice = None
     best_coverage_key = None
     coverage_choice = None
@@ -160,16 +202,27 @@ def _select_final_notes(
             for it in group:
                 mid = it.internal_name
                 sim[mid] = min(NOTE_COUNT_LIMIT, sim.get(mid, 0) + int(it.quantity))
-            raw_gain = _compute_harmony_sum(sim) - base
-            after = facade_attr("_plan_note_edit", _plan_note_edit)(sim)
+            sim_raw_lvs = tuple(lv for _, lv in _compute_harmonies_from_notes(sim))
+            raw_gain = sum(sim_raw_lvs) - base
+            sim_base_0 = _grad_base_score_no_h(sim) if has_mixed_tiers else None
+            after = _call_plan_note_edit(sim, base_score_no_h=sim_base_0)
+            after_ed_counts = sim | {k: sim.get(k, 0) + d for k, d in after.changes.items()}
+            after_ed_lvs = tuple(lv for _, lv in _compute_harmonies_from_notes(after_ed_counts))
             gain = after.levels - before.levels
-            key = (gain, -cost, raw_gain, -after.moved)
+            w_gain = _weighted_harmony_sum(after_ed_lvs, weights) - before_w
+            if has_mixed_tiers and before_rb:
+                eff_gain = _effective_harmony_sum(after_ed_lvs, weights) - before_eff
+                eff_raw_gain = _effective_harmony_sum(sim_raw_lvs, weights) - before_raw_eff
+                cap = max(eff_raw_gain * eff_raw_cap, eff_gain * eff_edit_cap)
+                key = (eff_gain, w_gain, gain, -cost, raw_gain, -after.moved)
+            else:
+                cap = max(raw_gain * eff_raw_cap, gain * eff_edit_cap)
+                key = (gain, w_gain, -cost, raw_gain, -after.moved)
             first = min(group, key=lambda it: (-it.price, it.grid_num))
-            cap = max(raw_gain * eff_raw_cap, gain * eff_edit_cap)
             if floor is not None:
                 improvement = _harmony_purchase_gain(floor, coverage_stock, group, prefer_raw_open=True)
                 if improvement:
-                    raw_open, edit_open, lv2 = floor.goal(Universal650State.harmony_floor_lv2_groups)
+                    raw_open, edit_open, lv2 = floor.goal(st.harmony_floor_lv2_groups)
                     coverage_cap = max(
                         (improvement[0] - raw_open) * eff_raw_cap,
                         max(improvement[1] - edit_open, improvement[2] - lv2) * eff_edit_cap,
@@ -184,6 +237,7 @@ def _select_final_notes(
                 continue
             if best_key is None or key > best_key:
                 best_key = key
+                best_meta = (cost, raw_gain, gain)
                 # 先买大包，避免单独重算时剩下的昂贵一包被单级预算拦下。
                 choice = first
     if coverage_choice is not None:
@@ -191,7 +245,7 @@ def _select_final_notes(
     if choice is not None:
         logger.info(
             f"[通用650] 最终页选中 {choice.display_name}×{choice.quantity}（档位={profile.name}, "
-            f"上限={eff_raw_cap}/{eff_edit_cap}），组合花费{-best_key[1]}币，协奏直接+{best_key[2]}，共享15枚改档后净增+{best_key[0]}"
+            f"上限={eff_raw_cap}/{eff_edit_cap}），组合花费{best_meta[0]}币，协奏直接+{best_meta[1]}，共享15枚改档后净增+{best_meta[2]}"
         )
     return choice
 
@@ -294,7 +348,37 @@ def _shop_harmony_coverage(stock: dict[str, int] | None) -> HarmonyCoverage | No
     if stock is None:
         return None
     st = Universal650State
-    return _plan_harmony_coverage(stock, st.harmonies_spec, lv2_groups=st.harmony_floor_lv2_groups)
+    weights = st.harmony_weights if len(st.harmony_weights) == len(st.harmonies_spec) else None
+    return _plan_harmony_coverage(
+        stock,
+        st.harmonies_spec,
+        lv2_groups=st.harmony_floor_lv2_groups,
+        harmony_weights=weights,
+    )
+
+
+def _should_bypass_harmony_floor_for_low_core_9k(data, core_ids: set[str]) -> bool:
+    """精简核队 (base_note_tier<=1，如 10 核光/地队天然少 720 潜能分) 在 19F/20F 刷新前：
+    若按当前音符+保守自然掉落估算毕业改档分仍 < 9180，暂不让协奏保底早停卡死音符，避免卡在 8600~8900 痛失彩评。"""
+    st = Universal650State
+    if (
+        not st.enable_harmony_floor
+        or st.base_note_tier > 1
+        or st.shop_visits not in (3, 4)
+        or (data.shop_type == "final" and not data.should_refresh)
+        or not st.potentials_reliable
+        or not _are_final_notes_verified(core_ids)
+    ):
+        return False
+    stock: dict[str, int] = {}
+    for mid, _ in ALL_MELODY_CN_NAMES:
+        m = data.melodies.get(mid) if getattr(data, "melodies", None) is not None else None
+        val = int(m.count) if (m is not None and m.count >= 0) else int(st.note_counts.get(mid, 0))
+        stock[mid] = min(NOTE_COUNT_LIMIT, max(0, val))
+    rem_notes = 12 if st.shop_visits == 3 else 0
+    plan = facade_attr("_plan_note_edit", _plan_note_edit)(stock)
+    proj_grad_score = _grad_base_score_no_h(stock) + rem_notes * 15 + int(plan.levels) * 120
+    return proj_grad_score < 9180
 
 
 def _harmony_purchase_gain(before: HarmonyCoverage, stock: dict[str, int], items, *,
@@ -424,7 +508,8 @@ def _universal650_select_melody_item(items: list, data, *, displaced: list | Non
         return None
     st = Universal650State
     f12 = st.enable_harmony_floor and st.shop_visits == 2 and data.shop_type == "regular"
-    coverage_stock = _shop_harmony_stock(data, progress, include_f12=f12)
+    bypass_hf_9k = _should_bypass_harmony_floor_for_low_core_9k(data, core_ids)
+    coverage_stock = None if bypass_hf_9k else _shop_harmony_stock(data, progress, include_f12=f12)
     if f12 and st.f12_deferred_notes:
         core_items = [it for it in core_items if _f12_note_signature(data, it) not in st.f12_deferred_notes]
 
@@ -597,7 +682,8 @@ def _universal650_select_melody_item(items: list, data, *, displaced: list | Non
                 displaced.append(baseline)
             return choice
         k = Universal650State.harmony_floor_lv2_groups
-        if coverage.goal(k) == (6, 6, k):
+        n_h = len(Universal650State.harmonies_spec)
+        if n_h > 0 and coverage.goal(k) == (n_h, n_h, min(k, n_h)):
             # 原生已全开，剩余搬运可以达标，金币留给后续潜能动作。
             return None
         ranked = [(_harmony_purchase_gain(coverage, coverage_stock, [it],

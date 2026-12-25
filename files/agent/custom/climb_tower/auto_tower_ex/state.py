@@ -14,6 +14,7 @@ from typing import Any
 from custom.climb_tower.climb_tower_potential.state import State
 
 from . import get_u650_logger
+from . import harmony as _harmony_mod
 from .harmony import (
     _compute_harmonies_from_notes as _calculate_harmonies,
     _compute_harmony_sum as _calculate_harmony_sum,
@@ -92,6 +93,7 @@ class Universal650State:
     concertos_discovered: bool = False
     discovered_discs: list[str] = []
     harmonies_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]] = []
+    harmony_weights: list[int] = []
     master_note: str = ""
     core_note_ids: list[str] = []
     core_note_freq: dict[str, int] = {}
@@ -282,6 +284,7 @@ class Universal650State:
         cls.concertos_discovered = False
         cls.discovered_discs = []
         cls.harmonies_spec = []
+        cls.harmony_weights = []
         cls.master_note = str(decoded_preset.get("master_melody") or "")
         cls.core_note_ids = [cls.master_note] if cls.master_note else []
         cls.core_note_freq = {}
@@ -291,7 +294,7 @@ class Universal650State:
             try:
                 d_names, h_spec = _build_harmonies_spec_from_disc_ids(preset_disc_ids)
                 if len(d_names) == 3 and len(h_spec) >= 3:
-                    cls.set_discovered_concertos(d_names, h_spec)
+                    cls.set_discovered_concertos(d_names, h_spec, disc_ids=preset_disc_ids)
                     logger.info(
                         f"[通用650] 新版预设码直接解析 3 张主秘纹={d_names} | 协奏={len(h_spec)}个 | "
                         f"母本={MELODY_ID_TO_CN.get(cls.master_note, cls.master_note)}"
@@ -502,6 +505,7 @@ class Universal650State:
                 "junk_note_count": int(cls.junk_note_count),
                 "discovered_discs": list(cls.discovered_discs),
                 "harmonies_spec": harmonies_snap,
+                "harmony_weights": list(cls.harmony_weights),
                 "checkpoint_12f_record": cls.checkpoint_12f_record,
                 "potentials_reliable": bool(cls.potentials_reliable),
                 "resumed_without_checkpoint": bool(cls.resumed_without_checkpoint),
@@ -620,7 +624,13 @@ class Universal650State:
                     if lv_rows:
                         restored_spec.append((h_name, lv_rows))
             if restored_spec:
-                cls.set_discovered_concertos(raw_discs, restored_spec)
+                raw_hw = data.get("harmony_weights")
+                hw = (
+                    [int(w) for w in raw_hw]
+                    if isinstance(raw_hw, list) and len(raw_hw) == len(restored_spec)
+                    else None
+                )
+                cls.set_discovered_concertos(raw_discs, restored_spec, harmony_weights=hw)
 
         # 恢复 State.owned_potentials
         raw_pots = data.get("owned_potentials")
@@ -801,12 +811,23 @@ class Universal650State:
         cls,
         disc_names: list[str],
         harmonies_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]],
+        *,
+        disc_ids: list[int] | tuple[int, ...] | None = None,
+        harmony_weights: list[int] | tuple[int, ...] | None = None,
     ) -> None:
         if not harmonies_spec:
             return
         cls.concertos_discovered = True
         cls.discovered_discs = list(disc_names)
         cls.harmonies_spec = harmonies_spec
+        if harmony_weights is not None and len(harmony_weights) == len(harmonies_spec):
+            cls.harmony_weights = [int(w) for w in harmony_weights]
+        else:
+            from .discs import _infer_harmony_weights
+
+            cls.harmony_weights = _infer_harmony_weights(
+                list(disc_names), harmonies_spec, disc_ids=disc_ids
+            )
         # 统计各音符在 6 协奏中出现频次，总母本优先取主控属性音符或出现最多者
         freq: dict[str, int] = {}
         for _, lv_rows in harmonies_spec:
@@ -849,5 +870,16 @@ def _compute_harmony_sum(note_counts, harmonies_spec=None):
     return _calculate_harmony_sum(note_counts, Universal650State.harmonies_spec if harmonies_spec is None else harmonies_spec)
 
 
-def _plan_note_edit(note_counts, harmonies_spec=None):
-    return _calculate_note_edit(note_counts, Universal650State.harmonies_spec if harmonies_spec is None else harmonies_spec)
+def _plan_note_edit(note_counts, harmonies_spec=None, *, base_score_no_h: int | None = None):
+    spec = Universal650State.harmonies_spec if harmonies_spec is None else harmonies_spec
+    weights = (
+        Universal650State.harmony_weights
+        if len(Universal650State.harmony_weights) == len(spec)
+        else None
+    )
+    return _harmony_mod._plan_note_edit(
+        note_counts,
+        spec,
+        harmony_weights=weights,
+        base_score_no_h=base_score_no_h,
+    )
