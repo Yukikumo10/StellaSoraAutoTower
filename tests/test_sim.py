@@ -858,3 +858,71 @@ def test_9000_cliff_note_cap_guard():
         p.level = 6
     prog_grad = adapter.core_progress()
     assert _should_cap_surplus_notes_for_9k(sd, prog_grad, set(team.core_note_ids)) is False
+
+
+def test_balanced_12f_checkpoint_budget_progress_and_guards():
+    bootstrap_auto_tower_ex()
+    from custom.climb_tower.auto_tower_ex.progress import _evaluate_12f_checkpoint_universal
+    from custom.climb_tower.climb_tower_potential.context import Trekker
+    from custom.climb_tower.climb_tower_potential.state import OwnedPotential
+
+    team = load_team_from_share_code("balanced_444", forbidden=("拼刃横扫",))
+    adapter = ProductionPolicyAdapter()
+    adapter.start_run(team, PolicyOverrides(enable_12f_abort=True, god_roll_mode=True), starting_notes=dict(team.starting_notes), ocr_seed=0)
+    st = adapter.u650_state
+    State = adapter.pot_state
+    # 12 cores -> max_core_pts = 72, min_budget_progress = 72 * 0.34 = 24.48
+
+    # 1) Strong potential progress (27 lv) + lower coins (1800, spent at F5!) + modest notes (70) -> MUST PASS!
+    #    eff_prog=27, coin_adj=(1800-2100)/150=-2.0, note_pen=(75-70)/20=0.25 => budget=24.75 >= 24.48
+    st.note_counts = {m: 0 for m in team.core_note_ids}
+    st.note_counts[team.core_note_ids[0]] = 70
+    State.owned_potentials.potentials = [
+        OwnedPotential(team.trekkers[0].lv6_cores[i], 3, 6, Trekker(0, None, team.trekkers[0].name, True), "common")
+        for i in range(4)
+    ] + [
+        OwnedPotential(team.trekkers[1].lv6_cores[i], 3, 6, Trekker(1, None, team.trekkers[1].name, False), "common")
+        for i in range(4)
+    ] + [
+        OwnedPotential(team.trekkers[2].lv6_cores[0], 3, 6, Trekker(2, None, team.trekkers[2].name, False), "common")
+    ]
+    abort, reason, metrics = _evaluate_12f_checkpoint_universal(1800, bag_notes_verified=True)
+    assert abort is False, f"Strong-progress F5-invested run should pass, got: {reason}"
+    assert metrics["budget_progress"] == pytest.approx(24.75, abs=0.05)
+
+    # When bag_notes_verified=False (e.g. 27B discless), note penalty is skipped cleanly -> budget = 25.0
+    abort_nv, _, metrics_nv = _evaluate_12f_checkpoint_universal(1800, bag_notes_verified=False)
+    assert abort_nv is False
+    assert metrics_nv["budget_progress"] == pytest.approx(25.0, abs=0.05)
+
+    # 2) Weak potential progress (18 lv) + mediocre coins (2100) -> budget=18.0 < 24.48 -> MUST ABORT!
+    State.owned_potentials.potentials = [
+        OwnedPotential(team.trekkers[0].lv6_cores[i], 3, 6, Trekker(0, None, team.trekkers[0].name, True), "common")
+        for i in range(3)
+    ] + [
+        OwnedPotential(team.trekkers[1].lv6_cores[i], 3, 6, Trekker(1, None, team.trekkers[1].name, False), "common")
+        for i in range(3)
+    ]
+    st.note_counts = {m: 25 for m in team.core_note_ids}  # sum = 100 (zero note penalty)
+    abort2, reason2, metrics2 = _evaluate_12f_checkpoint_universal(2100, bag_notes_verified=True)
+    assert abort2 is True
+    assert "综合进度偏低" in reason2
+    assert metrics2["budget_progress"] == pytest.approx(18.0, abs=0.05)
+
+    # 3) Same weak progress (18 lv) if potentials_reliable is False -> MUST NOT false-kill!
+    st.potentials_reliable = False
+    abort3, _, _ = _evaluate_12f_checkpoint_universal(2100, bag_notes_verified=True)
+    assert abort3 is False
+    st.potentials_reliable = True
+
+    # 4) Forbidden trap card ALWAYS aborts even if potential progress & coins are huge!
+    State.owned_potentials.potentials = [
+        OwnedPotential(nm, 6, 6, Trekker(si, None, tk.name, si == 0), "common")
+        for si, tk in enumerate(team.trekkers)
+        for nm in tk.lv6_cores
+    ] + [
+        OwnedPotential("拼刃横扫", 1, 0, Trekker(0, None, team.trekkers[0].name, True), "common")
+    ]
+    abort4, reason4, _ = _evaluate_12f_checkpoint_universal(2600, bag_notes_verified=True)
+    assert abort4 is True
+    assert "误抓禁抓陷阱卡" in reason4

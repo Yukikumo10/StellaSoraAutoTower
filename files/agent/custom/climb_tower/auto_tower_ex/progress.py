@@ -92,45 +92,53 @@ def _evaluate_12f_checkpoint_universal(
     ]
     min_skew_needed = 2 if n_core >= 5 else 1
 
-    total_lv6_cores = len(Universal650State.all_core_target_names)
+    total_lv6_cores = sum(len(v) for v in Universal650State.trekker_core_targets.values())
+    total_lv1_must = sum(len(v) for v in Universal650State.trekker_lv1_must_targets.values())
+    max_core_pts = 6 * total_lv6_cores + total_lv1_must
     eff_min_grabs = Universal650State.f12_min_core_grabs
     if 0 < total_lv6_cores < 12:
-        # 对 9~11 核瘦身队按每少 1 核适度下调 2 抓，避免按 12~13 核标定的 28 抓门槛误杀瘦身队
         eff_min_grabs = max(14, eff_min_grabs - (12 - total_lv6_cores) * 2)
 
+    st = Universal650State
+    progress = _core_progress()
+    potentials_ready = bool(
+        st.potentials_reliable
+        and State.owned_potentials
+        and all(p.trekker.name for p in State.owned_potentials)
+        and max_core_pts > 0
+        and progress.after_edit >= 0
+    )
+
+    budget_progress: float | None = None
+    min_budget_progress: float = round(float(max_core_pts) * float(st.f12_min_progress_ratio), 2) if max_core_pts > 0 else 0.0
     reasons: list[str] = []
     if forbidden_hit:
         reasons.append(f"误抓禁抓陷阱卡({', '.join(forbidden_hit)})")
-    if len(junk_cards) > Universal650State.f12_max_junk_cards:
-        reasons.append(f"废卡污染({len(junk_cards)}张: {', '.join(junk_cards)})")
-    if (Universal650State.potentials_reliable and State.owned_potentials and core_grabs < eff_min_grabs
-            and all(p.trekker.name for p in State.owned_potentials)):
-        reasons.append(f"有效核心进度过低({core_grabs}<{eff_min_grabs}抓)")
-    if 0 <= coins < Universal650State.f12_min_coins:
-        reasons.append(f"金币过少({coins}<{Universal650State.f12_min_coins})")
-    other_failures = bool(reasons)
-    if bag_notes_verified and core_ids:
-        if core_note_sum < eff_min_notes:
-            reasons.append(f"核心音符崩盘({core_note_sum}<{eff_min_notes}枚, {n_core}核标定)")
-        elif len(low_skew_pairs) >= min_skew_needed and core_note_sum < eff_skew_cap:
-            low_desc = "/".join(f"{MELODY_ID_TO_CN.get(m, m)}{cnt}枚" for m, cnt in low_skew_pairs)
+
+    if potentials_ready and st.f12_min_progress_ratio > 0:
+        # 统一以「12层已落袋的有效核心潜能级数」度量速度与毕业率平衡点：
+        # 1) eff_prog = max_core_pts - after_edit（已含 5 点改档供体折算）；
+        # 2) 金币按 150 币 ≈ 1 有效级连续折算，避免 5 层提前买特饮花掉星币却被金币线误杀；
+        # 3) 核心音符仅在实读且低于 75 枚时按 20 枚 ≈ 1 级轻扣，不靠单科音符一票否决。
+        eff_prog = float(max_core_pts - progress.after_edit)
+        coin_adj = (
+            (float(coins) - float(st.f12_coin_ref)) / max(1.0, float(st.f12_coins_per_level))
+            if coins >= 0
+            else 0.0
+        )
+        note_pen = 0.0
+        if bag_notes_verified and core_ids and core_note_sum < st.f12_note_floor:
+            note_pen = (float(st.f12_note_floor) - float(core_note_sum)) / max(1.0, float(st.f12_notes_per_level))
+        budget_progress = eff_prog + coin_adj - note_pen
+        if budget_progress < min_budget_progress:
+            note_part = f", 核心音符{core_note_sum}枚" if (bag_notes_verified and core_ids) else ""
             reasons.append(
-                f"核心音符严重偏科({low_desc}且{n_core}核总计{core_note_sum}<{eff_skew_cap}枚)"
+                f"综合进度偏低({budget_progress:.1f}<{min_budget_progress:.1f}/{max_core_pts}, "
+                f"改档缺口{progress.after_edit}级, 未开{len(progress.unopened)}张, 星币{coins}{note_part})"
             )
 
-    note_only_reject = bool(reasons) and not other_failures
+    note_only_reject = False
     shadow_pass = False
-    if note_only_reject and coins >= 0 and Universal650State.potentials_reliable:
-        st = Universal650State
-        observed = _verified_harmony_counts()
-        progress = _core_progress()
-        if (observed is not None and progress.missing >= 0 and len(progress.unopened) <= 1
-                and not set(progress.unopened).intersection(st.all_lv1_must_names)
-                and not any(set(progress.unopened).intersection(t0) for t0 in st.t0_core_targets.values())):
-            plan = _plan_harmony_coverage(observed, st.harmonies_spec, lv2_groups=0)
-            shadow_pass = all(plan.edited)
-        if shadow_pass:
-            logger.info("[通用650] 12层音符放行对照：实际仍按原体检处理，本局满足候选放行条件")
 
     hp = _hypercarry_progress()
     metrics = {
@@ -141,6 +149,11 @@ def _evaluate_12f_checkpoint_universal(
         "eff_min_notes": eff_min_notes,
         "eff_skew_cap": eff_skew_cap,
         "eff_min_grabs": eff_min_grabs,
+        "max_core_pts": max_core_pts,
+        "after_edit": progress.after_edit,
+        "unopened": len(progress.unopened),
+        "budget_progress": round(budget_progress, 2) if budget_progress is not None else None,
+        "min_budget_progress": min_budget_progress,
         "junk_cards": junk_cards,
         "note_only_reject": note_only_reject,
         "harmony_floor_shadow_pass": shadow_pass,

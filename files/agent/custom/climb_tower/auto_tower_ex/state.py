@@ -143,6 +143,11 @@ class Universal650State:
     f12_max_junk_cards: int = 1
     f12_skew_max_note_sum: int = 90
     f12_skew_min_single_note: int = 5
+    f12_min_progress_ratio: float = 0.34
+    f12_coin_ref: int = 2100
+    f12_coins_per_level: float = 150.0
+    f12_note_floor: int = 75
+    f12_notes_per_level: float = 20.0
     f19_refresh_min_net_coins: int = 1550
     f19_max_refreshes: int = 1
     optional_total_level_cap: int = 6
@@ -212,6 +217,7 @@ class Universal650State:
         f12_max_junk_cards: int = 1,
         f12_skew_max_note_sum: int = 90,
         f12_skew_min_single_note: int = 5,
+        f12_min_progress_ratio: float = 0.34,
         f19_refresh_min_net_coins: int = 1550,
         f19_max_refreshes: int = 1,
         enable_harmony_floor: bool = False,
@@ -310,6 +316,7 @@ class Universal650State:
         cls.f12_max_junk_cards = int(f12_max_junk_cards)
         cls.f12_skew_max_note_sum = int(f12_skew_max_note_sum)
         cls.f12_skew_min_single_note = int(f12_skew_min_single_note)
+        cls.f12_min_progress_ratio = max(0.0, float(f12_min_progress_ratio))
         cls.f19_refresh_min_net_coins = int(f19_refresh_min_net_coins)
         cls.f19_max_refreshes = int(f19_max_refreshes)
         cls.completed_runs = 0

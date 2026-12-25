@@ -582,7 +582,6 @@ def evaluate_calibration_fit(
         "final_score": (float(results.metrics["raw_score"]["p50"]), float(results.metrics["raw_score"]["p25"]), float(results.metrics["raw_score"]["p75"]), False),
         "final_grabs": (float(results.metrics["final_grabs"]["p50"]), float(results.metrics["final_grabs"]["p25"]), float(results.metrics["final_grabs"]["p75"]), False),
         "gamble_650_win_rate": (float(results.gamble_650_win_rate), None, None, True),
-        "f12_pass_rate": (float(results.f12_pass_rate), None, None, True),
         "rainbow_9000_rate": (float(results.raw_rainbow_9000_rate), None, None, True),
     }
 

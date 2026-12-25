@@ -1682,6 +1682,7 @@ class PolicyOverrides:
     f12_min_coins: int | None = None
     f12_min_core_notes: int | None = None
     f12_max_junk_cards: int | None = None
+    f12_min_progress_ratio: float | None = None
     f19_refresh_min_net_coins: int = 1550
     f19_max_refreshes: int = 1
     max_refresh_general: int = 5
@@ -1880,6 +1881,11 @@ class ProductionPolicyAdapter:
         f12_notes = overrides.f12_min_core_notes if overrides.f12_min_core_notes is not None else int(round(base_notes * strict))
         f12_skew = int(round(base_skew * strict))
         f12_junk = overrides.f12_max_junk_cards if overrides.f12_max_junk_cards is not None else base_junk
+        f12_ratio = (
+            float(overrides.f12_min_progress_ratio)
+            if overrides.f12_min_progress_ratio is not None
+            else round(0.34 * strict, 4)
+        )
 
         st.reset_session(
             decoded_preset=team.decoded_preset,
@@ -1892,6 +1898,7 @@ class ProductionPolicyAdapter:
             f12_min_core_notes=f12_notes,
             f12_max_junk_cards=f12_junk,
             f12_skew_max_note_sum=f12_skew,
+            f12_min_progress_ratio=f12_ratio,
             f19_refresh_min_net_coins=overrides.f19_refresh_min_net_coins,
             f19_max_refreshes=overrides.f19_max_refreshes,
             enable_harmony_floor=overrides.enable_harmony_floor,

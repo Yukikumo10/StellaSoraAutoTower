@@ -56,7 +56,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "adb_path": "",
     "playcover_uuid": "",
     "enable_650_abort": True,
-    "enable_12f_abort": False,
+    "enable_12f_abort": True,
     "enable_telemetry": False,
     "auto_check_update": True,
     "auto_install_update": False,

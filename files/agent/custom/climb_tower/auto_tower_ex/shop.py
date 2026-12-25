@@ -797,13 +797,16 @@ class Universal650ShopAction(CustomAction):
             Universal650State.trace_add("checkpoint_12f", dict(Universal650State.checkpoint_12f_record))
             if should_abort:
                 Universal650State.need_early_abort = True
-                Universal650State.abort_reason = f"12层商店天谴熔断({reason})"
+                Universal650State.abort_reason = f"12层商店体检早退({reason})"
                 logger.info(f"[通用650] {Universal650State.abort_reason}，跳过12层购物直接退出并分解重开！")
                 context.override_pipeline({U650_SHOP_ABORT_NODE: {"enabled": True}})
                 return True
+            bp = metrics.get("budget_progress")
+            mbp = metrics.get("min_budget_progress")
+            bp_str = f"综合进度={bp:.1f}/{mbp:.1f} | " if isinstance(bp, (int, float)) and isinstance(mbp, (int, float)) else ""
             logger.info(
-                f"[通用650] 12层商店体检通过 | 金币={coins_before} | Lv.6核心={metrics['core_grabs']}抓 | "
-                f"废卡={len(metrics['junk_cards'])}张 | 核心音符={metrics['core_note_sum']}枚 -> 继续冲刺20层"
+                f"[通用650] 12层商店体检通过 | {bp_str}金币={coins_before} | 核心={metrics['core_grabs']}抓 | "
+                f"核心音符={metrics['core_note_sum']}枚 -> 继续冲刺20层"
             )
 
         # 标记正式进入本店购物阶段并落盘，确保店内任意时点中断重启重入同一商店均不会重复计层

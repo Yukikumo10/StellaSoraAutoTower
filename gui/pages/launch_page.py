@@ -966,8 +966,10 @@ class LaunchPage(QWidget):
 
         self._sw_12f = _create_toggle_switch(True, self._drawer)
         self._connect_toggle(self._sw_12f, self._on_12f_toggled)
+        self._sw_12f.setToolTip("12 层商店按核心进度、改档缺口与星币综合评估，进度过低时提前重开")
         lbl_12f = QLabel("12F 体检早退", self._drawer)
         lbl_12f.setObjectName("MutedLabel")
+        lbl_12f.setToolTip("12 层商店按核心进度、改档缺口与星币综合评估，进度过低时提前重开")
         dr_row2.addWidget(self._sw_12f)
         dr_row2.addWidget(lbl_12f)
 

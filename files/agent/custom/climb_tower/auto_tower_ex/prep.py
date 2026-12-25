@@ -86,6 +86,7 @@ class Universal650PreparationAction(CustomAction):
         f12_max_junk_cards = int(attach.get("f12_max_junk_cards", 1))
         f12_skew_max_note_sum = int(attach.get("f12_skew_max_note_sum", 90))
         f12_skew_min_single_note = int(attach.get("f12_skew_min_single_note", 5))
+        f12_min_progress_ratio = float(attach.get("f12_min_progress_ratio", 0.34))
         if god_roll_mode:
             f12_min_core_grabs = max(f12_min_core_grabs, 28)
             f12_min_coins = max(f12_min_coins, 2200)
@@ -115,6 +116,7 @@ class Universal650PreparationAction(CustomAction):
             f12_max_junk_cards=f12_max_junk_cards,
             f12_skew_max_note_sum=f12_skew_max_note_sum,
             f12_skew_min_single_note=f12_skew_min_single_note,
+            f12_min_progress_ratio=f12_min_progress_ratio,
             f19_refresh_min_net_coins=f19_refresh_min_net_coins,
             f19_max_refreshes=f19_max_refreshes,
             enable_harmony_floor=True,
