@@ -445,8 +445,8 @@ class GroupedBarChartWidget(QWidget):
         self._candidate_rates: list[float] = [0.0] * len(self._bins)
         self._baseline_counts: list[int] = [0] * len(self._bins)
         self._candidate_counts: list[int] = [0] * len(self._bins)
-        self._baseline_label: str = "基线"
-        self._candidate_label: str = "候选"
+        self._baseline_label: str = "对照组"
+        self._candidate_label: str = "当前"
         self._threshold_label: str = "9000 彩评线"
         self._is_preview: bool = False
         self._hovered_bin: int = -1
@@ -461,8 +461,8 @@ class GroupedBarChartWidget(QWidget):
         self.update()
 
     def set_series_labels(self, baseline_label: str, candidate_label: str) -> None:
-        self._baseline_label = str(baseline_label or "基线")
-        self._candidate_label = str(candidate_label or "候选")
+        self._baseline_label = str(baseline_label or "对照组")
+        self._candidate_label = str(candidate_label or "当前")
         self.update()
 
     def set_threshold_label(self, label: str) -> None:
@@ -526,7 +526,7 @@ class GroupedBarChartWidget(QWidget):
         delta = cr - br
         b_cnt_str = f" ({bc} 局)" if bc > 0 else ""
         c_cnt_str = f" ({cc} 局)" if cc > 0 else ""
-        preview_note = "<br/><span style='color:#94A3B8;'>示例预览数据</span>" if self._is_preview else ""
+        preview_note = "<br/><span style='color:#94A3B8;'>示例数据</span>" if self._is_preview else ""
         return (
             f"<b>{friendly}</b><br/>"
             f"{self._baseline_label}: {br:.1f}%{b_cnt_str}<br/>"
@@ -650,7 +650,7 @@ class GroupedBarChartWidget(QWidget):
             painter.drawText(
                 QRectF(plot.left(), 6.0, 120.0, 20.0),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                "示例分布预览",
+                "示例数据",
             )
 
         # Top-right Legend (Baseline dot + label, Candidate dot + label)

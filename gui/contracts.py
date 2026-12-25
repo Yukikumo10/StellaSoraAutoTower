@@ -45,7 +45,7 @@ class ThemeTokens:
 
 LIGHT_TOKENS = ThemeTokens(
     name="light",
-    label="柔光星辉浅色",
+    label="浅色",
     is_dark=False,
     window_bg="#F5F7FB",
     window_grad_top="#EEF4FC",
@@ -87,7 +87,7 @@ LIGHT_TOKENS = ThemeTokens(
 
 DARK_TOKENS = ThemeTokens(
     name="dark",
-    label="轻透暮蓝深色",
+    label="深色",
     is_dark=True,
     window_bg="#232B3E",
     window_grad_top="#20283A",

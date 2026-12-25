@@ -50,20 +50,20 @@ SHOP_FLOORS = frozenset({5, 12, 19, 20})
 BOSS_FLOORS = frozenset({6, 13, 20})
 
 PHASE_LABELS: dict[str, str] = {
-    "idle": "等待出征 · 实时监控就绪",
-    "starting": "正在启动引擎",
-    "prep": "预设解析与准备",
-    "party_select": "编队角色选择",
-    "setup_scan": "主秘纹协奏识别",
-    "climbing": "爬塔探索中",
-    "potential": "潜能三选一决策",
-    "event": "随机事件抉择",
-    "shop": "星塔商店运营",
-    "aborting": "触发熔断早退",
-    "settlement": "改档结算归档",
-    "loop": "准备下一轮循环",
-    "stopping": "正在安全停止",
-    "error": "运行异常",
+    "idle": "等待开始",
+    "starting": "正在启动",
+    "prep": "准备中",
+    "party_select": "选择编队",
+    "setup_scan": "识别秘纹",
+    "climbing": "爬塔中",
+    "potential": "选择潜能",
+    "event": "处理事件",
+    "shop": "商店购买",
+    "aborting": "早退重开",
+    "settlement": "结算中",
+    "loop": "准备下一局",
+    "stopping": "正在停止",
+    "error": "运行出错",
 }
 
 LOG_FILTERS: tuple[tuple[str, str], ...] = (
@@ -269,13 +269,13 @@ class LivePage(QWidget):
         hdr = QHBoxLayout()
         hdr.setSpacing(10)
 
-        self._run_badge = QLabel("待机中", top_card)
+        self._run_badge = QLabel("待机", top_card)
         self._run_badge.setObjectName("BadgeMuted")
         self._run_badge.setFixedHeight(24)
         self._run_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hdr.addWidget(self._run_badge)
 
-        self._phase_lbl = QLabel("等待开始爬塔任务", top_card)
+        self._phase_lbl = QLabel("等待开始", top_card)
         self._phase_lbl.setObjectName("SectionTitle")
         hdr.addWidget(self._phase_lbl)
 
@@ -289,14 +289,15 @@ class LivePage(QWidget):
         self._elapsed_lbl.setObjectName("TabularCount")
         hdr.addWidget(self._elapsed_lbl)
 
-        self._pause_btn = QPushButton("暂停存断点", top_card)
+        self._pause_btn = QPushButton("暂停", top_card)
+        self._pause_btn.setToolTip("暂停并保存断点")
         self._pause_btn.setObjectName("SecondaryButton")
         self._pause_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._pause_btn.setFixedHeight(34)
         self._pause_btn.clicked.connect(self._on_pause_clicked)
         hdr.addWidget(self._pause_btn)
 
-        self._stop_btn = QPushButton("停止运行", top_card)
+        self._stop_btn = QPushButton("停止", top_card)
         self._stop_btn.setObjectName("DangerButton")
         self._stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._stop_btn.setFixedHeight(34)
@@ -327,13 +328,13 @@ class LivePage(QWidget):
         r1.addStretch(1)
         r1.addWidget(self._kpi_refresh_badge)
         l1.addLayout(r1)
-        self._kpi_coins_sub = QLabel("商店访问 0 / 4", c1)
+        self._kpi_coins_sub = QLabel("商店 0 / 4", c1)
         self._kpi_coins_sub.setObjectName("SmallMutedLabel")
         l1.addWidget(self._kpi_coins_sub)
         kpi_row.addWidget(c1, 1)
 
-        # KPI 2: 650 赌局 / 12F 体检
-        c2, l2 = self._make_kpi_card("650 赌局 / 12F 体检")
+        # KPI 2: 650 / 12F 状态
+        c2, l2 = self._make_kpi_card("650 / 12F")
         r2 = QHBoxLayout()
         r2.setSpacing(6)
         self._kpi_650_badge = QLabel("650 未触发", c2)
@@ -346,7 +347,7 @@ class LivePage(QWidget):
         r2.addWidget(self._kpi_12f_badge)
         r2.addStretch(1)
         l2.addLayout(r2)
-        self._kpi_gate_sub = QLabel("局次统计：完成 0 · 早退 0", c2)
+        self._kpi_gate_sub = QLabel("完成 0 · 早退 0", c2)
         self._kpi_gate_sub.setObjectName("SmallMutedLabel")
         l2.addWidget(self._kpi_gate_sub)
         kpi_row.addWidget(c2, 1)
@@ -369,8 +370,8 @@ class LivePage(QWidget):
         l3.addWidget(self._kpi_core_sub)
         kpi_row.addWidget(c3, 1)
 
-        # KPI 4: 预估改档评级
-        c4, l4 = self._make_kpi_card("预估改档评级")
+        # KPI 4: 预估评级
+        c4, l4 = self._make_kpi_card("预估评级")
         self._kpi_rank_val = QLabel("--", c4)
         self._kpi_rank_val.setObjectName("KpiValue")
         self._kpi_rank_badge = QLabel("待统计", c4)
@@ -382,7 +383,7 @@ class LivePage(QWidget):
         r4.addStretch(1)
         r4.addWidget(self._kpi_rank_badge)
         l4.addLayout(r4)
-        self._kpi_rank_sub = QLabel("彩评门槛 ≥9,000 (Lv.31)", c4)
+        self._kpi_rank_sub = QLabel("彩评线 9,000 (Lv.31)", c4)
         self._kpi_rank_sub.setObjectName("SmallMutedLabel")
         l4.addWidget(self._kpi_rank_sub)
         kpi_row.addWidget(c4, 1)
@@ -402,7 +403,7 @@ class LivePage(QWidget):
         cc_lay.setSpacing(10)
 
         cc_hdr = QHBoxLayout()
-        cc_title = QLabel("6 组协奏实时进度", conc_card)
+        cc_title = QLabel("协奏进度", conc_card)
         cc_title.setObjectName("CardTitle")
         cc_hdr.addWidget(cc_title)
         cc_hdr.addStretch(1)
@@ -411,7 +412,7 @@ class LivePage(QWidget):
         cc_hdr.addWidget(self._conc_total_badge)
         cc_lay.addLayout(cc_hdr)
 
-        self._discs_lbl = QLabel("等待进入星塔识别主位秘纹", conc_card)
+        self._discs_lbl = QLabel("等待识别主秘纹", conc_card)
         self._discs_lbl.setObjectName("SmallMutedLabel")
         cc_lay.addWidget(self._discs_lbl)
 
@@ -453,7 +454,7 @@ class LivePage(QWidget):
 
         lc_hdr = QHBoxLayout()
         lc_hdr.setSpacing(6)
-        lc_title = QLabel("实时决策日志流", log_card)
+        lc_title = QLabel("运行日志", log_card)
         lc_title.setObjectName("CardTitle")
         lc_hdr.addWidget(lc_title)
         lc_hdr.addStretch(1)
@@ -526,7 +527,7 @@ class LivePage(QWidget):
         elif phase == "error" or snap.get("last_error"):
             self._set_badge(self._run_badge, "异常中止", "BadgeDanger")
         else:
-            self._set_badge(self._run_badge, "待机中", "BadgeMuted")
+            self._set_badge(self._run_badge, "待机", "BadgeMuted")
 
         self._phase_lbl.setText(PHASE_LABELS.get(phase, phase))
         self._node_lbl.setText(f"节点：{node}" if node else "")
@@ -546,7 +547,7 @@ class LivePage(QWidget):
         visits = int(snap.get("shop_visits", 0) or 0)
         stage = str(snap.get("shop_stage") or "idle")
         stage_cn = "店内采购" if stage == "in_shop" else ("准备上楼" if stage == "pending_exit" else "探图中")
-        self._kpi_coins_sub.setText(f"商店访问 {visits} / 4 · {stage_cn}")
+        self._kpi_coins_sub.setText(f"商店 {visits} / 4 · {stage_cn}")
 
         # KPI 2: 650 Gamble / 12F Check
         g650 = snap.get("gamble_650") or {}
@@ -563,9 +564,9 @@ class LivePage(QWidget):
         f12 = snap.get("f12_status") or {}
         if f12.get("evaluated"):
             if f12.get("passed"):
-                self._set_badge(self._kpi_12f_badge, "12F 通过 ✓", "BadgeSuccess")
+                self._set_badge(self._kpi_12f_badge, "12F 通过", "BadgeSuccess")
             else:
-                self._set_badge(self._kpi_12f_badge, "12F 熔断 ✕", "BadgeDanger")
+                self._set_badge(self._kpi_12f_badge, "12F 未过", "BadgeDanger")
             self._kpi_12f_badge.setToolTip(str(f12.get("reason") or ""))
         else:
             self._set_badge(self._kpi_12f_badge, "12F 待检", "BadgeMuted")
@@ -573,7 +574,7 @@ class LivePage(QWidget):
 
         counters = snap.get("counters") or {}
         self._kpi_gate_sub.setText(
-            f"本会话：完成 {int(counters.get('completed_runs', 0))} · 毕业 {int(counters.get('graduated_runs', 0))} · 早退 {int(counters.get('aborted_runs', 0))}"
+            f"本次：完成 {int(counters.get('completed_runs', 0))} · 毕业 {int(counters.get('graduated_runs', 0))} · 早退 {int(counters.get('aborted_runs', 0))}"
         )
 
         # KPI 3: Core Progress & +3 Quota
@@ -618,14 +619,14 @@ class LivePage(QWidget):
         else:
             self._kpi_rank_val.setText("--")
             self._set_badge(self._kpi_rank_badge, "待统计", "BadgeMuted")
-            self._kpi_rank_sub.setText("彩评门槛 ≥9,000 (Lv.31)")
+            self._kpi_rank_sub.setText("彩评线 9,000 (Lv.31)")
 
         # Bottom Left: 6 Concerto Progress Bars
         discs = conc.get("discs") or []
         if discs:
             self._discs_lbl.setText("主位秘纹：" + " / ".join(str(d) for d in discs[:3]))
         else:
-            self._discs_lbl.setText("等待进入星塔识别主位秘纹")
+            self._discs_lbl.setText("等待识别主秘纹")
 
         self._conc_total_badge.setText(f"总计 Lv.{h_total}")
         levels = conc.get("levels") or []
@@ -645,7 +646,7 @@ class LivePage(QWidget):
         total_notes = int(notes_info.get("total", 0) or 0)
         junk_notes = int(notes_info.get("junk_count", 0) or 0)
         tier = int(notes_info.get("tier", 2) or 2)
-        self._notes_footer_lbl.setText(f"总音符 {total_notes} · 废音符 {junk_notes} · 音符策略档位 T{tier}")
+        self._notes_footer_lbl.setText(f"总音符 {total_notes} · 废音符 {junk_notes} · 音符档位 T{tier}")
 
         # Bottom Right: Filtered Log Feed (diff-checked to avoid flicker)
         logs = snap.get("recent_logs") or []
@@ -677,7 +678,7 @@ class LivePage(QWidget):
         filtered = [row for row in self._last_logs if self._matches_filter(row)]
         if not filtered:
             empty_msg = (
-                "待机中 · 在「出征台」确认预设码后点击「开始自动爬塔」，此处将实时显示 20 层运营决策与事件日志。"
+                "暂无日志，在「出征台」点击「开始爬塔」后会显示实时运行记录。"
                 if not self._last_logs
                 else "当前筛选分类下暂无日志记录。"
             )
@@ -727,7 +728,7 @@ class LivePage(QWidget):
         self._render_logs()
 
     def _on_pause_clicked(self) -> None:
-        self._bridge.append_log("info", "用户请求暂停并保留断点快照，等待当前步骤安全结束。", logger_name="gui.live_page")
+        self._bridge.append_log("info", "已请求暂停，等待当前步骤结束并保存断点。", logger_name="gui.live_page")
         self.pause_requested.emit()
         if self._engine is not None:
             self._engine.stop(wait_timeout=0.1)

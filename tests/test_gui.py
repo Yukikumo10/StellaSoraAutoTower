@@ -237,7 +237,7 @@ def test_sim_page_subprocess_crn_ablation_and_isolation(qapp: QApplication, tmp_
         assert res["n_runs"] == 20
         assert "baseline" in res and "candidate" in res
         assert "calibration_fit" in res
-        assert "实机拟合误差" in page.fit_lbl.text() or "PASS" in page.fit_lbl.text()
+        assert "实机误差" in page.fit_lbl.text() or "通过" in page.fit_lbl.text()
 
         # Critical invariant: in-process Universal650State was NEVER touched by subprocess!
         assert Universal650State.share_code == "__LIVE_IN_PROCESS_SENTINEL__"
@@ -458,7 +458,7 @@ def test_records_page_empty_and_populated_flows(qapp: QApplication, tmp_path: Pa
     assert page.wait_for_updater(5000) is True
     qapp.processEvents()
     assert "v2.1.0" in page.version_badge.text()
-    assert "SHA-256" in page.sha_badge.text()
+    assert "校验通过" in page.sha_badge.text()
 
     # Render cleanly in both themes
     for tok in (LIGHT_TOKENS, DARK_TOKENS):
@@ -847,4 +847,4 @@ def test_records_page_auto_update_switches_github_token_and_auto_apply(
 
     assert applied_versions == ["2.1.0"]
     assert page.version_badge.text() == "v2.1.0"
-    assert "自动热更新完成" in page.upd_status_lbl.text()
+    assert "自动更新完成" in page.upd_status_lbl.text()

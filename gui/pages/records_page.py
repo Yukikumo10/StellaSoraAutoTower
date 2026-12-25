@@ -267,13 +267,13 @@ class _UpdaterWorkerThread(QThread):
 
         try:
             if self._action == "check":
-                self.progress_signal.emit(1, 3, "正在连接 GitHub 检查更新清单...")
+                self.progress_signal.emit(1, 3, "正在检查更新...")
                 res = self._manager.check_for_updates(timeout=8.0)
                 self.finished_signal.emit("check", res)
             elif self._action == "apply":
                 manifest = self._manifest
                 if manifest is None:
-                    self.progress_signal.emit(1, 5, "正在获取最新更新清单...")
+                    self.progress_signal.emit(1, 5, "正在获取更新信息...")
                     chk = self._manager.check_for_updates(timeout=8.0)
                     if not getattr(chk, "ok", False):
                         self.finished_signal.emit("check", chk)
@@ -370,13 +370,13 @@ class RecordsPage(QWidget):
         # Page header
         head_row = QHBoxLayout()
         head_row.setContentsMargins(0, 0, 0, 0)
-        title_lbl = QLabel("纪录归档与独立更新", viewport)
+        title_lbl = QLabel("纪录与更新", viewport)
         title_lbl.setObjectName("PageTitle")
         head_row.addWidget(title_lbl)
         head_row.addStretch(1)
         root_layout.addLayout(head_row)
 
-        # ---- Card 1: Independent Delta Auto-Updater ----
+        # ---- Card 1: Updater ----
         self.updater_card = QFrame(viewport)
         self.updater_card.setObjectName("Card")
         self._cards.append(self.updater_card)
@@ -386,7 +386,7 @@ class RecordsPage(QWidget):
 
         upd_top = QHBoxLayout()
         upd_top.setSpacing(8)
-        upd_title = QLabel("独立热更新中心", self.updater_card)
+        upd_title = QLabel("更新", self.updater_card)
         upd_title.setObjectName("CardTitle")
         upd_top.addWidget(upd_title)
 
@@ -396,13 +396,13 @@ class RecordsPage(QWidget):
 
         upd_top.addStretch(1)
 
-        self.sha_badge = QLabel("SHA-256 校验就绪", self.updater_card)
+        self.sha_badge = QLabel("未检查", self.updater_card)
         self.sha_badge.setObjectName("BadgeMuted")
         upd_top.addWidget(self.sha_badge)
         upd_layout.addLayout(upd_top)
 
         self.upd_status_lbl = QLabel(
-            f"当前版本 v{self._current_version_str()} · 直连 GitHub Releases 检查与增量更新，自动保留 user_data/ 配置与 logs/ 纪录。",
+            f"当前版本 v{self._current_version_str()} · 通过 GitHub 检查更新，保留本地配置与纪录。",
             self.updater_card,
         )
         self.upd_status_lbl.setObjectName("MutedLabel")
@@ -418,13 +418,13 @@ class RecordsPage(QWidget):
         self.check_upd_btn.clicked.connect(lambda: self.check_for_updates(auto_triggered=False))
         upd_actions.addWidget(self.check_upd_btn)
 
-        self.apply_upd_btn = QPushButton("一键热更新", self.updater_card)
+        self.apply_upd_btn = QPushButton("立即更新", self.updater_card)
         self.apply_upd_btn.setObjectName("PrimaryButton")
         self.apply_upd_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.apply_upd_btn.clicked.connect(lambda: self.apply_delta_update(auto_triggered=False))
         upd_actions.addWidget(self.apply_upd_btn)
 
-        self.catalog_upd_btn = QPushButton("仅更新卡池目录", self.updater_card)
+        self.catalog_upd_btn = QPushButton("更新卡池数据", self.updater_card)
         self.catalog_upd_btn.setObjectName("SecondaryButton")
         self.catalog_upd_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.catalog_upd_btn.clicked.connect(self.update_catalog_only)
@@ -451,15 +451,15 @@ class RecordsPage(QWidget):
         self.auto_check_switch = ToggleSwitch(checked=True, tokens=self._tokens, parent=self.updater_card)
         self.auto_check_switch.toggled.connect(self._on_auto_check_toggled)
         auto_check_lbl = QLabel("启动时自动检查更新", self.updater_card)
-        auto_check_lbl.setToolTip("打开软件后在后台检查 GitHub 最新版本，不阻塞界面")
+        auto_check_lbl.setToolTip("打开软件时在后台检查新版本")
         auto_upd_row.addWidget(self.auto_check_switch, 0, Qt.AlignmentFlag.AlignVCenter)
         auto_upd_row.addWidget(auto_check_lbl)
 
         self.auto_install_switch = ToggleSwitch(checked=False, tokens=self._tokens, parent=self.updater_card)
         self.auto_install_switch.toggled.connect(self._on_auto_install_toggled)
-        auto_install_lbl = QLabel("发现新版自动热更新", self.updater_card)
+        auto_install_lbl = QLabel("自动更新", self.updater_card)
         auto_install_lbl.setToolTip(
-            "检测到兼容的新版本时自动静默下载并完成 SHA-256 校验应用，下次重启生效（爬塔运行中不会自动打断）"
+            "发现兼容的新版本时在空闲状态自动下载安装，重启后生效"
         )
         auto_upd_row.addWidget(self.auto_install_switch, 0, Qt.AlignmentFlag.AlignVCenter)
         auto_upd_row.addWidget(auto_install_lbl)
@@ -467,18 +467,18 @@ class RecordsPage(QWidget):
         auto_upd_row.addStretch(1)
         upd_layout.addLayout(auto_upd_row)
 
-        # Optional GitHub Token input row (MFAA-style)
+        # Optional GitHub Token input row
         token_row = QHBoxLayout()
         token_row.setSpacing(8)
 
         token_lbl = QLabel("GitHub Token", self.updater_card)
         token_lbl.setObjectName("MutedLabel")
-        token_lbl.setToolTip("选填 GitHub Personal Access Token，仅用于向官方 GitHub 请求更新，绝不发送给第三方镜像")
+        token_lbl.setToolTip("选填，用于提高 GitHub 请求限额，不会发送给第三方")
         token_row.addWidget(token_lbl)
 
         self.github_token_edit = QLineEdit(self.updater_card)
         self.github_token_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.github_token_edit.setPlaceholderText("选填 · 用于直连 GitHub 提升 API 限额，仅存本地 user_data/settings.json")
+        self.github_token_edit.setPlaceholderText("选填，提高 GitHub 接口限额，仅保存在本地")
         self.github_token_edit.textChanged.connect(self._on_github_token_changed)
         token_row.addWidget(self.github_token_edit, 1)
 
@@ -500,7 +500,7 @@ class RecordsPage(QWidget):
         upd_layout.addLayout(token_row)
         root_layout.addWidget(self.updater_card)
 
-        # ---- Card 2: Personalization & Telemetry Settings ----
+        # ---- Card 2: Settings ----
         self.prefs_card = QFrame(viewport)
         self.prefs_card.setObjectName("Card")
         self._cards.append(self.prefs_card)
@@ -508,7 +508,7 @@ class RecordsPage(QWidget):
         prefs_layout.setContentsMargins(16, 11, 16, 11)
         prefs_layout.setSpacing(7)
 
-        prefs_title = QLabel("个性化与遥测设置", self.prefs_card)
+        prefs_title = QLabel("设置", self.prefs_card)
         prefs_title.setObjectName("CardTitle")
         prefs_layout.addWidget(prefs_title)
 
@@ -518,19 +518,19 @@ class RecordsPage(QWidget):
         theme_info = QVBoxLayout()
         theme_info.setSpacing(2)
         theme_info.addWidget(QLabel("外观主题", self.prefs_card))
-        theme_sub = QLabel("柔光星辉浅色 / 轻透暮蓝深色即时切换，不打断运行中的任务", self.prefs_card)
+        theme_sub = QLabel("切换浅色或深色界面", self.prefs_card)
         theme_sub.setObjectName("SmallMutedLabel")
         theme_info.addWidget(theme_sub)
         theme_row.addLayout(theme_info, 1)
 
-        self.light_theme_btn = QPushButton("☀ 柔光浅色", self.prefs_card)
+        self.light_theme_btn = QPushButton("浅色", self.prefs_card)
         self.light_theme_btn.setObjectName("ChipButton")
         self.light_theme_btn.setCheckable(True)
         self.light_theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.light_theme_btn.clicked.connect(lambda: self._select_theme("light"))
         theme_row.addWidget(self.light_theme_btn)
 
-        self.dark_theme_btn = QPushButton("🌙 轻透暮蓝", self.prefs_card)
+        self.dark_theme_btn = QPushButton("深色", self.prefs_card)
         self.dark_theme_btn.setObjectName("ChipButton")
         self.dark_theme_btn.setCheckable(True)
         self.dark_theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -547,9 +547,9 @@ class RecordsPage(QWidget):
         tele_row.setSpacing(10)
         tele_info = QVBoxLayout()
         tele_info.setSpacing(2)
-        tele_info.addWidget(QLabel("匿名策略遥测统计", self.prefs_card))
+        tele_info.addWidget(QLabel("匿名统计", self.prefs_card))
         tele_sub = QLabel(
-            "默认关闭 · 零隐私收集（绝不上传账号、UID、设备码或本地路径），仅用于校准离线模型",
+            "默认关闭，不收集账号、UID 或本地路径",
             self.prefs_card,
         )
         tele_sub.setObjectName("SmallMutedLabel")
@@ -570,8 +570,8 @@ class RecordsPage(QWidget):
         wp_row.setSpacing(10)
         wp_info = QVBoxLayout()
         wp_info.setSpacing(2)
-        wp_info.addWidget(QLabel("自定义轻透背景壁纸（可选）", self.prefs_card))
-        self.wallpaper_status_lbl = QLabel("未设置（使用默认柔和星辉渐变）", self.prefs_card)
+        wp_info.addWidget(QLabel("背景壁纸", self.prefs_card))
+        self.wallpaper_status_lbl = QLabel("未设置", self.prefs_card)
         self.wallpaper_status_lbl.setObjectName("SmallMutedLabel")
         wp_info.addWidget(self.wallpaper_status_lbl)
         wp_row.addLayout(wp_info, 1)
@@ -583,7 +583,7 @@ class RecordsPage(QWidget):
         self.pick_wp_btn.clicked.connect(self._on_pick_wallpaper_clicked)
         wp_row.addWidget(self.pick_wp_btn)
 
-        self.clear_wp_btn = QPushButton("清除壁纸", self.prefs_card)
+        self.clear_wp_btn = QPushButton("清除", self.prefs_card)
         self.clear_wp_btn.setObjectName("GhostButton")
         self.clear_wp_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clear_wp_btn.setFixedHeight(32)
@@ -603,7 +603,7 @@ class RecordsPage(QWidget):
 
         arc_head = QHBoxLayout()
         arc_head.setSpacing(8)
-        arc_title = QLabel("本地通关纪录归档", self.archive_card)
+        arc_title = QLabel("通关纪录", self.archive_card)
         arc_title.setObjectName("CardTitle")
         arc_head.addWidget(arc_title)
 
@@ -620,7 +620,8 @@ class RecordsPage(QWidget):
         self.search_input.textChanged.connect(self._apply_record_filters)
         arc_head.addWidget(self.search_input)
 
-        self.rainbow_only_btn = QPushButton("✦ 仅看彩评 Lv.31+", self.archive_card)
+        self.rainbow_only_btn = QPushButton("仅看彩评", self.archive_card)
+        self.rainbow_only_btn.setToolTip("仅显示 Lv.31 / 9000 分以上纪录")
         self.rainbow_only_btn.setObjectName("ChipButton")
         self.rainbow_only_btn.setCheckable(True)
         self.rainbow_only_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -788,10 +789,10 @@ class RecordsPage(QWidget):
         cleaned = str(raw_path or "").strip()
         if cleaned:
             name = Path(cleaned).name
-            self.wallpaper_status_lbl.setText(f"已启用：{name} (user_data/wallpaper/)")
+            self.wallpaper_status_lbl.setText(f"已设置：{name}")
             self.clear_wp_btn.setEnabled(True)
         else:
-            self.wallpaper_status_lbl.setText("未设置（使用默认柔和星辉渐变）")
+            self.wallpaper_status_lbl.setText("未设置")
             self.clear_wp_btn.setEnabled(False)
 
     # ------------------------------------------------------------------
@@ -955,8 +956,8 @@ class RecordsPage(QWidget):
             return False
         mgr = self._get_update_manager(create=True)
         if mgr is None:
-            self.upd_status_lbl.setText("热更新模块未安装（updater.client 不可用）")
-            self._set_badge(self.sha_badge, "离线模式", "BadgeMuted")
+            self.upd_status_lbl.setText("更新模块不可用")
+            self._set_badge(self.sha_badge, "不可用", "BadgeMuted")
             return False
 
         self._set_updater_busy(True)
@@ -974,20 +975,18 @@ class RecordsPage(QWidget):
 
     def check_for_updates(self, *, auto_triggered: bool = False) -> bool:
         self._auto_triggered_check = bool(auto_triggered)
-        self.upd_status_lbl.setText(
-            "正在后台自动检查 GitHub 更新..." if auto_triggered else "正在检查 GitHub 更新清单..."
-        )
+        self.upd_status_lbl.setText("正在检查更新...")
         return self._launch_updater_action("check")
 
     def apply_delta_update(self, *, auto_triggered: bool = False) -> bool:
         self._auto_triggered_apply = bool(auto_triggered)
         self.upd_status_lbl.setText(
-            "发现新版本，正在后台自动热更新..." if auto_triggered else "正在准备增量热更新..."
+            "正在自动更新..." if auto_triggered else "正在准备更新..."
         )
         return self._launch_updater_action("apply", manifest=self._pending_manifest)
 
     def update_catalog_only(self) -> bool:
-        self.upd_status_lbl.setText("正在同步角色与秘纹底表...")
+        self.upd_status_lbl.setText("正在更新卡池数据...")
         return self._launch_updater_action("catalog")
 
     def wait_for_updater(self, timeout_ms: int = 1500) -> bool:
@@ -1030,7 +1029,7 @@ class RecordsPage(QWidget):
                 size_kb = max(1.0, float(getattr(result, "delta_size", 0) or 0) / 1024.0)
                 if getattr(result, "requires_full_runtime", False):
                     self.upd_status_lbl.setText(
-                        f"发现新版本 v{remote_v}，需升级基础运行环境（请下载完整便携包）"
+                        f"发现新版本 v{remote_v}，请下载完整包更新"
                     )
                     self._set_badge(self.sha_badge, "需完整包", "BadgeGold")
                     self.update_available_signal.emit(remote_v, size_kb)
@@ -1038,9 +1037,9 @@ class RecordsPage(QWidget):
                     notes = str(getattr(result, "release_notes", "") or "").strip()
                     note_tail = f" · {notes[:60]}" if notes else ""
                     self.upd_status_lbl.setText(
-                        f"发现新版本 v{remote_v}（增量包 {size_kb:.1f} KB）{note_tail} · 点击「一键热更新」应用"
+                        f"发现新版本 v{remote_v}（{size_kb:.1f} KB）{note_tail}"
                     )
-                    self._set_badge(self.sha_badge, "发现新版本", "BadgeGold")
+                    self._set_badge(self.sha_badge, "有新版本", "BadgeGold")
                     self.update_available_signal.emit(remote_v, size_kb)
 
                     # Auto-install when triggered automatically, enabled by user, and no live run is active
@@ -1056,7 +1055,7 @@ class RecordsPage(QWidget):
                 self.upd_status_lbl.setText(
                     f"已是最新版本 v{getattr(result, 'current_version', self._current_version_str())}"
                 )
-                self._set_badge(self.sha_badge, "已是最新 ✓", "BadgeSuccess")
+                self._set_badge(self.sha_badge, "已是最新", "BadgeSuccess")
 
         elif action == "apply":
             was_auto_apply = self._auto_triggered_apply
@@ -1069,36 +1068,36 @@ class RecordsPage(QWidget):
                 self.upd_progress.setRange(0, 100)
                 self.upd_progress.setValue(100)
                 self.version_badge.setText(f"v{new_v}")
-                self._set_badge(self.sha_badge, "SHA-256 校验通过 ✓", "BadgeSuccess")
-                prefix = "自动热更新完成" if was_auto_apply else "热更新成功"
+                self._set_badge(self.sha_badge, "校验通过", "BadgeSuccess")
+                prefix = "自动更新完成" if was_auto_apply else "更新完成"
                 self.upd_status_lbl.setText(
-                    f"{prefix}：已升级至 v{new_v}（更新 {cnt} 个文件），重启应用即可生效。"
+                    f"{prefix}：已更新至 v{new_v}（{cnt} 个文件），重启后生效。"
                 )
                 self.auto_update_applied_signal.emit(new_v)
             else:
                 rolled = bool(getattr(result, "rolled_back", False))
                 self.upd_progress.setValue(0)
-                badge_txt = "校验失败 · 已自动回滚" if rolled else "热更新失败"
+                badge_txt = "校验失败，已回滚" if rolled else "更新失败"
                 self._set_badge(self.sha_badge, badge_txt, "BadgeDanger")
-                self.upd_status_lbl.setText(str(getattr(result, "error", "增量更新失败")))
+                self.upd_status_lbl.setText(str(getattr(result, "error", "更新失败")))
 
         elif action == "catalog":
             ok = bool(getattr(result, "ok", False))
             if ok:
                 self.upd_progress.setRange(0, 100)
                 self.upd_progress.setValue(100)
-                self._set_badge(self.sha_badge, "底表已同步 ✓", "BadgeSuccess")
-                self.upd_status_lbl.setText(str(getattr(result, "message", "角色与秘纹底表已更新")))
+                self._set_badge(self.sha_badge, "已更新", "BadgeSuccess")
+                self.upd_status_lbl.setText(str(getattr(result, "message", "卡池数据已更新")))
             else:
                 self.upd_progress.setValue(0)
-                self._set_badge(self.sha_badge, "底表更新失败", "BadgeDanger")
-                self.upd_status_lbl.setText(str(getattr(result, "error", "卡池底表同步失败")))
+                self._set_badge(self.sha_badge, "更新失败", "BadgeDanger")
+                self.upd_status_lbl.setText(str(getattr(result, "error", "卡池数据更新失败")))
 
     def _on_updater_error(self, _action: str, err: str) -> None:
         self._set_updater_busy(False)
         self.upd_progress.setValue(0)
-        self._set_badge(self.sha_badge, "更新异常", "BadgeDanger")
-        self.upd_status_lbl.setText(f"更新任务异常：{err}")
+        self._set_badge(self.sha_badge, "更新失败", "BadgeDanger")
+        self.upd_status_lbl.setText(f"更新出错：{err}")
 
     def _on_updater_thread_cleanup(self) -> None:
         thread = self._updater_thread
@@ -1163,8 +1162,7 @@ class RecordsPage(QWidget):
             if total_n == 0:
                 self.record_preview.setPlainText(
                     "暂无本地通关纪录。\n\n"
-                    "完成一局 20 层星塔结算后，AutoTowerEX 会自动将评级、潜能、音符与 6 协奏摘要"
-                    "保存至 logs/auto_tower_ex/ 或 user_data/records/，点击右上角「刷新」即可查看。"
+                    "完成结算后，纪录会自动保存至 logs/auto_tower_ex/，点击右上角「刷新」即可查看。"
                 )
             else:
                 self.record_preview.setPlainText("当前筛选条件下没有匹配的通关纪录，可清空搜索关键词重试。")
@@ -1200,7 +1198,7 @@ class RecordsPage(QWidget):
         cb = QApplication.clipboard()
         if cb is not None:
             cb.setText(summary)
-        self.copy_summary_btn.setText("已复制 ✓")
+        self.copy_summary_btn.setText("已复制")
         QTimer.singleShot(1400, lambda: self.copy_summary_btn.setText("复制摘要"))
         return summary
 

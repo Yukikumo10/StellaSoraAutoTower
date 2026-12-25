@@ -230,7 +230,7 @@ class SimPage(QWidget):
         self._load_calibration_summary()
         self._init_from_settings()
         self._apply_preview_state()
-        self.status_lbl.setText("示例预览数据 · 点击「开始模拟对标」运行实时 CRN 消融")
+        self.status_lbl.setText("当前为示例数据，点击「开始模拟」运行计算")
         self.apply_theme(self._tokens)
 
     # ------------------------------------------------------------------
@@ -261,14 +261,9 @@ class SimPage(QWidget):
         header_row.setContentsMargins(0, 0, 0, 0)
         header_row.setSpacing(8)
 
-        self.page_title_lbl = QLabel("离线爬塔测试模型 · CRN 配对消融", viewport)
+        self.page_title_lbl = QLabel("离线模拟", viewport)
         self.page_title_lbl.setObjectName("PageTitle")
         header_row.addWidget(self.page_title_lbl)
-
-        self.direct_badge = QLabel("直连线上真代码", viewport)
-        self.direct_badge.setObjectName("BadgeSuccess")
-        self.direct_badge.setToolTip("所有潜能选择、商店采购、事件决策与改档估算均直接调用生产代码")
-        header_row.addWidget(self.direct_badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
         header_row.addStretch(1)
 
@@ -294,10 +289,10 @@ class SimPage(QWidget):
         self.runs_combo.setCurrentIndex(2)  # Default: 2,000 局
         header_row.addWidget(self.runs_combo)
 
-        self.run_btn = QPushButton("▶ 开始模拟对标", viewport)
+        self.run_btn = QPushButton("开始模拟", viewport)
         self.run_btn.setObjectName("PrimaryButton")
         self.run_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.run_btn.setMinimumWidth(128)
+        self.run_btn.setMinimumWidth(112)
         self.run_btn.clicked.connect(self._on_run_btn_clicked)
         header_row.addWidget(self.run_btn)
 
@@ -308,7 +303,7 @@ class SimPage(QWidget):
         prog_row.setContentsMargins(2, 0, 2, 0)
         prog_row.setSpacing(12)
 
-        self.status_lbl = QLabel("示例预览数据 · 点击「开始模拟对标」运行实时 CRN 消融", viewport)
+        self.status_lbl = QLabel("当前为示例数据，点击「开始模拟」运行计算", viewport)
         self.status_lbl.setObjectName("SmallMutedLabel")
         self.status_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         prog_row.addWidget(self.status_lbl, 1)
@@ -354,7 +349,7 @@ class SimPage(QWidget):
         chart_head.setContentsMargins(0, 0, 0, 0)
         chart_head.setSpacing(8)
 
-        self.chart_title_lbl = QLabel("最终改档评分分布：基线 vs 候选", self.chart_card)
+        self.chart_title_lbl = QLabel("改档评分分布", self.chart_card)
         self.chart_title_lbl.setObjectName("CardTitle")
         chart_head.addWidget(self.chart_title_lbl)
         chart_head.addStretch(1)
@@ -383,7 +378,7 @@ class SimPage(QWidget):
         rules_layout.setContentsMargins(18, 14, 18, 14)
         rules_layout.setSpacing(10)
 
-        self.rules_title_lbl = QLabel("策略规则配置", self.rules_card)
+        self.rules_title_lbl = QLabel("策略开关", self.rules_card)
         self.rules_title_lbl.setObjectName("CardTitle")
         rules_layout.addWidget(self.rules_title_lbl)
 
@@ -396,32 +391,32 @@ class SimPage(QWidget):
 
         self.sw_650 = self._add_toggle_row(
             rules_layout,
-            "F2 650 赌空秒退",
+            "650 赌空秒退",
             True,
-            "2层未触发或赌空 650 事件时立即重开，提高每小时高分产出",
+            "2 层未中 650 事件时立即重开",
         )
         self.sw_12f = self._add_toggle_row(
             rules_layout,
-            "12F 体检熔断",
+            "12F 体检早退",
             True,
-            "12层商店按核心抓数、星币与音符体检，不达标即熔断止损",
+            "12 层商店进度不达标时提前重开",
         )
         self.sw_harmony = self._add_toggle_row(
             rules_layout,
-            "全队协奏保底",
+            "协奏保底",
             True,
-            "商店优先补齐核心音符，确保 6 组协奏技能稳定达标",
+            "商店优先补齐核心音符，保障 6 组协奏等级",
         )
         self.sw_hypercarry = self._add_toggle_row(
             rules_layout,
             "偏主控模式",
             True,
-            "对 7/2/1 等偏主控编队启用定向特饮与锁核策略",
+            "对 7/2/1 等偏主控队启用主控优先策略",
         )
 
         rules_layout.addStretch(1)
 
-        # Bottom Calibration Fit Pill (Concept 2 signature pill)
+        # Bottom Calibration Fit Pill
         self.fit_pill = QFrame(self.rules_card)
         self.fit_pill.setObjectName("CalibrationFitPill")
         self.fit_pill.setMinimumHeight(38)
@@ -432,7 +427,7 @@ class SimPage(QWidget):
         self.fit_icon = _WaveformIcon(tokens=self._tokens, parent=self.fit_pill)
         fit_layout.addWidget(self.fit_icon, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.fit_lbl = QLabel("实机校准底表加载中...", self.fit_pill)
+        self.fit_lbl = QLabel("校准数据加载中...", self.fit_pill)
         self.fit_lbl.setObjectName("CalibrationFitLabel")
         fit_layout.addWidget(self.fit_lbl, 1)
 
@@ -560,11 +555,11 @@ class SimPage(QWidget):
                     lang=self._active_lang,
                 )
                 if not preview_team.has_explicit_discs:
-                    disc_note = f"（27B 无秘纹码，模拟将暂按{preview_team.element}系默认 3 主秘纹估算）"
+                    disc_note = f"（不含秘纹，暂按{preview_team.element}系默认 3 张主秘纹估算）"
             except Exception:
                 pass
             self.status_lbl.setText(
-                f"已切换预设：{self.preset_combo.currentText()}{disc_note} · 点击「开始模拟对标」运行实时 CRN 消融"
+                f"当前预设：{self.preset_combo.currentText()}{disc_note}"
             )
 
     def is_running(self) -> bool:
@@ -654,14 +649,13 @@ class SimPage(QWidget):
             targets = profile.get("empirical_targets") or {}
             n_targets = len(targets)
 
-            self.fit_lbl.setText(f"实机底表 v{ver} · {total_runs} 局校准")
+            self.fit_lbl.setText(f"实机校准 v{ver}（{total_runs} 局）")
             self.fit_pill.setToolTip(
-                f"已加载 sim/calibration_profile.json (v{ver})\n"
-                f"实机样本: {total_runs} 局总记录 / {completed} 局完整通关 ({n_targets} 项实测指标)\n"
-                f"运行一次模拟对标后将实时计算 Sim-vs-Real 拟合误差"
+                f"校准数据 sim/calibration_profile.json (v{ver})\n"
+                f"实机样本: {total_runs} 局总记录 / {completed} 局完整通关（{n_targets} 项指标）"
             )
         except Exception as exc:
-            self.fit_lbl.setText("实机拟合底表未就绪")
+            self.fit_lbl.setText("未加载校准数据")
             self.fit_pill.setToolTip(str(exc))
 
     def _build_ablation_pair(self) -> tuple[dict[str, Any], dict[str, Any], str, str]:
@@ -680,7 +674,7 @@ class SimPage(QWidget):
                 "enable_harmony_floor": False,
                 "enable_hypercarry_mode": False,
             }
-            return base_ov, sw_state, "基础基线", "当前候选"
+            return base_ov, sw_state, "对照组", "当前配置"
         # One or more rules toggled OFF -> exact CRN ablation vs full production defaults
         base_ov = {
             "enable_650_abort": True,
@@ -688,7 +682,7 @@ class SimPage(QWidget):
             "enable_harmony_floor": True,
             "enable_hypercarry_mode": True,
         }
-        return base_ov, sw_state, "线上基线", "当前候选"
+        return base_ov, sw_state, "默认配置", "当前配置"
 
     def _update_ablation_hint(self) -> None:
         _, cand, base_lbl, cand_lbl = self._build_ablation_pair()
@@ -696,7 +690,7 @@ class SimPage(QWidget):
             nm
             for key, nm in (
                 ("enable_650_abort", "650秒退"),
-                ("enable_12f_abort", "12F熔断"),
+                ("enable_12f_abort", "12F早退"),
                 ("enable_harmony_floor", "协奏保底"),
                 ("enable_hypercarry_mode", "偏主控"),
             )
@@ -708,17 +702,17 @@ class SimPage(QWidget):
             )
         else:
             self.ablation_hint_lbl.setText(
-                f"对照：{base_lbl}(关规则) vs {cand_lbl}(策略全开)"
+                f"对照：{base_lbl}(关策略) vs {cand_lbl}(全开)"
             )
         self.chart_widget.set_series_labels(base_lbl, cand_lbl)
 
     def _apply_preview_state(self) -> None:
         self._has_live_result = False
-        self.kpi_rainbow.set_metric("74.8%", "+6.2%", "success", "示例基线 68.6% · 待实测")
-        self.kpi_core_grad.set_metric("41.5%", "+4.9%", "success", "示例基线 36.6% · 待实测")
-        self.kpi_score.set_metric("9,280", "+185", "success", "示例基线 9,095 · 缺核 0.9 级")
-        self.kpi_score.setToolTip("改档后最终评分均值（跨配队客观硬指标）")
-        self.kpi_hourly.set_metric("2.84 档", "+0.63", "success", "示例基线均值 2.21 档/h")
+        self.kpi_rainbow.set_metric("74.8%", "+6.2%", "success", "示例对照 68.6% · 待运行")
+        self.kpi_core_grad.set_metric("41.5%", "+4.9%", "success", "示例对照 36.6% · 待运行")
+        self.kpi_score.set_metric("9,280", "+185", "success", "示例对照 9,095 · 缺核 0.9 级")
+        self.kpi_score.setToolTip("改档后最终评分均值")
+        self.kpi_hourly.set_metric("2.84 档", "+0.63", "success", "示例对照 2.21 档/h")
         self.chart_widget.set_data(_PREVIEW_BASELINE_HIST, _PREVIEW_CANDIDATE_HIST, is_preview=True)
 
     def _on_preset_combo_changed(self, idx: int) -> None:
@@ -731,7 +725,7 @@ class SimPage(QWidget):
             self._active_lang = str(data[2])
             if not self._runner.is_running():
                 self.status_lbl.setText(
-                    f"已选择预设：{self.preset_combo.currentText()} · 点击「开始模拟对标」运行实时 CRN 消融"
+                    f"当前预设：{self.preset_combo.currentText()}"
                 )
 
     def _on_rule_toggled(self, _checked: bool) -> None:
@@ -749,10 +743,10 @@ class SimPage(QWidget):
         for sw in self._toggles:
             sw.setEnabled(not running)
         if running:
-            self.run_btn.setText("■ 取消模拟")
+            self.run_btn.setText("取消模拟")
             self.run_btn.setObjectName("DangerButton")
         else:
-            self.run_btn.setText("▶ 开始模拟对标")
+            self.run_btn.setText("开始模拟")
             self.run_btn.setObjectName("PrimaryButton")
         self.run_btn.style().unpolish(self.run_btn)
         self.run_btn.style().polish(self.run_btn)
@@ -761,14 +755,14 @@ class SimPage(QWidget):
         self._set_running_ui(True)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(2)
-        self.status_lbl.setText("正在独立子进程中运行 CRN 配对消融...")
+        self.status_lbl.setText("正在模拟...")
 
     def _on_sim_progress(self, done: int, total: int) -> None:
         tot = max(1, int(total))
         pct = min(100, int(round(100.0 * done / tot)))
         self.progress_bar.setRange(0, tot)
         self.progress_bar.setValue(min(tot, int(done)))
-        self.status_lbl.setText(f"独立子进程模拟中：{done:,} / {tot:,} 局 ({pct}%)")
+        self.status_lbl.setText(f"模拟中：{done:,} / {tot:,} 局 ({pct}%)")
 
     @staticmethod
     def _delta_kind(delta: float, eps: float = 1e-4) -> str:
@@ -864,9 +858,9 @@ class SimPage(QWidget):
             p_cnt = int(fit.get("pass_count", 0) or 0)
             comp_cnt = int(fit.get("compared_count", 0) or 0)
             if mare is not None:
-                self.fit_lbl.setText(f"实机拟合误差 {float(mare):.2f}% · {p_cnt}/{comp_cnt}")
+                self.fit_lbl.setText(f"实机误差 {float(mare):.2f}%（{p_cnt}/{comp_cnt}）")
             else:
-                self.fit_lbl.setText(f"实机校准核对 · {p_cnt}/{comp_cnt} PASS")
+                self.fit_lbl.setText(f"实机校准 {p_cnt}/{comp_cnt} 通过")
             items = fit.get("items") or []
             tip_lines = [
                 f"实机校准比对 ({fit.get('profile_version', '1.0.0')}): "
@@ -882,7 +876,7 @@ class SimPage(QWidget):
             self.fit_pill.setToolTip("\n".join(tip_lines))
 
         self.status_lbl.setText(
-            f"实测完成 · {preset_name} · N={n_runs:,} 局 CRN 配对消融 · 耗时 {wall:.2f}s · 种子 #{seed}"
+            f"模拟完成 · {preset_name} · {n_runs:,} 局 · 耗时 {wall:.2f}s"
         )
 
         # Emit summary for LaunchPage "离线模拟快览"
@@ -909,7 +903,7 @@ class SimPage(QWidget):
     def _on_sim_cancelled(self) -> None:
         self._set_running_ui(False)
         self.progress_bar.setValue(0)
-        self.status_lbl.setText("已取消当前离线模拟任务")
+        self.status_lbl.setText("已取消模拟")
 
     def _format_markdown_report(self) -> list[str]:
         res = self._last_result
@@ -979,7 +973,7 @@ class SimPage(QWidget):
         default_file = str(default_dir / f"sim_ablation_{stamp}.md")
         selected, _ = QFileDialog.getSaveFileName(
             self,
-            "导出 CRN 模拟报告",
+            "导出模拟报告",
             default_file,
             "Markdown 报告 (*.md);;JSON 数据 (*.json)",
         )

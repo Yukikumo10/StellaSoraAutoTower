@@ -651,7 +651,7 @@ class PresetEditorDialog(QDialog):
         form.addRow("预设名称", self._name_edit)
 
         self._code_edit = QLineEdit(code, self)
-        self._code_edit.setPlaceholderText("粘贴 27B / 59B 星塔预设码 (ShareCode)")
+        self._code_edit.setPlaceholderText("粘贴星塔预设码")
         self._code_edit.textChanged.connect(self._validate_code)
         form.addRow("预设码", self._code_edit)
 
@@ -803,11 +803,11 @@ class LaunchPage(QWidget):
 
         self._code_edit = QLineEdit(self._code_pill)
         self._code_edit.setObjectName("InlineCodeEdit")
-        self._code_edit.setPlaceholderText("粘贴 27B / 59B 星塔预设码 (ShareCode)...")
+        self._code_edit.setPlaceholderText("粘贴星塔预设码...")
         self._code_edit.textChanged.connect(self._on_code_or_options_changed)
         pill_lay.addWidget(self._code_edit, 1)
 
-        self._valid_badge = QLabel("✓ 校验通过", self._code_pill)
+        self._valid_badge = QLabel("校验通过", self._code_pill)
         self._valid_badge.setObjectName("BadgeSuccess")
         self._valid_badge.setFixedHeight(24)
         self._valid_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -830,7 +830,7 @@ class LaunchPage(QWidget):
         self._party_combo.currentIndexChanged.connect(self._on_party_changed)
         row1.addWidget(self._party_combo)
 
-        self._start_btn = QPushButton("开始自动爬塔", action_card)
+        self._start_btn = QPushButton("开始爬塔", action_card)
         self._start_btn.setObjectName("PrimaryButton")
         self._start_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._start_btn.setFixedHeight(40)
@@ -967,7 +967,7 @@ class LaunchPage(QWidget):
 
         self._sw_12f = _create_toggle_switch(True, self._drawer)
         self._connect_toggle(self._sw_12f, self._on_12f_toggled)
-        lbl_12f = QLabel("12F 体检熔断", self._drawer)
+        lbl_12f = QLabel("12F 体检早退", self._drawer)
         lbl_12f.setObjectName("MutedLabel")
         dr_row2.addWidget(self._sw_12f)
         dr_row2.addWidget(lbl_12f)
@@ -1010,7 +1010,7 @@ class LaunchPage(QWidget):
         nc_lay.setSpacing(10)
 
         nc_hdr = QHBoxLayout()
-        nc_title = QLabel("6 组协奏音符目标", notes_card)
+        nc_title = QLabel("协奏音符目标", notes_card)
         nc_title.setObjectName("CardTitle")
         nc_hdr.addWidget(nc_title)
         nc_hdr.addStretch(1)
@@ -1034,11 +1034,11 @@ class LaunchPage(QWidget):
         sc_lay.setSpacing(12)
 
         sc_hdr = QHBoxLayout()
-        sc_title = QLabel("离线模拟快览", sim_card)
+        sc_title = QLabel("模拟概览", sim_card)
         sc_title.setObjectName("CardTitle")
         sc_hdr.addWidget(sc_title)
         sc_hdr.addStretch(1)
-        self._sim_badge = QLabel("校准基准", sim_card)
+        self._sim_badge = QLabel("参考值", sim_card)
         self._sim_badge.setObjectName("BadgeMuted")
         sc_hdr.addWidget(self._sim_badge)
         sc_lay.addLayout(sc_hdr)
@@ -1051,12 +1051,12 @@ class LaunchPage(QWidget):
         sc_lay.addLayout(kpi_row, 1)
 
         sc_foot = QHBoxLayout()
-        self._sim_foot_hint = QLabel("直连线上策略 · 支持 CRN 配对消融", sim_card)
+        self._sim_foot_hint = QLabel("按当前预设与策略估算", sim_card)
         self._sim_foot_hint.setObjectName("SmallMutedLabel")
         sc_foot.addWidget(self._sim_foot_hint)
         sc_foot.addStretch(1)
 
-        self._open_sim_btn = QPushButton("进入模拟实验室 →", sim_card)
+        self._open_sim_btn = QPushButton("进入模拟 →", sim_card)
         self._open_sim_btn.setObjectName("SecondaryButton")
         self._open_sim_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._open_sim_btn.clicked.connect(self._on_open_simulator)
@@ -1277,7 +1277,7 @@ class LaunchPage(QWidget):
     def _on_add_preset_clicked(self) -> None:
         lang = str(self._region_combo.currentData() or "cn")
         dlg = PresetEditorDialog(
-            title="收藏到常用预设栏",
+            title="保存预设",
             name=self._suggest_preset_name(),
             code=self._code_edit.text().strip(),
             forbidden=self._forbidden_edit.text().strip(),
@@ -1475,7 +1475,7 @@ class LaunchPage(QWidget):
         except Exception as exc:
             self._team = None
             self._valid_badge.setObjectName("BadgeDanger")
-            self._valid_badge.setText("✕ 校验失败")
+            self._valid_badge.setText("无效预设码")
             self._valid_badge.setToolTip(f"预设码解析失败：{exc}")
             self._repolish(self._valid_badge)
             self._start_btn.setEnabled(False)
@@ -1483,7 +1483,7 @@ class LaunchPage(QWidget):
 
         self._team = team
         self._valid_badge.setObjectName("BadgeSuccess")
-        self._valid_badge.setText("✓ 校验通过")
+        self._valid_badge.setText("校验通过")
         shape_str = "/".join(str(x) for x in team.shape)
         if team.has_explicit_discs:
             self._valid_badge.setToolTip(
@@ -1554,9 +1554,9 @@ class LaunchPage(QWidget):
         self._note_bars.clear()
 
         if not team.has_explicit_discs:
-            self._notes_meta_lbl.setText("27B 无秘纹 · 入塔自动识别")
+            self._notes_meta_lbl.setText("无秘纹 · 入塔自动识别")
             self._notes_meta_lbl.setToolTip(
-                "当前预设码不包含秘纹 ID，自动爬塔启动时会在编队界面实时读取当前装备的 3 张主秘纹。"
+                "当前预设码不包含秘纹信息，启动后会自动识别当前装备的 3 张主秘纹。"
             )
             info_box = QFrame(self._notes_card)
             info_box.setObjectName("SubTile")
@@ -1564,13 +1564,13 @@ class LaunchPage(QWidget):
             ib_lay.setContentsMargins(14, 12, 14, 12)
             ib_lay.setSpacing(6)
 
-            title_lbl = QLabel("当前预设码未携带秘纹数据（27B 精简码）", info_box)
+            title_lbl = QLabel("当前预设码不含秘纹信息", info_box)
             title_lbl.setStyleSheet("font-size: 12.5px; font-weight: 600;")
             ib_lay.addWidget(title_lbl)
 
             desc_lbl = QLabel(
-                "实际自动爬塔时，脚本会在入塔编队界面自动 OCR 读取当前装备的 3 张主秘纹并实时计算 6 组协奏目标，不会套用默认秘纹。\n"
-                "如需在出征台预先查看音符目标或做精确离线模拟，请导入游戏内含秘纹的 59B 预设码。",
+                "启动后会在编队界面自动识别装备的 3 张主秘纹并计算协奏目标。\n"
+                "如需提前查看音符目标或做精确模拟，请导入含秘纹的完整预设码。",
                 info_box,
             )
             desc_lbl.setObjectName("SmallMutedLabel")
@@ -1641,7 +1641,7 @@ class LaunchPage(QWidget):
         self._kpi_grad_val.setText(gr)
         self._kpi_hour_val.setText(hr)
         self._sim_badge.setObjectName("BadgeMuted")
-        self._sim_badge.setText("校准基准")
+        self._sim_badge.setText("参考值")
         self._repolish(self._sim_badge)
 
     def update_sim_summary(self, summary: dict[str, Any]) -> None:
@@ -1669,7 +1669,7 @@ class LaunchPage(QWidget):
             self._kpi_hour_val.setText(f"{float(hr):.2f} 档")
 
         self._sim_badge.setObjectName("BadgeSuccess")
-        self._sim_badge.setText("模拟已同步")
+        self._sim_badge.setText("已更新")
         self._repolish(self._sim_badge)
 
     def refresh_checkpoint_badge(self) -> None:
@@ -1705,12 +1705,12 @@ class LaunchPage(QWidget):
             self._resume_btn.setText(f"续行断点 {self._checkpoint_floor_label}")
             self._resume_btn.setProperty("highlight", "true")
             self._resume_btn.setToolTip(
-                f"检测到未完成断点快照（约 {self._checkpoint_floor_label}），点击从塔内直接无损续行。"
+                f"检测到断点记录（约 {self._checkpoint_floor_label}），点击从塔内继续。"
             )
         else:
             self._resume_btn.setText("续行断点")
             self._resume_btn.setProperty("highlight", "false")
-            self._resume_btn.setToolTip("塔内直接续行（未检测到本地快照时将自动切换为冷启动续行）。")
+            self._resume_btn.setToolTip("从塔内断点继续（无本地记录时自动冷启动）。")
         self._repolish(self._resume_btn)
 
     def refresh_windows(self) -> None:
@@ -1755,10 +1755,10 @@ class LaunchPage(QWidget):
     def set_running_state(self, running: bool) -> None:
         self._is_running = running
         if running:
-            self._start_btn.setText("正在爬塔 · 查看监控")
+            self._start_btn.setText("查看监控")
             self._resume_btn.setEnabled(False)
         else:
-            self._start_btn.setText("开始自动爬塔")
+            self._start_btn.setText("开始爬塔")
             self._resume_btn.setEnabled(True)
             self.refresh_checkpoint_badge()
 

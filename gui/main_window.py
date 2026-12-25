@@ -381,7 +381,7 @@ class ThemeTogglePill(QPushButton):
         self._tokens = tokens
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedSize(68, 30)
-        self.setToolTip("切换日间浅色 / 暮蓝深色主题")
+        self.setToolTip("切换浅色 / 深色主题")
         self.clicked.connect(self._on_clicked)
 
     def _on_clicked(self) -> None:
@@ -567,7 +567,7 @@ class MainWindow(QMainWindow):
     PAGE_ORDER: tuple[tuple[str, str], ...] = (
         ("launch", "出征台"),
         ("live", "实时监控"),
-        ("sim", "模拟实验室"),
+        ("sim", "离线模拟"),
         ("records", "纪录与更新"),
     )
 
@@ -750,8 +750,8 @@ class MainWindow(QMainWindow):
                     return SimPage()
         except Exception:
             return _PlaceholderPage(
-                "离线爬塔模拟实验室",
-                "正在载入模拟实验室组件（SimPage）……",
+                "离线模拟",
+                "正在加载模拟页面...",
                 self._stack,
             )
 
@@ -773,8 +773,8 @@ class MainWindow(QMainWindow):
                     return RecordsPage()
         except Exception:
             return _PlaceholderPage(
-                "纪录归档与热更新中心",
-                "正在载入纪录与热更新组件（RecordsPage）……",
+                "纪录与更新",
+                "正在加载纪录与更新页面...",
                 self._stack,
             )
 
