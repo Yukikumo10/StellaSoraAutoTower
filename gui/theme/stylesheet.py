@@ -19,15 +19,16 @@ from gui.contracts import ThemeTokens
 _CHEVRON_ICON_CACHE: dict[str, str] = {}
 
 
-def _get_chevron_icon_url(hex_color: str) -> str:
-    """Render a crisp 24x24 anti-aliased downward chevron PNG in system temp for QSS."""
-    key = hex_color.strip().lower()
+def _get_chevron_icon_url(hex_color: str, direction: str = "down") -> str:
+    """Render a crisp 24x24 anti-aliased chevron PNG in system temp for QSS."""
+    dir_key = "up" if direction == "up" else "down"
+    key = f"{hex_color.strip().lower()}_{dir_key}"
     cached = _CHEVRON_ICON_CACHE.get(key)
     if cached and Path(cached).is_file():
         return cached.replace("\\", "/")
 
-    safe_tag = key.lstrip("#")
-    out_path = Path(tempfile.gettempdir()) / f"autotowerex_chevron_{safe_tag}.png"
+    safe_tag = hex_color.strip().lower().lstrip("#")
+    out_path = Path(tempfile.gettempdir()) / f"autotowerex_chevron_{safe_tag}_{dir_key}.png"
     try:
         img = QImage(24, 24, QImage.Format.Format_ARGB32_Premultiplied)
         img.fill(Qt.GlobalColor.transparent)
@@ -41,8 +42,12 @@ def _get_chevron_icon_url(hex_color: str) -> str:
             Qt.PenJoinStyle.RoundJoin,
         )
         p.setPen(pen)
-        p.drawLine(QPointF(6.0, 9.5), QPointF(12.0, 15.5))
-        p.drawLine(QPointF(12.0, 15.5), QPointF(18.0, 9.5))
+        if dir_key == "up":
+            p.drawLine(QPointF(6.0, 15.0), QPointF(12.0, 9.0))
+            p.drawLine(QPointF(12.0, 9.0), QPointF(18.0, 15.0))
+        else:
+            p.drawLine(QPointF(6.0, 9.5), QPointF(12.0, 15.5))
+            p.drawLine(QPointF(12.0, 15.5), QPointF(18.0, 9.5))
         p.end()
         img.save(str(out_path), "PNG")
         _CHEVRON_ICON_CACHE[key] = str(out_path)
@@ -94,9 +99,20 @@ def build_stylesheet(tokens: ThemeTokens) -> str:
     disabled_text = "#64748B" if t.is_dark else "#94A3B8"
     tooltip_bg = "#1B2232" if t.is_dark else "#1E293B"
     tooltip_text = "#F8FAFC"
-    chevron_url = _get_chevron_icon_url(t.text_muted)
+    chevron_url = _get_chevron_icon_url(t.text_muted, "down")
+    chevron_up_url = _get_chevron_icon_url(t.text_muted, "up")
     chevron_rule = (
         f'image: url("{chevron_url}"); width: 12px; height: 12px;'
+        if chevron_url
+        else "image: none;"
+    )
+    spin_up_rule = (
+        f'image: url("{chevron_up_url}"); width: 10px; height: 10px;'
+        if chevron_up_url
+        else "image: none;"
+    )
+    spin_down_rule = (
+        f'image: url("{chevron_url}"); width: 10px; height: 10px;'
         if chevron_url
         else "image: none;"
     )
@@ -558,20 +574,53 @@ QSpinBox {{
     background-color: {input_bg};
     color: {t.text};
     border: 1px solid {t.border};
-    border-radius: 9px;
-    padding: 5px 8px;
-    font-size: 12.5px;
-    min-height: 20px;
+    border-radius: 10px;
+    padding: 5px 4px 5px 10px;
+    font-size: 13px;
+    font-weight: 500;
+    min-height: 22px;
+}}
+
+QSpinBox:hover {{
+    border-color: {t.border_strong};
 }}
 
 QSpinBox:focus {{
     border-color: {input_focus_border};
 }}
 
-QSpinBox::up-button, QSpinBox::down-button {{
-    width: 18px;
+QSpinBox::up-button {{
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 22px;
     border: none;
     background: transparent;
+    border-top-right-radius: 9px;
+    margin-top: 2px;
+    margin-right: 2px;
+}}
+
+QSpinBox::down-button {{
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 22px;
+    border: none;
+    background: transparent;
+    border-bottom-right-radius: 9px;
+    margin-bottom: 2px;
+    margin-right: 2px;
+}}
+
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {{
+    background-color: {chip_hover_bg};
+}}
+
+QSpinBox::up-arrow {{
+    {spin_up_rule}
+}}
+
+QSpinBox::down-arrow {{
+    {spin_down_rule}
 }}
 
 QPlainTextEdit#LogViewer, QTextBrowser#LogViewer {{

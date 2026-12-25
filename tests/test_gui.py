@@ -848,3 +848,30 @@ def test_records_page_auto_update_switches_github_token_and_auto_apply(
     assert applied_versions == ["2.1.0"]
     assert page.version_badge.text() == "v2.1.0"
     assert "自动更新完成" in page.upd_status_lbl.text()
+
+
+def test_launch_page_loop_count_visible_on_top_bar_and_defaults_to_one(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """Loop count spinbox must live directly on the top action bar and default to 1 run."""
+    from gui.pages.launch_page import LaunchPage
+
+    store = SettingsStore(project_root=tmp_path)
+    assert store.get("loop_count") == 1
+
+    lp = LaunchPage(settings_store=store, tokens=DARK_TOKENS)
+    lp.resize(1072, 680)
+    lp.show()
+    qapp.processEvents()
+    try:
+        assert lp._drawer.isVisible() is False
+        assert lp._loop_spin.isVisible() is True
+        assert lp._loop_spin.value() == 1
+        assert lp.build_run_config(resume=False).loop_count == 1
+
+        lp._loop_spin.setValue(3)
+        qapp.processEvents()
+        assert store.get("loop_count") == 3
+        assert lp.build_run_config(resume=False).loop_count == 3
+    finally:
+        lp.close()

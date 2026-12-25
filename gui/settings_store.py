@@ -62,7 +62,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "auto_install_update": False,
     "github_token": "",
     "god_roll_mode": True,
-    "loop_count": 5,
+    "loop_count": 1,
     "optional_wallpaper_path": "",
     "saved_presets": build_default_saved_presets(),
 }
@@ -162,9 +162,9 @@ class SettingsStore:
         data["controller_type"] = ctype if ctype in ("win32_bg", "win32_fg", "adb", "playcover") else "win32_bg"
 
         try:
-            loops = int(data.get("loop_count", 5))
+            loops = int(data.get("loop_count", 1))
         except (TypeError, ValueError):
-            loops = 5
+            loops = 1
         data["loop_count"] = max(1, min(999, loops))
 
         data["preset_code"] = str(data.get("preset_code") or DEFAULT_PRESET_CODE).strip()

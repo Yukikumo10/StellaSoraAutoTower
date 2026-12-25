@@ -159,7 +159,7 @@ class RunConfig:
     playcover_uuid: str = ""
     resume_checkpoint: bool = True
     start_inside_tower: bool = False
-    loop_count: int = 5
+    loop_count: int = 1
     god_roll_mode: bool = True
     forbidden_list: str = ""
     record_log_path: str = "logs/auto_tower_ex/爬塔纪录日志.txt"

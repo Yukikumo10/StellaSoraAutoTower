@@ -816,7 +816,7 @@ class LaunchPage(QWidget):
 
         self._region_combo = QComboBox(action_card)
         self._region_combo.setFixedHeight(40)
-        self._region_combo.setFixedWidth(94)
+        self._region_combo.setFixedWidth(86)
         for code, label in REGION_OPTIONS:
             self._region_combo.addItem(label, code)
         self._region_combo.currentIndexChanged.connect(self._on_code_or_options_changed)
@@ -824,17 +824,26 @@ class LaunchPage(QWidget):
 
         self._party_combo = QComboBox(action_card)
         self._party_combo.setFixedHeight(40)
-        self._party_combo.setFixedWidth(104)
+        self._party_combo.setFixedWidth(92)
         for idx in range(1, 7):
             self._party_combo.addItem(f"队伍 {idx}", idx)
         self._party_combo.currentIndexChanged.connect(self._on_party_changed)
         row1.addWidget(self._party_combo)
 
+        self._loop_spin = QSpinBox(action_card)
+        self._loop_spin.setRange(1, 999)
+        self._loop_spin.setSuffix(" 局")
+        self._loop_spin.setFixedHeight(40)
+        self._loop_spin.setFixedWidth(92)
+        self._loop_spin.setToolTip("目标通关局数（中途早退不扣次数）")
+        self._loop_spin.valueChanged.connect(self._on_loop_changed)
+        row1.addWidget(self._loop_spin)
+
         self._start_btn = QPushButton("开始爬塔", action_card)
         self._start_btn.setObjectName("PrimaryButton")
         self._start_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._start_btn.setFixedHeight(40)
-        self._start_btn.setMinimumWidth(124)
+        self._start_btn.setMinimumWidth(112)
         self._start_btn.clicked.connect(self._on_start_clicked)
         row1.addWidget(self._start_btn)
 
@@ -842,7 +851,7 @@ class LaunchPage(QWidget):
         self._resume_btn.setObjectName("SecondaryButton")
         self._resume_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._resume_btn.setFixedHeight(40)
-        self._resume_btn.setMinimumWidth(112)
+        self._resume_btn.setMinimumWidth(104)
         self._resume_btn.clicked.connect(self._on_resume_clicked)
         row1.addWidget(self._resume_btn)
 
@@ -942,16 +951,6 @@ class LaunchPage(QWidget):
         self._target_combo.setMinimumWidth(190)
         self._target_combo.currentTextChanged.connect(self._on_target_changed)
         dr_row1.addWidget(self._target_combo, 1)
-
-        loop_lbl = QLabel("循环局数", self._drawer)
-        loop_lbl.setObjectName("SmallMutedLabel")
-        dr_row1.addWidget(loop_lbl)
-
-        self._loop_spin = QSpinBox(self._drawer)
-        self._loop_spin.setRange(1, 999)
-        self._loop_spin.setFixedWidth(74)
-        self._loop_spin.valueChanged.connect(self._on_loop_changed)
-        dr_row1.addWidget(self._loop_spin)
 
         dr_lay.addLayout(dr_row1)
 
@@ -1122,7 +1121,7 @@ class LaunchPage(QWidget):
                 self._target_combo.setCurrentText(saved_target)
             else:
                 self._target_combo.setCurrentText("自动匹配游戏窗口")
-            self._loop_spin.setValue(int(self._store.get("loop_count", 5)))
+            self._loop_spin.setValue(int(self._store.get("loop_count", 1)))
             self._forbidden_edit.setText(self._store.forbidden_list)
             self._set_toggle_checked(self._sw_650, bool(self._store.get("enable_650_abort", True)))
             self._set_toggle_checked(self._sw_12f, bool(self._store.get("enable_12f_abort", True)))
