@@ -184,12 +184,14 @@ class _PotentialDecision(NamedTuple):
             if action is not None:
                 return action
 
-        # 旧核 +1 与已有备选 +2 同屏时，不额外消耗开卡或刷新。
-        competing = self._can_compare(cores)
-        if competing:
+        # 旧核 +1 与已有供体 +2（已持备选或已持 Lv.1+♥ 机制卡）同屏时，全楼层优先拿净补 +2 级。
+        core_plus1_only = self._core_plus1_only(cores)
+        if core_plus1_only:
             upgrades = [d for d in self.donors if d.card.old and d.card.span == 2 and d.gain >= 2]
             if upgrades and any(not p.optional for p in cores):
-                return self._take_donor(min(upgrades, key=_Donor.order), "已有备选 +2 优先于核心 +1")
+                return self._take_donor(min(upgrades, key=_Donor.order), "已有供体 +2 优先于核心 +1")
+
+        competing = self.late and core_plus1_only
 
         opening = self._open_core(valid)
         if opening is not None:
@@ -208,8 +210,8 @@ class _PotentialDecision(NamedTuple):
             return self._enhancement(valid)
         return self._ordinary(valid)
 
-    def _can_compare(self, cores) -> bool:
-        return (self.late and bool(cores)
+    def _core_plus1_only(self, cores) -> bool:
+        return (bool(cores)
                 and all(p.old >= 1 and p.span == 1
                         and p.lv6 and not p.frees_slot for p in cores)
                 and not any(p.old == 0 and p.span > 0 and p.target for p in self.offers))

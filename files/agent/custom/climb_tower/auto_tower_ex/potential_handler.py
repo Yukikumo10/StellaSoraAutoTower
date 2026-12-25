@@ -441,10 +441,18 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
             (t["name"], name): rank for t in st.decoded_preset.get("trekkers", ())
             for name, rank in t["optionals"] if not any(bad in name for bad in st.forbidden_names)
         }
+        lv1_must_keys = {
+            (tk, name) for tk, names in st.trekker_lv1_must_targets.items()
+            for name in names if not any(bad in name for bad in st.forbidden_names)
+        }
         for p in offers:
             if p.forbidden or not 0 <= p.old < p.new <= 6:
                 continue
-            if p.identity not in priorities or p.old != inventory.levels.get(p.identity, 0):
+            is_opt = p.identity in priorities
+            is_owned_lv1_must = p.old >= 1 and p.identity in lv1_must_keys
+            if not is_opt and not is_owned_lv1_must:
+                continue
+            if p.old != inventory.levels.get(p.identity, 0):
                 continue
             if not p.old and p.new > 3:
                 continue
@@ -455,10 +463,15 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
                 continue
             missing = inventory.missing_for(role)
             yield _Donor(
-                card=p, gain=inventory.donor_gain(p.old, p.new), priority=priorities[p.identity],
+                card=p, gain=inventory.donor_gain(p.old, p.new),
+                priority=priorities[p.identity] if is_opt else 0,
                 pending=sum(tk == role for tk, _ in inventory.gaps), missing=missing,
                 slot_blocked=not p.old and inventory.free_slots(role, st.main_trekker) <= missing,
-                legacy_cap=not st.donor_effective_cap and self._exceeds_optional_level_cap(self.data.potentials[p.index]),
+                legacy_cap=(
+                    not st.donor_effective_cap
+                    and is_opt
+                    and self._exceeds_optional_level_cap(self.data.potentials[p.index])
+                ),
             )
 
     def _read_seal_candidates(self, offers, inventory) -> tuple[_SealCandidate, ...]:
@@ -546,7 +559,7 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
 
         donors = ()
         protected = st.hypercarry_full_mode and inventory.missing_for(st.main_trekker)
-        owned_upgrade = late and reliable and not data.core_potential and (regular or enhance)
+        owned_upgrade = reliable and not data.core_potential and (regular or enhance)
         if not protected and (threshold is not None or stop_loss or owned_upgrade):
             donors = tuple(self._read_donors(offers, inventory))
         seal_candidates = (

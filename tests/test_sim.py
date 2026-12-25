@@ -926,3 +926,100 @@ def test_balanced_12f_checkpoint_budget_progress_and_guards():
     abort4, reason4, _ = _evaluate_12f_checkpoint_universal(2600, bag_notes_verified=True)
     assert abort4 is True
     assert "误抓禁抓陷阱卡" in reason4
+
+
+def test_owned_plus2_donor_beats_plus1_core_all_floors_and_lv1_must():
+    bootstrap_auto_tower_ex()
+    from custom.climb_tower.climb_tower_potential.context import Trekker
+    from custom.climb_tower.climb_tower_potential.state import OwnedPotential
+
+    # Fire 4/4/4 preset with Lv.1+♥ must-have (优势火力) on 猫眼 and optional (渡火轮回) on 紫槿
+    fire_code = "AAAAcgAAAHkAAAB+MAbA7ADNsAMAAMwGGAGBtwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADFG44glEA="
+    team = load_team_from_share_code(fire_code, lang="cn")
+    adapter = ProductionPolicyAdapter()
+    adapter.start_run(team, PolicyOverrides(), starting_notes=dict(team.starting_notes), ocr_seed=0)
+    st = adapter.u650_state
+    State = adapter.pot_state
+
+    main_tk, a1_tk, a2_tk = team.trekkers
+    assert "优势火力" in main_tk.lv1_must_have
+    opt_name = a2_tk.optionals[0][0]
+    core_a = main_tk.lv6_cores[0]
+    core_b = a1_tk.lv6_cores[0]
+
+    def reset_owned(core_a_lv: int = 5, must_lv: int = 2, opt_lv: int = 2) -> None:
+        pots = [
+            OwnedPotential(core_a, core_a_lv, 6, Trekker(0, None, main_tk.name, True), "common"),
+            OwnedPotential(core_b, 3, 6, Trekker(1, None, a1_tk.name, False), "common"),
+        ]
+        if must_lv > 0:
+            pots.append(OwnedPotential("优势火力", must_lv, 1, Trekker(0, None, main_tk.name, True), "common"))
+        if opt_lv > 0:
+            pots.append(OwnedPotential(opt_name, opt_lv, 1, Trekker(2, None, a2_tk.name, False), "common"))
+        State.owned_potentials.potentials = pots
+
+    st.shop_visits = 2  # Early floor (F12 shop, visits=2, NOT late 19F/20F)
+
+    # 1) Early floor enhance: owned optional +2 (2->4, gain=2) MUST beat owned core +1 (5->6)
+    reset_owned(core_a_lv=5, must_lv=2, opt_lv=2)
+    idx1, reason1, _ = adapter.choose_potential_screen(
+        [
+            (0, main_tk.name, core_a, 5, 6, "common"),
+            (2, a2_tk.name, opt_name, 2, 4, "common"),
+        ],
+        source="enhance",
+        coins=1800,
+        initial_coin=1800,
+        refresh_count=0,
+        refresh_cost=-1,
+        reserved_coin=0,
+    )
+    assert reason1 == "picked" and idx1 == 1
+
+    # 2) Early floor enhance: owned Lv.1+♥ must-have +2 (优势火力 2->4, gain=2) MUST beat owned core +1 (5->6)
+    reset_owned(core_a_lv=5, must_lv=2, opt_lv=2)
+    idx2, reason2, _ = adapter.choose_potential_screen(
+        [
+            (0, main_tk.name, core_a, 5, 6, "common"),
+            (0, main_tk.name, "优势火力", 2, 4, "common"),
+        ],
+        source="enhance",
+        coins=1800,
+        initial_coin=1800,
+        refresh_count=0,
+        refresh_cost=-1,
+        reserved_coin=0,
+    )
+    assert reason2 == "picked" and idx2 == 1
+
+    # 3) Guard: unowned optional 0->2 (only +1 transferable net gain) MUST NOT beat owned core +1!
+    reset_owned(core_a_lv=3, must_lv=1, opt_lv=0)
+    idx3, reason3, _ = adapter.choose_potential_screen(
+        [
+            (0, main_tk.name, core_a, 3, 4, "common"),
+            (2, a2_tk.name, opt_name, 0, 2, "common"),
+        ],
+        source="default",
+        coins=1800,
+        initial_coin=1800,
+        refresh_count=1,
+        refresh_cost=120,
+        reserved_coin=1800,
+    )
+    assert reason3 == "picked" and idx3 == 0
+
+    # 4) Guard: when donor cap is already full (surplus >= 5), owned +2 donor yields gain=0 -> MUST pick core +1!
+    reset_owned(core_a_lv=5, must_lv=5, opt_lv=3)  # surplus = 4 + 2 = 6 >= 5
+    idx4, reason4, _ = adapter.choose_potential_screen(
+        [
+            (0, main_tk.name, core_a, 5, 6, "common"),
+            (2, a2_tk.name, opt_name, 3, 5, "common"),
+        ],
+        source="enhance",
+        coins=1800,
+        initial_coin=1800,
+        refresh_count=0,
+        refresh_cost=-1,
+        reserved_coin=0,
+    )
+    assert reason4 == "picked" and idx4 == 0
