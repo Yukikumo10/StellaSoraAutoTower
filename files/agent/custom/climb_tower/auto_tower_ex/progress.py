@@ -45,6 +45,23 @@ def _evaluate_12f_checkpoint_universal(
     coins: int,
     bag_notes_verified: bool,
 ) -> tuple[bool, str, dict[str, Any]]:
+    if Universal650State.enable_ceiling_core:
+        from .ceiling_core import Pruner, build_ledger_from_runtime_state
+
+        st = Universal650State
+        orig_verified = st.bag_notes_verified
+        st.bag_notes_verified = bool(bag_notes_verified)
+        try:
+            ledger = build_ledger_from_runtime_state(
+                coins=max(0, int(coins)),
+                in_shop=True,
+                shop_type="regular",
+            )
+        finally:
+            st.bag_notes_verified = orig_verified
+        strict = (float(st.f12_min_progress_ratio) / 0.34) if st.f12_min_progress_ratio > 0 else 1.0
+        return Pruner(ledger).evaluate_12f(strictness=strict, god_roll_mode=st.god_roll_mode)
+
     core_grabs = 0
     junk_cards: list[str] = []
     forbidden_hit: list[str] = []
@@ -292,6 +309,77 @@ def _core_progress(*, suggest: bool = False, inventory: _PotentialInventory | No
             left -= moved
             if not left:
                 break
+
+    # Stage B (enable_ceiling_core): 核心已全开且补满后，将剩余 5 点改档预算从无损供体/低标备选转入高标未满备选
+    if suggest and st.enable_ceiling_core and not unopened and missing == used and (5 - used) > 0:
+        opt_marks = {
+            (t["name"], name): int(mark)
+            for t in st.decoded_preset.get("trekkers", ())
+            for name, mark in t["optionals"]
+            if not any(bad in name for bad in st.forbidden_names)
+        }
+        lv1_must_keys = {
+            (tk, name)
+            for tk, names in st.trekker_lv1_must_targets.items()
+            for name in names
+            if not any(bad in name for bad in st.forbidden_names)
+        }
+        sim_lvs = dict(levels)
+        # Apply Stage A donor deductions to sim_lvs first
+        left_a = used
+        for key in sorted(surplus, key=lambda k: st.optional_level_map.get(k[1], 0)):
+            if left_a <= 0:
+                break
+            mv = min(left_a, surplus[key])
+            sim_lvs[key] = sim_lvs.get(key, 1) - mv
+            left_a -= mv
+
+        def _donor_rank(k: tuple[str, str]) -> float:
+            if k in lv1_must_keys:
+                return 0.0
+            if k in opt_marks:
+                return 0.22 + 0.135 * max(1, min(5, opt_marks[k]))
+            return 0.05
+
+        all_opt_keys = set(opt_marks) | set(surplus) | set(gaps)
+
+        def _label_b(key: tuple[str, str]) -> str:
+            tk, name = key
+            return f"{tk}/{name}" if sum(n == name for _, n in all_opt_keys) > 1 else name
+
+        rem_b = 5 - used
+        while rem_b > 0:
+            c_donors = [
+                (_donor_rank(k), k)
+                for k, lv in sim_lvs.items()
+                if lv > 1
+                and k[1] not in st.trekker_core_targets.get(k[0], ())
+                and not any(bad in k[1] for bad in st.forbidden_names)
+            ]
+            c_recips = [
+                (0.22 + 0.135 * max(1, min(5, m)), k)
+                for k, m in opt_marks.items()
+                if 1 <= sim_lvs.get(k, 0) < 6
+            ]
+            if not c_donors or not c_recips:
+                break
+            c_donors.sort(key=lambda row: (row[0], row[1]))
+            c_recips.sort(key=lambda row: (-row[0], row[1]))
+            d_val, d_k = c_donors[0]
+            r_val, r_k = c_recips[0]
+            if d_k == r_k or r_val <= d_val + 1e-6:
+                break
+            mv = min(rem_b, sim_lvs[d_k] - 1, 6 - sim_lvs[r_k])
+            if mv <= 0:
+                break
+            sim_lvs[d_k] -= mv
+            sim_lvs[r_k] += mv
+            rem_b -= mv
+            changes[_label_b(d_k)] = changes.get(_label_b(d_k), 0) - mv
+            changes[_label_b(r_k)] = changes.get(_label_b(r_k), 0) + mv
+        changes = {k: v for k, v in changes.items() if v != 0}
+        retained = sum(sim_lvs.get(k, 0) for k in opt_marks)
+
     return CoreProgress(missing, tuple(name for _, name in unopened), movable, missing - used, changes, retained)
 
 

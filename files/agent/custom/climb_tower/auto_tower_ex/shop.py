@@ -17,6 +17,7 @@ from custom.climb_tower.climb_tower_shop.main import ShopAction
 
 from . import facade_attr, get_u650_logger
 from .abort import _evaluate_650_from_coins_u650
+from .ceiling_core import EconomyEngine, build_ledger_from_runtime_state
 from .discs import _discover_concertos_from_bag_image
 from .harmony import NOTE_COUNT_LIMIT
 from .progress import (
@@ -129,7 +130,7 @@ class Universal650ShopHandler(ShopHandler):
         }
         Universal650State.verified_note_ids = verified_keys
         Universal650State.bag_notes_verified = (
-            len(Universal650State.harmonies_spec) == 6
+            len(Universal650State.harmonies_spec) >= 3
             and bool(core_ids)
             and all(m in verified_keys for m in core_ids)
         )
@@ -182,7 +183,7 @@ class Universal650ShopHandler(ShopHandler):
                 if len(non_core_vals) >= 4 or len(parsed) >= 9:
                     Universal650State.junk_note_count = sum(non_core_vals)
                 self.bag_notes_verified = (
-                    len(Universal650State.harmonies_spec) == 6
+                    len(Universal650State.harmonies_spec) >= 3
                     and bool(core_ids) and all(m in parsed for m in core_ids)
                 )
         except Exception as exc:
@@ -193,6 +194,20 @@ class Universal650ShopHandler(ShopHandler):
         self._activate_discovered_melodies_in_context(parsed)
 
     def _should_enhance_first(self) -> bool:
+        if Universal650State.enable_ceiling_core:
+            if not State.owned_potentials or self.data.enhance_error > 0:
+                return False
+            self._sync_notes_to_state()
+            ledger = build_ledger_from_runtime_state(
+                coins=max(0, int(self.data.current_coin)),
+                in_shop=True,
+                shop_type=str(self.data.shop_type or ""),
+                shop_refresh_remaining=max(0, int(self.data.refresh_remaining)),
+            )
+            return EconomyEngine(ledger).should_enhance_before_buying(
+                int(self.data.current_enhancement_cost),
+                max(0, int(self.data.current_coin)),
+            )
         if not State.owned_potentials or self.data.total_enhancement_count <= 0 or self.data.enhance_error > 0:
             return False
         if self.data.shop_type != "regular" or Universal650State.shop_visits <= 1:
@@ -233,6 +248,21 @@ class Universal650ShopHandler(ShopHandler):
     def can_afford_refresh(self) -> bool:
         if Universal650State.shop_visits == 3 and Universal650State.f19_refresh_pending:
             return False
+        if Universal650State.enable_ceiling_core:
+            self._sync_notes_to_state()
+            ledger = build_ledger_from_runtime_state(
+                coins=max(0, int(self.data.current_coin)),
+                in_shop=True,
+                shop_type=str(self.data.shop_type or ""),
+                shop_refresh_remaining=max(0, int(self.data.refresh_remaining)),
+            )
+            return EconomyEngine(ledger).should_refresh_shop(
+                coins_now=max(0, int(self.data.current_coin)),
+                refresh_cost=int(self.data.refresh_cost),
+                refresh_remaining=max(0, int(self.data.refresh_remaining)),
+                current_enh_cost=int(self.data.current_enhancement_cost),
+                f19_refreshes_done=int(self.f19_refreshes_done),
+            )
         if _f19_hypercarry_refresh_blocked(self.data):
             logger.info(
                 f"[通用650] 19层偏主控留刷新给20层：主控未开齐且实读余次={self.data.refresh_remaining}，跳过19层刷新"
@@ -325,6 +355,29 @@ class Universal650ShopHandler(ShopHandler):
         return True
 
     def enhance_all(self):
+        if Universal650State.enable_ceiling_core:
+            while not self.interactor.context.tasker.stopping and self.data.enhance_error == 0:
+                self._sync_notes_to_state()
+                enh_cost = int(self.data.current_enhancement_cost)
+                coins_now = max(0, int(self.data.current_coin))
+                ledger = build_ledger_from_runtime_state(
+                    coins=coins_now,
+                    in_shop=True,
+                    shop_type=str(self.data.shop_type or ""),
+                    shop_refresh_remaining=0,
+                )
+                unmaxed_cnt = ledger.unmaxed_core_count + ledger.unmaxed_other_count
+                if not EconomyEngine(ledger).should_buy_enhance_step(enh_cost, coins_now):
+                    logger.info(
+                        f"[通用650] 结束商店强化：当前费用={enh_cost}币，余额={coins_now}币，未满潜能={unmaxed_cnt}张"
+                    )
+                    break
+                logger.info(
+                    f"[通用650] 执行商店强化：费用={enh_cost}币，余额={coins_now}币，未满潜能={unmaxed_cnt}张"
+                )
+                if not self._enhance():
+                    break
+            return
         # 父类收尾会重新计算次数。首店前置强化未确认时，本店不再补点。
         if self._f1_prephase_done and (self.data.enhance_error or self.interactor.context.tasker.stopping):
             return
@@ -411,9 +464,11 @@ class Universal650ShopHandler(ShopHandler):
         self._page_tier = None
         self._hc_enhanced_first_on_page = False
         Universal650State.shop_tier_locked_on_page = False
+        Universal650State.shop_refresh_remaining_last = max(0, int(self.data.refresh_remaining))
         for item in self.data.items:
             _sanitize_shop_item_price(item)
-        self._mask_unneeded_specified_drinks()
+        if not Universal650State.enable_ceiling_core:
+            self._mask_unneeded_specified_drinks()
 
     def _f1_enhance_once(self) -> bool:
         """首店每次只发一次请求。费用与余额未确认时只复读，不重发。"""
@@ -630,7 +685,57 @@ class Universal650ShopHandler(ShopHandler):
             return plan
         return None
 
+    @staticmethod
+    def _ceiling_buy_item(item, handler: "Universal650ShopHandler") -> bool:
+        ok = shop_pipeline.buy_general(item, handler)
+        if ok and "melody" in str(getattr(item, "internal_name", "") or ""):
+            mid = str(item.internal_name)
+            m_obj = handler.data.melodies.get(mid)
+            if m_obj is not None and m_obj.count >= 0:
+                Universal650State.note_counts[mid] = min(NOTE_COUNT_LIMIT, int(m_obj.count))
+            else:
+                Universal650State.note_counts[mid] = min(
+                    NOTE_COUNT_LIMIT,
+                    Universal650State.note_counts.get(mid, 0) + int(getattr(item, "quantity", 0) or 0),
+                )
+            core_set = set(Universal650State.core_note_ids)
+            Universal650State.junk_note_count = sum(
+                int(v) for k, v in Universal650State.note_counts.items() if k not in core_set
+            )
+        handler._sync_notes_to_state()
+        return ok
+
     def _buy_plan_generator(self):
+        if Universal650State.enable_ceiling_core:
+            while not self.interactor.context.tasker.stopping:
+                self._sync_notes_to_state()
+                coins_now = max(0, int(self.data.current_coin))
+                ref_rem = max(0, int(self.data.refresh_remaining))
+                ledger = build_ledger_from_runtime_state(
+                    coins=coins_now,
+                    in_shop=True,
+                    shop_type=str(self.data.shop_type or ""),
+                    shop_refresh_remaining=ref_rem,
+                )
+                best_it = EconomyEngine(ledger).select_best_shop_item(
+                    list(self.data.items),
+                    coins_now=coins_now,
+                    current_enh_cost=int(self.data.current_enhancement_cost),
+                    can_refresh_later=(ref_rem > 0),
+                    refresh_cost=max(0, int(self.data.refresh_cost)),
+                    f19_refreshes_done=int(self.f19_refreshes_done),
+                )
+                if best_it is None:
+                    return
+                plan = shop_pipeline.BuyPipeline(
+                    name=f"连续冲顶购买_G{best_it.grid_num}",
+                    sorter=lambda items: list(items),
+                    filterer=lambda _items, _data, target=best_it: target,
+                    buyer=self._ceiling_buy_item,
+                )
+                plan.target_item = best_it
+                yield plan
+            return
         # 一次只给出一笔购买。购买改变库存、毕业状态及刷新资格后重算。
         while not self.interactor.context.tasker.stopping:
             self._mask_unneeded_specified_drinks()
@@ -642,10 +747,11 @@ class Universal650ShopHandler(ShopHandler):
 
     def execute_buy_plan(self):
         st = Universal650State
-        if st.enable_donor_stop_loss and self.data.shop_type == "final":
+        if not st.enable_ceiling_core and st.enable_donor_stop_loss and self.data.shop_type == "final":
             st.donor_shop_context = self.data
         try:
-            self._run_f1_hypercarry_prephase()
+            if not st.enable_ceiling_core:
+                self._run_f1_hypercarry_prephase()
             super().execute_buy_plan()
         finally:
             st.donor_shop_context = None

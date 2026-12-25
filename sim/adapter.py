@@ -1666,6 +1666,7 @@ def simulation_runtime_guard() -> Iterator[None]:
 class PolicyOverrides:
     """Knobs exposed for CRN ablation experiments and GUI Simulator Lab."""
 
+    enable_ceiling_core: bool = True
     enable_650_abort: bool = True
     enable_12f_abort: bool = True
     god_roll_mode: bool = True
@@ -1685,8 +1686,8 @@ class PolicyOverrides:
     f12_min_progress_ratio: float | None = None
     f19_refresh_min_net_coins: int = 1550
     f19_max_refreshes: int = 1
-    max_refresh_general: int = 5
-    max_refresh_specified_drink: int = 3
+    max_refresh_general: int = 8
+    max_refresh_specified_drink: int = 6
     ocr_miss_rate: float = 0.0
     hc_switches: tuple[tuple[str, Any], ...] = ()
 
@@ -1908,6 +1909,7 @@ class ProductionPolicyAdapter:
             donor_effective_cap=overrides.donor_effective_cap,
             enable_whitelist_sealing=overrides.enable_whitelist_sealing,
             enable_9k_note_cap=overrides.enable_9k_note_cap,
+            enable_ceiling_core=overrides.enable_ceiling_core,
         )
         st.generated_priority_list = list(team.priority_list)
         st.max_refresh_general = int(overrides.max_refresh_general)
@@ -1952,7 +1954,7 @@ class ProductionPolicyAdapter:
         if verified:
             st.verified_note_ids = {k for k, _ in self._preset.ALL_MELODY_CN_NAMES}
             st.bag_notes_verified = (
-                len(st.harmonies_spec) == 6
+                len(st.harmonies_spec) >= 3
                 and bool(st.core_note_ids)
                 and all(m in st.verified_note_ids for m in st.core_note_ids)
             )
@@ -1997,10 +1999,11 @@ class ProductionPolicyAdapter:
         else:
             max_ref = st.max_refresh_general
 
+        eff_reserved_coin = 0 if st.enable_ceiling_core else reserved_coin
         params = self._PotParams(
             potential_source=source,
             max_refresh_count=max_ref,
-            reserved_coin=reserved_coin,
+            reserved_coin=eff_reserved_coin,
             priority_list=st.generated_priority_list,
             handler="json",
             environment="tower_8",
@@ -2036,6 +2039,20 @@ class ProductionPolicyAdapter:
         pctx.potentials = pots
 
         handler = self._pot_h.Universal650PriorityHandler(None, pctx)
+        if st.enable_ceiling_core:
+            pick = handler.choose_potential()
+            if pick is None and pctx.refreshable and refresh_cost > 0 and (coins - refresh_cost) >= eff_reserved_coin:
+                return None, "refresh", parsed_cache or []
+            if pick is None:
+                pick = handler.choose_fallback_potential()
+            if pick is None:
+                return 0 if offers else None, "empty_fallback", parsed_cache or []
+            si, true_tk, true_nm, _ol, _nl, _rar = offers[pick.index]
+            pick.name = true_nm
+            pick.trekker = self._Trekker(index=si, image=None, name=true_tk, is_main=(si == 0))
+            handler.cache_potential_data(pick)
+            return pick.index, "picked", parsed_cache or []
+
         if parsed_cache is None:
             parsed_cache = handler._parse_priority_raw_list(st.generated_priority_list, self._State.owned_potentials)
         pctx.parsed_priority_list = parsed_cache
@@ -2046,7 +2063,7 @@ class ProductionPolicyAdapter:
             pick = handler.best_potential
 
             # If handler declined and we can still afford to refresh, signal refresh
-            if pick is None and pctx.refreshable and refresh_cost > 0 and (coins - refresh_cost) >= reserved_coin:
+            if pick is None and pctx.refreshable and refresh_cost > 0 and (coins - refresh_cost) >= eff_reserved_coin:
                 return None, "refresh", parsed_cache
 
             if pick is None:
@@ -2322,6 +2339,12 @@ class ProductionPolicyAdapter:
                 + cur_reg * 60
                 + 6 * 180
             )
+        if st.enable_ceiling_core:
+            return self._state._plan_note_edit(
+                note_counts,
+                self._team.harmonies_spec,
+                base_score_no_h=base_score_no_h,
+            )
         return self._harmony._plan_note_edit(
             note_counts,
             self._team.harmonies_spec,
@@ -2349,7 +2372,7 @@ class ProductionPolicyAdapter:
                 if p.level > 0:
                     pinks += 1
                 continue
-            if p.level > 0 and p.trekker and p.trekker.name:
+            if p.level > 0 and p.trekker is not None and p.trekker.name:
                 key = (p.trekker.name, p.name)
                 levels[key] = max(levels.get(key, 0), min(6, int(p.level)))
         return levels, pinks

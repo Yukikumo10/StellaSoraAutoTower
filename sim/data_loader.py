@@ -205,6 +205,7 @@ class SimTrekkerSpec:
     kind_cap: int
     rare_normals: frozenset[str] = field(default_factory=frozenset)
     dps_weights: dict[str, float] = field(default_factory=dict)
+    opt_weights: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -233,6 +234,10 @@ class SimTeamSpec:
     total_lv1_must_targets: int
     explicit_disc_ids: tuple[int, ...] = ()
     has_explicit_discs: bool = True
+    assist_disc_ids: tuple[int, ...] = ()
+    has_explicit_assist_discs: bool = False
+    disc_lv90_atks: tuple[int, ...] = ()
+    harmony_weights: tuple[int, ...] = ()
 
     @property
     def active_melody_pool(self) -> tuple[str, ...]:
@@ -333,6 +338,95 @@ def compute_dps_proxy(
     return round(100.0 * atk_mult * pot_mult * pink_mult * harmony_mult * note_mult * forbidden_penalty, 3)
 
 
+def compute_harmony_levels(
+    team: SimTeamSpec,
+    note_counts: dict[str, int],
+) -> tuple[int, ...]:
+    """Evaluate exact reached level (0..5) for each harmony in ``team.harmonies_spec``."""
+    out: list[int] = []
+    for _, lv_rows in team.harmonies_spec:
+        reached = 0
+        for lv, need in lv_rows:
+            if all(int(note_counts.get(m, 0)) >= int(req) for m, req in need.items()):
+                if int(lv) > reached:
+                    reached = int(lv)
+        out.append(reached)
+    return tuple(out)
+
+
+def compute_ceiling_dps_index(
+    team: SimTeamSpec,
+    owned_levels: dict[tuple[str, str], int],
+    pink_core_count: int,
+    note_counts: dict[str, int],
+    build_score: int,
+) -> float:
+    """Full-white-stat continuous ceiling DPS index (no 0.08 optional cap, tiered harmonies).
+
+    - Uses realistic full account white ATK (~16,500: char + 3 main + 3 assist discs + affinity + emblem)
+      so Lv.30->31 (+595 ATK) equals its true ~+3.1% diluted gain and Lv.32+ continues scaling.
+    - Scales harmonies by ``lv90_atk`` tier (981 limited >> 932 standard > 883 free > 654 4-star).
+    - Rewards retained optional potential levels continuously (no artificial 8% ceiling cap).
+    """
+    _, rank_atk = lookup_build_rank(build_score)
+    full_white_atk = 16500.0
+    atk_mult = (full_white_atk + float(rank_atk)) / (full_white_atk + 3136.0)
+
+    max_weight_sum = 0.0
+    cur_weight_sum = 0.0
+    opt_bonus_val = 0.0
+    forbidden_penalty = 1.0
+
+    for tk in team.trekkers:
+        lv6_set = set(tk.lv6_cores)
+        must1_set = set(tk.lv1_must_have)
+        for nm in tk.lv6_cores:
+            w = tk.dps_weights.get(nm, 1.0)
+            max_weight_sum += w
+            lv = min(6, max(0, int(owned_levels.get((tk.name, nm), 0))))
+            if lv > 0:
+                cur_weight_sum += w * (0.30 + 0.70 * (lv / 6.0))
+        for nm in tk.lv1_must_have:
+            w = tk.dps_weights.get(nm, 0.85)
+            max_weight_sum += w
+            if owned_levels.get((tk.name, nm), 0) >= 1:
+                cur_weight_sum += w
+        for (owner, nm), lv in owned_levels.items():
+            if owner != tk.name or lv <= 0:
+                continue
+            if any(bad in nm for bad in team.forbidden):
+                forbidden_penalty *= 0.88
+            elif nm not in lv6_set and nm not in must1_set:
+                ow = tk.opt_weights.get(nm, 0.0)
+                if ow > 0.0:
+                    lv_clamped = min(6, lv)
+                    # Unlock gives immediate jump + continuous scaling to Lv.6 (uncapped)
+                    opt_bonus_val += ow * (0.010 + 0.0085 * lv_clamped)
+                else:
+                    opt_bonus_val += 0.0012 * min(6, lv)
+
+    core_ratio = (cur_weight_sum / max_weight_sum) if max_weight_sum > 0 else 1.0
+    pot_mult = (0.35 + 0.65 * core_ratio) * (1.0 + opt_bonus_val)
+    pink_mult = 0.82 + 0.03 * min(6, max(0, pink_core_count))
+
+    # Tiered harmony value: 981(3)->0.028/lv, 932(2)->0.017/lv, 883(1)->0.0075/lv, 654(0)->0.003/lv
+    tier_gain_map = {3: 0.028, 2: 0.017, 1: 0.0075, 0: 0.003}
+    h_levels = compute_harmony_levels(team, note_counts)
+    h_weights = team.harmony_weights if len(team.harmony_weights) == len(h_levels) else (1,) * len(h_levels)
+    h_gain = 0.0
+    for lv, hw in zip(h_levels, h_weights):
+        if lv > 0:
+            per_lv = tier_gain_map.get(int(hw), 0.0075)
+            # 0->1 unlock carries ~1.25x step; Lv.2..5 each carry 1.0x per_lv
+            h_gain += per_lv * (1.25 + max(0, lv - 1))
+    harmony_mult = (1.0 + h_gain) / (1.0 + 6.0 * 0.028 * 3.25)
+
+    core_note_sum = sum(min(99, max(0, note_counts.get(m, 0))) for m in team.core_note_ids)
+    note_mult = (1.0 + 0.0008 * core_note_sum) / (1.0 + 0.0008 * 180.0)
+
+    return round(100.0 * atk_mult * pot_mult * pink_mult * harmony_mult * note_mult * forbidden_penalty, 3)
+
+
 def _optional_cn_potential_rarity_map(cn_archive_path: Path | None) -> dict[str, int]:
     """Optionally load CN Item.json rarity (1=rare, 2=common) by potential name if archive exists."""
     if cn_archive_path is None:
@@ -410,7 +504,11 @@ def load_team_from_share_code(
     3 Main Discs + 6 Harmony specs, core note frequencies, and DPS weights.
     """
     bootstrap_auto_tower_ex()
-    from custom.climb_tower.auto_tower_ex.discs import _build_harmonies_spec_from_disc_ids
+    from custom.climb_tower.auto_tower_ex.discs import (
+        _build_harmonies_spec_from_disc_ids,
+        _infer_harmony_weights,
+        _load_merged_disc_rules,
+    )
     from custom.climb_tower.auto_tower_ex.preset import (
         build_priority_list_from_decoded,
         decode_share_code,
@@ -429,6 +527,7 @@ def load_team_from_share_code(
 
     # Resolve 3 Main Discs & 6 Harmony specs (59B disc IDs or element-matched defaults)
     raw_disc_ids = tuple(int(d) for d in (decoded.get("main_disc_ids") or []) if int(d) > 0)
+    raw_assist_ids = tuple(int(d) for d in (decoded.get("assist_disc_ids") or []) if int(d) > 0)
     disc_ids = list(raw_disc_ids)
     if len(disc_ids) < 3:
         defaults = DEFAULT_ELEMENT_DISCS.get(decoded["element"], DEFAULT_ELEMENT_DISCS["水"])
@@ -438,6 +537,9 @@ def load_team_from_share_code(
             if len(disc_ids) == 3:
                 break
     disc_names, harmonies_spec = _build_harmonies_spec_from_disc_ids(disc_ids, lang=lang)
+    disc_by_id, _, _ = _load_merged_disc_rules()
+    disc_lv90_atks = tuple(int((disc_by_id.get(int(did)) or {}).get("lv90_atk", 0) or 0) for did in disc_ids)
+    harmony_weights = tuple(_infer_harmony_weights(disc_names, harmonies_spec, disc_ids=disc_ids))
 
     # Compute core_note_ids & core_note_freq identically to Universal650State.set_discovered_concertos
     freq: dict[str, int] = {}
@@ -474,19 +576,12 @@ def load_team_from_share_code(
         opts = tuple((nm, int(lv)) for nm, lv in t["optionals"] if nm not in forb_set)
         t0_set = set(t0)
 
-        # Build per-potential DPS weights (Main > Assist, T0 > T1, CN Rare > Common)
-        weights: dict[str, float] = {}
-        role_factor = 1.45 if is_main else 1.00
-        for nm in lv6:
-            tier_factor = 1.25 if (decoded.get("has_lv6_tier_split") and nm in t0_set) else 1.00
-            rarity_factor = 1.15 if rarity_map.get(nm) == 1 else 1.00
-            weights[nm] = round(role_factor * tier_factor * rarity_factor, 4)
-        for nm in must1:
-            weights[nm] = round(role_factor * 0.90, 4)
-
         # Official CN CharPotential invariant: 3 Rare (Rarity=1 in indices 0..8) + 9 Normal (6 role + 3 common 9..11)
         all_norms = tuple(t["all_normals"])
-        if rarity_map:
+        cat_rares = [nm for nm in (t.get("rare_normals") or ()) if nm in all_norms[:9]]
+        if len(cat_rares) == 3:
+            rare_set = frozenset(cat_rares)
+        elif rarity_map:
             rare_set = frozenset(nm for nm in all_norms[:9] if rarity_map.get(nm) == 1)
             if not rare_set and len(all_norms) >= 7:
                 rare_set = frozenset((all_norms[0], all_norms[3], all_norms[6]))
@@ -494,6 +589,24 @@ def load_team_from_share_code(
             rare_set = frozenset((all_norms[0], all_norms[3], all_norms[6]))
         else:
             rare_set = frozenset(all_norms[:3])
+
+        # Build per-potential DPS weights (Main > Assist, T0 > T1, CN Rare > Common)
+        weights: dict[str, float] = {}
+        opt_weights: dict[str, float] = {}
+        heart_set = set(t.get("heart_marked") or ())
+        role_factor = 1.45 if is_main else 1.00
+        for nm in lv6:
+            tier_factor = 1.25 if (decoded.get("has_lv6_tier_split") and nm in t0_set) else 1.00
+            rarity_factor = 1.15 if (nm in rare_set or rarity_map.get(nm) == 1) else 1.00
+            weights[nm] = round(role_factor * tier_factor * rarity_factor, 4)
+        for nm in must1:
+            weights[nm] = round(role_factor * 0.90, 4)
+        for nm, mark_lv in opts:
+            # Smooth monotonic optional value over user mark 1..5 (no hard 4~5 step)
+            mark_factor = 0.22 + 0.08 * max(1, min(5, int(mark_lv)))
+            heart_bonus = 1.08 if nm in heart_set else 1.00
+            rar_bonus = 1.06 if (nm in rare_set or rarity_map.get(nm) == 1) else 1.00
+            opt_weights[nm] = round(role_factor * mark_factor * heart_bonus * rar_bonus, 4)
 
         sim_trekkers.append(
             SimTrekkerSpec(
@@ -515,6 +628,7 @@ def load_team_from_share_code(
                 kind_cap=6 if is_main else 5,
                 rare_normals=rare_set,
                 dps_weights=weights,
+                opt_weights=opt_weights,
             )
         )
 
@@ -522,7 +636,26 @@ def load_team_from_share_code(
     shape = (m, a, b)
     is_hc_full = m >= 7
     is_hc_light = (m == 6) and (m >= 2 * (a + b))
-    starting_notes = _build_default_starting_notes(master_note, tuple(ordered_notes), freq)
+    default_starting_notes = _build_default_starting_notes(master_note, tuple(ordered_notes), freq)
+    matched_assist_notes: list[dict[str, int]] = []
+    for adid in raw_assist_ids[:3]:
+        ad = disc_by_id.get(int(adid)) or {}
+        an = ad.get("assist_notes")
+        if isinstance(an, dict) and an:
+            matched_assist_notes.append({str(mk): int(mv) for mk, mv in an.items() if int(mv) > 0})
+    if matched_assist_notes:
+        starting_notes: dict[str, int] = {}
+        for an in matched_assist_notes:
+            for mk, mv in an.items():
+                starting_notes[mk] = starting_notes.get(mk, 0) + int(mv)
+        if len(matched_assist_notes) < 3:
+            fill_ratio = (3 - len(matched_assist_notes)) / 3.0
+            for mk, mv in default_starting_notes.items():
+                add_v = int(round(mv * fill_ratio))
+                if add_v > 0:
+                    starting_notes[mk] = starting_notes.get(mk, 0) + add_v
+    else:
+        starting_notes = default_starting_notes
     display_name = name or preset_label or f"{decoded['element']}队 ({'/'.join(t.name for t in sim_trekkers)} {m}/{a}/{b})"
 
     return SimTeamSpec(
@@ -550,4 +683,8 @@ def load_team_from_share_code(
         total_lv1_must_targets=sum(len(t.lv1_must_have) for t in sim_trekkers),
         explicit_disc_ids=raw_disc_ids,
         has_explicit_discs=(len(raw_disc_ids) >= 3),
+        assist_disc_ids=raw_assist_ids,
+        has_explicit_assist_discs=(len(matched_assist_notes) >= 3),
+        disc_lv90_atks=disc_lv90_atks,
+        harmony_weights=harmony_weights,
     )

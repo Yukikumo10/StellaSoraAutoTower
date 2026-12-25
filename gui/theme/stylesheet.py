@@ -415,7 +415,7 @@ QPushButton#ChipButton {{
     border: 1px solid {t.border};
     border-radius: 9px;
     padding: 3px 11px;
-    min-height: 20px;
+    min-height: 22px;
     font-size: 12px;
     font-weight: 500;
 }}
@@ -431,6 +431,16 @@ QPushButton#ChipButton:checked {{
     color: {t.gold};
     border: 1px solid {t.primary};
     font-weight: 600;
+}}
+
+QPushButton#ChipButton:pressed {{
+    background-color: {secondary_pressed_bg};
+}}
+
+QPushButton#ChipButton:disabled {{
+    background-color: transparent;
+    color: {disabled_text};
+    border-color: {divider_color};
 }}
 
 QPushButton#AddChipButton {{
@@ -525,6 +535,11 @@ QLineEdit {{
 
 QLineEdit:focus {{
     border: 1px solid {input_focus_border};
+}}
+
+QLineEdit#CompactSearchInput {{
+    padding: 3px 10px;
+    font-size: 12px;
 }}
 
 QComboBox {{

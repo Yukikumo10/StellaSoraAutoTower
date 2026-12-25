@@ -39,8 +39,10 @@ REQUIRED_REL_FILES: tuple[str, ...] = (
     "bin/Disc.json",
     "bin/Attribute.json",
     "bin/SecondarySkill.json",
+    "bin/SubNoteSkillPromoteGroup.json",
     "bin/Character.json",
     "bin/CharPotential.json",
+    "bin/Item.json",
     "language/zh_CN/Item.json",
     "language/zh_CN/Character.json",
     "language/zh_CN/SecondarySkill.json",
@@ -159,6 +161,7 @@ def _build_disc_data(
     item_zh: dict[str, Any],
     sec_zh: dict[str, Any],
     attr_bin: dict[str, Any] | None = None,
+    sp_bin: dict[str, Any] | None = None,
     i18n_tables: dict[str, dict[str, dict[str, Any]]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]]]:
     sec_by_group: dict[int, list[dict[str, Any]]] = {}
@@ -172,6 +175,24 @@ def _build_disc_data(
         for row in attr_bin.values():
             if row.get("lvl") == 90 and row.get("GroupId") is not None:
                 abg_lv90_atk[int(row["GroupId"])] = int(row.get("Atk", 0) or 0)
+
+    max_assist_notes: dict[int, tuple[int, dict[str, int]]] = {}
+    if sp_bin:
+        for row in sp_bin.values():
+            gid = row.get("GroupId")
+            if gid is None:
+                continue
+            gid_int = int(gid)
+            ph = int(row.get("Phase", 0) or 0)
+            prev = max_assist_notes.get(gid_int)
+            if prev is None or ph > prev[0]:
+                raw_notes = json.loads(row.get("SubNoteSkills") or "{}")
+                parsed_notes = {
+                    NOTE_ID_TO_MELODY[int(k)]: int(v)
+                    for k, v in raw_notes.items()
+                    if int(k) in NOTE_ID_TO_MELODY and int(v) > 0
+                }
+                max_assist_notes[gid_int] = (ph, parsed_notes)
 
     i18n_tables = i18n_tables or {}
     discs: list[dict[str, Any]] = []
@@ -196,9 +217,16 @@ def _build_disc_data(
             if lnm:
                 names_map[lang] = lnm
         disc_entry: dict[str, Any] = {"id": did, "name_zh": nm, "secondary_group_ids": gids}
+        eet_val = int(d.get("EET", 0) or 0)
+        if eet_val > 0:
+            disc_entry["eet"] = eet_val
         lv90_atk = abg_lv90_atk.get(int(d.get("AttrBaseGroupId", 0) or 0), 0)
         if lv90_atk > 0:
             disc_entry["lv90_atk"] = lv90_atk
+        sng_id = int(d.get("SubNoteSkillGroupId", 0) or 0)
+        assist_notes = max_assist_notes.get(sng_id, (0, {}))[1]
+        if assist_notes:
+            disc_entry["assist_notes"] = assist_notes
         if len(names_map) > 1:
             disc_entry["names"] = names_map
         discs.append(disc_entry)
@@ -284,6 +312,7 @@ def _update_trekker_catalog(
     all_discs: list[dict[str, Any]],
     concerto_groups: dict[str, list[dict[str, Any]]],
     concerto_names: dict[str, dict[str, Any]],
+    item_bin: dict[str, Any] | None = None,
     i18n_tables: dict[str, dict[str, dict[str, Any]]] | None = None,
 ) -> tuple[list[tuple[int, str, str]], int, int]:
     if tcat_path.exists():
@@ -292,6 +321,11 @@ def _update_trekker_catalog(
         tcat = {"version": "cn", "trekkers": {}}
 
     i18n_tables = i18n_tables or {}
+    prev_disc_cat = tcat.get("disc_catalog") or {}
+    prev_disc_by_id = {
+        int(d["id"]): d for d in (prev_disc_cat.get("discs") or []) if d.get("id") is not None
+    }
+    prev_cn_names = prev_disc_cat.get("concerto_names") or {}
     trekkers = tcat.setdefault("trekkers", {})
     added_chars: list[tuple[int, str, str]] = []
 
@@ -337,7 +371,21 @@ def _update_trekker_catalog(
             }
 
         is_new = cid_str not in trekkers
-        existing_i18n = (trekkers.get(cid_str) or {}).get("i18n") if not is_new else None
+        prev_t = (trekkers.get(cid_str) or {}) if not is_new else {}
+        existing_i18n = prev_t.get("i18n") if not is_new else None
+        if item_bin:
+            m_rare_idx = [
+                i for i, p in enumerate(m_norm_ids)
+                if int((item_bin.get(str(p)) or {}).get("Rarity", 0) or 0) == 1
+            ]
+            a_rare_idx = [
+                i for i, p in enumerate(a_norm_ids)
+                if int((item_bin.get(str(p)) or {}).get("Rarity", 0) or 0) == 1
+            ]
+        else:
+            m_rare_idx = list(prev_t.get("master_rare_idx") or [])
+            a_rare_idx = list(prev_t.get("assist_rare_idx") or [])
+
         entry_t: dict[str, Any] = {
             "id": cid,
             "name": nm,
@@ -349,6 +397,10 @@ def _update_trekker_catalog(
             "master_normals": m_norms,
             "assist_normals": a_norms,
         }
+        if m_rare_idx:
+            entry_t["master_rare_idx"] = m_rare_idx
+        if a_rare_idx:
+            entry_t["assist_rare_idx"] = a_rare_idx
         if i18n_block:
             entry_t["i18n"] = i18n_block
         elif existing_i18n:
@@ -357,12 +409,36 @@ def _update_trekker_catalog(
         if is_new:
             added_chars.append((cid, nm, elem))
 
-    sec_discs = [d for d in all_discs if d.get("secondary_group_ids")]
+    sec_discs: list[dict[str, Any]] = []
+    for d in all_discs:
+        if not d.get("secondary_group_ids"):
+            continue
+        d_out = dict(d)
+        prev_d = prev_disc_by_id.get(int(d["id"])) or {}
+        if "names" not in d_out and prev_d.get("names"):
+            merged_names = dict(prev_d["names"])
+            merged_names["cn"] = d_out["name_zh"]
+            d_out["names"] = merged_names
+        for opt_k in ("eet", "lv90_atk", "assist_notes"):
+            if opt_k not in d_out and prev_d.get(opt_k) is not None:
+                d_out[opt_k] = prev_d[opt_k]
+        sec_discs.append(d_out)
+
+    merged_cn_names: dict[str, dict[str, Any]] = {}
+    for gid_s, c_obj in concerto_names.items():
+        c_out = dict(c_obj)
+        prev_c = prev_cn_names.get(gid_s) or {}
+        if "names" not in c_out and isinstance(prev_c, dict) and prev_c.get("names"):
+            m_cn = dict(prev_c["names"])
+            m_cn["cn"] = c_out["name_zh"]
+            c_out["names"] = m_cn
+        merged_cn_names[gid_s] = c_out
+
     tcat["version"] = f"cn_sync_{datetime.now().strftime('%Y%m%d')}"
     tcat["disc_catalog"] = {
         "discs": sec_discs,
         "concerto_groups": concerto_groups,
-        "concerto_names": concerto_names,
+        "concerto_names": merged_cn_names,
     }
     tcat_path.parent.mkdir(parents=True, exist_ok=True)
     tcat_path.write_text(json.dumps(tcat, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
@@ -380,8 +456,16 @@ def main() -> None:
     args = ap.parse_args()
 
     target = Path(args.target).resolve()
-    if not (target / "interface.json").exists():
-        raise SystemExit(f"[错误] 目标目录下未找到 interface.json: {target}")
+    standalone_tcat = target / "files" / "agent" / "agent_config" / "tower8_trekker_catalog.json"
+    legacy_tcat = target / "agent" / "agent_config" / "tower8_trekker_catalog.json"
+    if standalone_tcat.parent.exists():
+        tcat_path = standalone_tcat
+        nr_path = target / "vendor" / "maastellasora_ct" / "custom" / "climb_tower_neural" / "data" / "note_rules.json"
+    elif (target / "interface.json").exists():
+        tcat_path = legacy_tcat
+        nr_path = target / "agent" / "custom" / "climb_tower_neural" / "data" / "note_rules.json"
+    else:
+        raise SystemExit(f"[错误] 目标目录下未找到 SuperVita files/agent 或 MaaStellaSora interface.json: {target}")
 
     local_cn = Path(args.local_cn).resolve() if args.local_cn else None
     local_i18n = Path(args.local_i18n).resolve() if args.local_i18n else None
@@ -396,10 +480,10 @@ def main() -> None:
         tables["language/zh_CN/Item.json"],
         tables["language/zh_CN/SecondarySkill.json"],
         attr_bin=tables.get("bin/Attribute.json"),
+        sp_bin=tables.get("bin/SubNoteSkillPromoteGroup.json"),
         i18n_tables=i18n_tables,
     )
 
-    tcat_path = target / "agent" / "agent_config" / "tower8_trekker_catalog.json"
     added_chars, total_chars, total_sec_discs = _update_trekker_catalog(
         tcat_path,
         tables["bin/Character.json"],
@@ -409,6 +493,7 @@ def main() -> None:
         all_discs,
         concerto_groups,
         concerto_names,
+        item_bin=tables.get("bin/Item.json"),
         i18n_tables=i18n_tables,
     )
     i18n_str = "/".join(["cn"] + sorted(i18n_tables.keys()))
@@ -418,7 +503,6 @@ def main() -> None:
     else:
         print("  旅人列表已是最新（无新增）。")
 
-    nr_path = target / "agent" / "custom" / "climb_tower_neural" / "data" / "note_rules.json"
     if not args.skip_note_rules and nr_path.exists():
         added_discs = _update_note_rules(nr_path, all_discs, concerto_groups, concerto_names)
         if added_discs:

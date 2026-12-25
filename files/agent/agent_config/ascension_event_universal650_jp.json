@@ -27,6 +27,13 @@
     ]
   },
   {
+    "description": "【1.5 連続天井イベントソルバー】連続天井コア有効時に終盤%DPS上振れ期待値で一括判定し、無効時は下位ルールへ透過",
+    "custom": "u650_ceiling_choose_event",
+    "consequences": [
+      ".+"
+    ]
+  },
+  {
     "description": "【2 無料素質】コストなしで素質獲得（E127支援卒業時は無料音符へ譲歩）",
     "custom": "u650_pick_free_potential",
     "consequences": [

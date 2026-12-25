@@ -47,6 +47,12 @@ def _load_merged_disc_rules() -> tuple[dict[int, dict[str, Any]], dict[str, Any]
                         merged_d["names"] = dict(d["names"])
                     if d.get("lv90_atk") is not None:
                         merged_d["lv90_atk"] = int(d["lv90_atk"])
+                    if d.get("eet") is not None:
+                        merged_d["eet"] = int(d["eet"])
+                    if d.get("assist_notes"):
+                        merged_d["assist_notes"] = {
+                            str(mk): int(mv) for mk, mv in d["assist_notes"].items()
+                        }
                     disc_by_id[did] = merged_d
         for k, v in (overlay.get("concerto_groups") or {}).items():
             cg_map.setdefault(str(k), v)

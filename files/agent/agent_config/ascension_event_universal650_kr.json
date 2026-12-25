@@ -27,6 +27,13 @@
     ]
   },
   {
+    "description": "【1.5 연속 천장 이벤트 솔버】연속 천장 코어 활성화 시 종반 %DPS 상위 분위 기대값으로 통합 평가",
+    "custom": "u650_ceiling_choose_event",
+    "consequences": [
+      ".+"
+    ]
+  },
+  {
     "description": "【2 무료 잠재력】E127 지원 졸업 시 무료 음표 양보",
     "custom": "u650_pick_free_potential",
     "consequences": [

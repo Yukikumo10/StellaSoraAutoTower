@@ -68,6 +68,7 @@ EXPECTED_CUSTOM_RECOGNITIONS = {
 }
 
 EXPECTED_EVENT_CUSTOM_RULES = {
+    "u650_ceiling_choose_event",
     "u650_track_650_gamble",
     "u650_pick_event102_potential",
     "u650_pick_lowest_core_note",
@@ -202,6 +203,8 @@ def test_run_config_and_pipeline_override():
     assert override["星塔_循环用节点_agent"]["attach"]["loop_count"] == 3
     assert override["星塔_循环用节点_agent"]["attach"]["min_potential_count"] == 25
     assert override["星塔_循环用节点_agent"]["attach"]["min_record_level"] == 31
+    assert override["星塔_节点_选择潜能_agent"]["attach"]["max_refresh_count"] == 8
+    assert override["星塔_节点_选择潜能_agent"]["attach"]["reserved_coin"] == 0
 
 
 def test_state_bridge_snapshot_schema_and_live_updates():
@@ -351,3 +354,248 @@ def test_sync_upstream_safety_guards():
         sync_upstream._assert_safe_rel("climb_tower/climb_tower_water650.json")
     with pytest.raises(ValueError):
         sync_upstream._assert_safe_rel("climb_tower/climb_tower_vita.json")
+
+
+def test_ceiling_core_pink_core_filters_wrong_stream_and_preserves_reliability(monkeypatch):
+    setup_standalone_paths(PROJECT_ROOT)
+    from custom.climb_tower.auto_tower_ex.ceiling_core import (
+        build_ledger_from_runtime_state,
+        build_screen_offers,
+    )
+    from custom.climb_tower.auto_tower_ex.potential_handler import Universal650PriorityHandler
+    from custom.climb_tower.auto_tower_ex.preset import decode_share_code
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
+    from custom.climb_tower.climb_tower_potential.context import (
+        DEFAULT_POTENTIAL_LAYOUTS,
+        Parameters,
+        Potential,
+        PotentialContext,
+        PotentialLayout,
+    )
+    from custom.climb_tower.climb_tower_potential.state import State
+
+    monkeypatch.setattr(Universal650State, "save_checkpoint", classmethod(lambda cls: True))
+
+    fire_code = "AAAAcgAAAHkAAAB+MAbA7ADNsAMAAMwGGAGBtwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADFG44glEA="
+    decoded = decode_share_code(fire_code, lang="cn")
+    State.reset()
+    Universal650State.reset_session(decoded_preset=decoded, forbidden_names=set(), enable_ceiling_core=True)
+
+    def _make_handler(names: list[str]) -> Universal650PriorityHandler:
+        params = Parameters(
+            potential_source="default",
+            max_refresh_count=8,
+            reserved_coin=0,
+            priority_list=[],
+            handler="json",
+            environment="default",
+            threshold_coef_str="1.0",
+            threshold_decay_str="0.8",
+            last_consequence="",
+            lang="cn",
+        )
+        data = PotentialContext(params=params, core_potential=True, potential_rarities=["core"] * len(names))
+        layouts = [PotentialLayout(**l) for l in DEFAULT_POTENTIAL_LAYOUTS[len(names)]]
+        pots = []
+        for idx, nm in enumerate(names):
+            p = Potential(layout=layouts[idx], index=idx, rarity="core", name=nm, old_level=0, new_level=1)
+            pots.append(p)
+        data.potentials = pots
+        return Universal650PriorityHandler(None, data)
+
+    # 1. Exact live repro: wrong-stream pink cores at slots 0 & 2, preset pink core at slot 1
+    handler = _make_handler(["飞火连携", "轮转不息", "绯红交错"])
+    chosen = handler.choose_potential()
+    assert chosen is not None
+    assert chosen.index == 1
+    assert chosen.name == "轮转不息"
+    assert chosen.trekker.name == "枫"
+    assert chosen.in_preset is True
+
+    # Caching the chosen preset pink core must keep potentials_reliable=True
+    handler.cache_potential_data(chosen)
+    assert Universal650State.potentials_reliable is True
+    assert State.owned_potentials.find("轮转不息", mode="EXACT", trekker_name="枫", core=True) is not None
+
+    # 2. Owned preset pink core at slot 0 vs unowned preset pink core at slot 1 vs wrong-stream at slot 2
+    handler2 = _make_handler(["轮转不息", "回旋激荡", "飞火连携"])
+    chosen2 = handler2.choose_potential()
+    assert chosen2 is not None
+    assert chosen2.index == 1
+    assert chosen2.name == "回旋激荡"
+    assert chosen2.trekker.name == "枫"
+
+    # 3. OCR truncated or noisy preset pink core at slot 2 still beats wrong-stream pink cores at slots 0 & 1
+    State.reset()
+    Universal650State.reset_session(decoded_preset=decoded, forbidden_names=set(), enable_ceiling_core=True)
+    for noisy_name in ("转不息", "一轮转不息"):
+        h_ocr = _make_handler(["飞火连携", "绯红交错", noisy_name])
+        picked_ocr = h_ocr.choose_potential()
+        assert picked_ocr is not None
+        assert picked_ocr.index == 2
+        assert picked_ocr.name == "轮转不息"
+        assert picked_ocr.trekker.name == "枫"
+
+    # 4. Direct CeilingLedger.classify_card & PotentialEngine.choose_on_screen must never score wrong-stream pink as "pink"
+    ledger = build_ledger_from_runtime_state(coins=500, in_shop=False)
+    r_bad, k_bad = ledger.classify_card("", "飞火连携", is_core_pink=True)
+    assert r_bad is None and k_bad == "junk"
+    r_ok, k_ok = ledger.classify_card("", "轮转不息", is_core_pink=True)
+    assert r_ok is not None and r_ok.name == "枫" and k_ok == "pink"
+
+    h_eng = _make_handler(["飞火连携", "轮转不息", "绯红交错"])
+    offers = build_screen_offers(ledger, list(h_eng.data.potentials), is_core_screen=True)
+    picked_off, score, reason = ledger.pot_engine.choose_on_screen(
+        offers,
+        source="default",
+        can_refresh=False,
+        refresh_cost=-1,
+        coins_now=500,
+    )
+    assert picked_off is not None
+    assert picked_off.index == 1
+    assert picked_off.name == "轮转不息"
+    assert picked_off.kind == "pink"
+    assert score == 50.0
+    assert reason == "粉核必拿"
+
+
+def test_build_ledger_reads_owned_potentials_with_negative_trekker_index():
+    """Live JSON-mode OwnedPotential objects carry Trekker(index=-1), whose __bool__ is False.
+
+    Verify build_ledger_from_runtime_state still loads every owned regular potential so
+    F5/F12/F19/F20 enhance_all() and 12F Pruner never see an empty inventory.
+    """
+    setup_standalone_paths(PROJECT_ROOT)
+    import numpy as np
+
+    from custom.climb_tower.auto_tower_ex.ceiling_core import (
+        EconomyEngine,
+        Pruner,
+        build_ledger_from_runtime_state,
+    )
+    from custom.climb_tower.auto_tower_ex.preset import decode_share_code
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
+    from custom.climb_tower.climb_tower_potential.context import Trekker
+    from custom.climb_tower.climb_tower_potential.state import OwnedPotential, State
+
+    fire_code = "AAAAcgAAAHkAAAB+MAbA7ADNsAMAAMwGGAGBtwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADFG44glEA="
+    decoded = decode_share_code(fire_code, lang="cn")
+    State.reset()
+    Universal650State.reset_session(decoded_preset=decoded, forbidden_names=set(), enable_ceiling_core=True)
+    Universal650State.shop_visits = 1
+
+    # Exact live F5 inventory from u650_checkpoint.json with real Trekker(index=-1)
+    live_rows = [
+        ("轮转不息", 1, "枫", "core"),
+        ("伏笔验证", 3, "紫槿", "common"),
+        ("转幅提升", 3, "枫", "common"),
+        ("幸运子弹", 3, "猫眼", "common"),
+        ("魔刃溢出", 2, "枫", "common"),
+        ("强敌断灭", 3, "猫眼", "common"),
+    ]
+    for nm, lv, tk_name, rar in live_rows:
+        tk = Trekker(index=-1, image=np.array([]), name=tk_name, is_main=False)
+        assert not bool(tk), "Sanity check: real Trekker(index=-1) must be falsy"
+        State.owned_potentials.potentials.append(
+            OwnedPotential(name=nm, level=lv, recommended_level=-1, trekker=tk, rarity=rar)
+        )
+
+    ledger = build_ledger_from_runtime_state(coins=658, in_shop=True, shop_type="regular", shop_refresh_remaining=0)
+    assert ledger.pink_core_count == 1
+    assert len(ledger.owned_levels) == 5
+    assert ledger.owned_levels[("猫眼", "幸运子弹")] == 3
+    assert ledger.owned_levels[("枫", "魔刃溢出")] == 2
+    assert ledger.unmaxed_core_count == 5
+
+    econ = EconomyEngine(ledger)
+    assert econ.expected_enhance_value() > 1.0
+    assert econ.should_buy_enhance_step(0, 658) is True
+    assert econ.should_buy_enhance_step(60, 658) is True
+    assert econ.should_buy_enhance_step(120, 598) is True
+
+    _, _, metrics = Pruner(ledger).evaluate_12f(strictness=1.0, god_roll_mode=True)
+    assert metrics["core_grabs"] == 1 + 3 + 3 + 3 + 2 + 3
+
+    # Cold-start mid-tower resume (unreliable & empty tracked inventory) still allows free/cheap enhance
+    State.reset()
+    Universal650State.reset_session(decoded_preset=decoded, forbidden_names=set(), enable_ceiling_core=True)
+    Universal650State.shop_visits = 1
+    Universal650State.potentials_reliable = False
+    cold_ledger = build_ledger_from_runtime_state(coins=500, in_shop=True, shop_type="regular", shop_refresh_remaining=0)
+    cold_econ = EconomyEngine(cold_ledger)
+    assert cold_econ.should_buy_enhance_step(0, 500) is True
+    assert cold_econ.should_buy_enhance_step(60, 500) is True
+    assert cold_econ.should_buy_enhance_step(180, 500) is True
+    assert cold_econ.should_buy_enhance_step(260, 500) is False
+
+
+def test_ceiling_event_parser_edge_cases():
+    """Guard against subtle event consequence parsing traps across CN/EN OCR variants."""
+    setup_standalone_paths(PROJECT_ROOT)
+    from custom.climb_tower.auto_tower_ex.ceiling_core import (
+        EconomyEngine,
+        Pruner,
+        build_ledger_from_runtime_state,
+    )
+    from custom.climb_tower.auto_tower_ex.preset import decode_share_code
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
+    from custom.climb_tower.climb_tower_event.models import Choice
+    from custom.climb_tower.climb_tower_potential.state import State
+
+    fire_code = "AAAAcgAAAHkAAAB+MAbA7ADNsAMAAMwGGAGBtwADRDYAA0QNAANEAwAAAAAAAAAAAAAAAADFG44glEA="
+    decoded = decode_share_code(fire_code, lang="cn")
+    State.reset()
+    Universal650State.reset_session(decoded_preset=decoded, forbidden_names=set(), enable_ceiling_core=True)
+    Universal650State.shop_visits = 1
+    Universal650State.note_counts = {
+        "melody_of_ignis": 15,
+        "melody_of_skill": 15,
+        "melody_of_ultimate": 10,
+        "melody_of_pummel": 10,
+        "melody_of_luck": 10,
+    }
+    ledger = build_ledger_from_runtime_state(coins=1200, in_shop=False)
+    econ = EconomyEngine(ledger)
+    lam = ledger.lambda_coin
+
+    # 1. Free 50% potential + 50% nothing happens must NEVER short-circuit to 0.0 (must beat +30 coins)
+    v_gamble, ok_g = econ._score_single_event_consequence("50%概率获得1个潜能，50%概率无事发生", "赌", 1200, lam, 0.28)
+    v_coin30, _ = econ._score_single_event_consequence("获得30", "拿币", 1200, lam, 0.28)
+    assert ok_g is True and v_gamble > v_coin30 + 0.8
+    picked = econ.evaluate_event_choices(
+        [
+            Choice(text="拿币", consequence="获得30"),
+            Choice(text="赌潜能", consequence="50%概率获得1个潜能，50%概率无事发生"),
+        ],
+        1200,
+    )
+    assert picked is not None and picked.text == "赌潜能"
+
+    # 2. HP-cost without comma (EN or CN OCR drop) must NOT misparse 50% HP as 50% probability
+    v_cn_hp, _ = econ._score_single_event_consequence("消耗50%最大生命，获得1个随机稀有潜能", "A", 1200, lam, 0.28)
+    v_cn_nocomma, _ = econ._score_single_event_consequence("消耗50%最大生命获得1个随机稀有潜能", "A", 1200, lam, 0.28)
+    v_en_hp, _ = econ._score_single_event_consequence("Spend 50% Max HP to obtain 1 Rare Potential", "A", 1200, lam, 0.28)
+    assert abs(v_cn_hp - v_cn_nocomma) < 1e-6
+    assert abs(v_cn_hp - v_en_hp) < 1e-6
+
+    # 3. Spend-notes without word "随机" must match _RE_SPEND_NOTES identically, not _RE_SPEND_COIN
+    v_n10_full, _ = econ._score_single_event_consequence("消耗10个随机音符，获得1个稀有潜能", "A", 1200, lam, 0.28)
+    v_n10_short, _ = econ._score_single_event_consequence("消耗10个音符，获得1个稀有潜能", "A", 1200, lam, 0.28)
+    assert abs(v_n10_full - v_n10_short) < 1e-6
+    v_n5_full, _ = econ._score_single_event_consequence("消耗5个随机音符，获得150", "A", 1200, lam, 0.28)
+    v_n5_short, _ = econ._score_single_event_consequence("消耗5个音符，获得150", "A", 1200, lam, 0.28)
+    assert abs(v_n5_full - v_n5_short) < 1e-6
+
+    # 4. Coin-loss-on-miss branch must strictly reduce value vs zero-loss miss branch
+    v_lose50, _ = econ._score_single_event_consequence("50%概率获得1个潜能，50%概率失去50辉光币", "A", 1200, lam, 0.28)
+    assert v_lose50 < v_gamble - 0.1
+
+    # 5. 12F Pruner must never false-abort when regular owned_levels is empty (even if pink_core_count > 0)
+    State.reset()
+    Universal650State.reset_session(decoded_preset=decoded, forbidden_names=set(), enable_ceiling_core=True)
+    Universal650State.shop_visits = 2
+    ledger_empty = build_ledger_from_runtime_state(coins=2300, in_shop=True, shop_type="regular")
+    ledger_empty.pink_core_count = 4
+    abort_flag, _, _ = Pruner(ledger_empty).evaluate_12f(strictness=1.0, god_roll_mode=True)
+    assert abort_flag is False

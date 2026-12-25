@@ -16,6 +16,12 @@ from custom.climb_tower.climb_tower_potential.state import State
 
 from . import facade_attr, get_u650_logger
 from .abort import _evaluate_650_from_coins_u650
+from .ceiling_core import (
+    build_ledger_from_runtime_state,
+    build_screen_offers,
+    update_enhance_streak_from_screen,
+    update_observed_pity_from_screen,
+)
 from .potential import (
     _Donor,
     _Offer,
@@ -46,8 +52,11 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
         self._cached_select_boxes: list[list[int]] | None = getattr(screen, "_u650_cached_select_boxes", None)
         self._prev_roll_sig: tuple[tuple[str, int, int], ...] | None = None
         self._screen_inventory: _PotentialInventory | None = None
+        self._last_pity_roll: int = -1
 
     def choose_potential(self):
+        if Universal650State.enable_ceiling_core:
+            return self._ceiling_choose_card(allow_refresh=True)
         # 本体在同一调用内先筛优先表再查询 best_potential。
         self._screen_inventory = facade_attr("_potential_edit_inventory", _potential_edit_inventory)()
         try:
@@ -591,8 +600,134 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
             seal_candidates=seal_candidates,
         )
 
+    def _choose_preset_pink_core(self):
+        st = Universal650State
+        potentials = list(self.data.potentials or ())
+        if not potentials:
+            return None
+        roster = st.decoded_preset.get("trekkers", [])
+        pink_pools: list[tuple[str, list[str]]] = [
+            (
+                str(t.get("name", "") or ""),
+                [c for c in (t.get("pink_cores") or ()) if not any(bad in c for bad in st.forbidden_names)],
+            )
+            for t in roster
+        ]
+
+        matched: list[tuple[tuple[int, int, int], object, str, str]] = []
+        for idx, p in enumerate(potentials):
+            nm = str(getattr(p, "name", "") or "").strip()
+            if not nm or any(bad in nm for bad in st.forbidden_names):
+                continue
+            hint_role = str(getattr(getattr(p, "trekker", None), "name", "") or "")
+            role_nm, canon_nm, _ = _potential_identity(nm, hint_role, True)
+            sub_rank = -1
+            if role_nm and canon_nm:
+                for r_name, pinks in pink_pools:
+                    if r_name == role_nm and canon_nm in pinks:
+                        sub_rank = pinks.index(canon_nm)
+                        break
+            if sub_rank < 0:
+                cleaned_ocr = re.sub(r"\W", "", nm).replace("ー", "")
+                if len(cleaned_ocr) >= 2:
+                    rev_hits: list[tuple[str, str, int]] = []
+                    for r_name, pinks in pink_pools:
+                        if hint_role and r_name != hint_role:
+                            continue
+                        for s_idx, canon in enumerate(pinks):
+                            cleaned_rule = re.sub(r"\W", "", canon).replace("ー", "")
+                            if len(cleaned_rule) >= 2 and cleaned_rule in cleaned_ocr:
+                                rev_hits.append((r_name, canon, s_idx))
+                    if len(rev_hits) == 1:
+                        role_nm, canon_nm, sub_rank = rev_hits[0]
+            if sub_rank >= 0 and role_nm and canon_nm:
+                already_owned = bool(
+                    State.owned_potentials.find(canon_nm, mode="EXACT", trekker_name=role_nm, core=True)
+                )
+                matched.append(((1 if already_owned else 0, sub_rank, idx), p, role_nm, canon_nm))
+
+        offer_names = [str(getattr(x, "name", "") or "") for x in potentials]
+        if matched:
+            matched.sort(key=lambda row: row[0])
+            _, chosen, role_nm, canon_nm = matched[0]
+            chosen.trekker.name, chosen.name = role_nm, canon_nm
+            chosen.in_preset = True
+            logger.info(f"[通用650] 命中预设粉核：{role_nm}/{canon_nm}（同屏={offer_names}）")
+            return chosen
+
+        fallback = next(
+            (p for p in potentials if not any(bad in str(getattr(p, "name", "") or "") for bad in st.forbidden_names)),
+            potentials[0],
+        )
+        logger.warning(
+            f"[通用650] 粉核界面未匹配到预设粉核，降级选择：{getattr(fallback, 'name', '')}（同屏={offer_names}）"
+        )
+        return fallback
+
+    def _ceiling_choose_card(self, *, allow_refresh: bool):
+        st = Universal650State
+        if self.data.core_potential:
+            return self._choose_preset_pink_core()
+
+        src = str(getattr(self.data.params, "potential_source", "") or "")
+        is_enh = (src == "enhance")
+        roll_idx = int(getattr(self.data, "refresh_count", 0))
+        if self._last_pity_roll != roll_idx:
+            st.obs_pot_p, st.obs_pot_q = update_observed_pity_from_screen(
+                list(self.data.potentials),
+                is_core=bool(self.data.core_potential),
+                is_enhance=is_enh,
+                plus3_used=st.new_plus3_count,
+                prev_p=st.obs_pot_p,
+                prev_q=st.obs_pot_q,
+            )
+            self._last_pity_roll = roll_idx
+
+        coins_now = max(0, int(getattr(self.data, "current_coin", 0)))
+        ledger = build_ledger_from_runtime_state(
+            coins=coins_now,
+            in_shop=(src in SHOP_POTENTIAL_SOURCES),
+            shop_type=st.shop_visit_type,
+        )
+        scr_offers = build_screen_offers(
+            ledger,
+            list(self.data.potentials),
+            is_core_screen=bool(self.data.core_potential),
+        )
+        ref_cost = int(getattr(self.data, "refresh_cost", -1))
+        can_ref = bool(
+            allow_refresh
+            and not self.data.core_potential
+            and not is_enh
+            and self.data.refreshable
+            and ref_cost > 0
+            and (coins_now - ref_cost) >= max(0, int(getattr(self.data.params, "reserved_coin", 0)))
+        )
+        rem_after = max(0, int(self.data.refresh_limit) - 1 - roll_idx) if can_ref else 0
+        chosen_off, _sc, rsn = ledger.pot_engine.choose_on_screen(
+            scr_offers,
+            source=src,
+            can_refresh=can_ref,
+            refresh_cost=ref_cost,
+            coins_now=coins_now,
+            potential_scopes=self.data.potential_scopes,
+            rem_refreshes_after=rem_after,
+            refresh_count=roll_idx,
+        )
+        if chosen_off is None:
+            logger.info(f"[通用650] {rsn}，转刷新或兜底")
+            return None
+        chosen = self.data.potentials[chosen_off.index]
+        if chosen_off.role and chosen_off.name:
+            chosen.trekker.name, chosen.name = chosen_off.role, chosen_off.name
+            chosen.in_preset = chosen_off.kind in ("pink", "lv6", "must1", "opt")
+        logger.info(f"[通用650] {rsn}：{chosen.name} {chosen_off.old_lv}->{chosen_off.new_lv}")
+        return chosen
+
     @property
     def best_potential(self):
+        if Universal650State.enable_ceiling_core:
+            return self._ceiling_choose_card(allow_refresh=True)
         screen = self._decision_snapshot()
         action, reasons = screen.choose()
         Universal650State.plus3_rejection_reasons.update(reasons)
@@ -643,6 +778,10 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
 
     def choose_fallback_potential(self):
         self._used_fallback = True
+        if Universal650State.enable_ceiling_core:
+            chosen = self._ceiling_choose_card(allow_refresh=False)
+            if chosen is not None:
+                return chosen
         safe = [p for p in self.data.potentials
                 if not any(bad in (p.name or "") for bad in Universal650State.forbidden_names)]
         for relaxed in (False, True):
@@ -694,6 +833,11 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
             # 非商店来源的正常选潜能意味着已离开上一间商店进入后续楼层
             Universal650State.confirm_shop_exited()
         if pot_src == "enhance":
+            _, Universal650State.enhance_streak_f = update_enhance_streak_from_screen(
+                list(self.data.potentials),
+                prev_plus2_used=Universal650State.enhance_plus2_count,
+                prev_streak_f=Universal650State.enhance_streak_f,
+            )
             if any(p.level_span >= 2 for p in self.data.potentials):
                 Universal650State.enhance_plus2_count += 1
         elif (
@@ -703,6 +847,8 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
             and potential.level_span >= 3
         ):
             Universal650State.new_plus3_count += 1
+            if Universal650State.new_plus3_count >= 10:
+                Universal650State.obs_pot_q = False
         if potential is not None:
             if not self.data.core_potential and pot_src != "enhance":
                 chosen = (potential.trekker.name, potential.name)
@@ -776,6 +922,17 @@ class Universal650ChoosePotentialRecognition(ChoosePotentialRecognition):
         params = ChoosePotentialRecognition._get_params(context, node_name)
         if not params.priority_list and Universal650State.generated_priority_list:
             object.__setattr__(params, "priority_list", list(Universal650State.generated_priority_list))
+        if Universal650State.enable_ceiling_core:
+            object.__setattr__(params, "reserved_coin", 0)
+            if params.potential_source == "specified_drink":
+                object.__setattr__(params, "max_refresh_count", Universal650State.max_refresh_specified_drink)
+            elif params.potential_source != "enhance" and int(params.max_refresh_count) > 0:
+                object.__setattr__(
+                    params,
+                    "max_refresh_count",
+                    max(int(params.max_refresh_count), Universal650State.max_refresh_general),
+                )
+            return params
         if params.potential_source == "specified_drink":
             # 定向特饮不可切角色，收尾期卡池极窄，保持 3 次刷新止损防烧穿 20 层经济
             cap = min(int(params.max_refresh_count), Universal650State.max_refresh_specified_drink)

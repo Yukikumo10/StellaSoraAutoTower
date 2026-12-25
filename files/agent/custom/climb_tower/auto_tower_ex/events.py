@@ -14,6 +14,8 @@ from custom.climb_tower.climb_tower_event.models import Choice, EventInfo
 from custom.climb_tower.climb_tower_potential.state import State
 
 from . import facade_attr, get_u650_logger
+from .ceiling_core import EconomyEngine, build_ledger_from_runtime_state
+from .harmony import NOTE_COUNT_LIMIT
 from .preset import LANG_EVENT_KEYWORDS
 from .progress import (
     _donor_inventory_reliable,
@@ -27,6 +29,92 @@ from .screen import capture, read_wallet_coins
 from .state import Universal650State, _match_melody_in_text
 
 logger = get_u650_logger()
+
+@custom_rule("u650_ceiling_choose_event")
+def u650_ceiling_choose_event(
+    context: Context,
+    rule: dict,
+    event_info: EventInfo,
+    matched_choices: list[Choice],
+) -> Choice | None:
+    """统一连续冲顶事件求解器：当 enable_ceiling_core=True 时评估全事件选项上分位 %DPS，否则无损穿透下方规则."""
+    st = Universal650State
+    if not st.enable_ceiling_core or event_info is None or not getattr(event_info, "choices", None):
+        return None
+
+    choices = list(event_info.choices)
+    # 零点击尝试刷新场景左下角音符条（失败静默沿用现有缓存）
+    try:
+        img_s = getattr(getattr(context, "tasker", None), "controller", None)
+        img_s = getattr(img_s, "cached_image", None) if img_s is not None else None
+        if img_s is not None and getattr(img_s, "size", 0) > 0:
+            from custom.climb_tower_neural.note_ocr import normalize_image, read_inventory
+
+            norm_img = img_s if img_s.shape[:2] == (720, 1280) else normalize_image(img_s)
+            inv = read_inventory(context, norm_img, "scene")
+            scene_counts = {
+                str(k): int(v)
+                for k, v in (inv.get("counts") or {}).items()
+                if v is not None and 0 <= int(v) <= NOTE_COUNT_LIMIT
+            }
+            if scene_counts:
+                st.note_counts.update(scene_counts)
+                core_set = set(st.core_note_ids)
+                if inv.get("complete") or len([k for k in scene_counts if k not in core_set]) >= 4:
+                    st.junk_note_count = sum(v for k, v in st.note_counts.items() if k not in core_set)
+    except Exception:
+        pass
+
+    coins_read = -1
+    if context is not None:
+        try:
+            ctrl = getattr(getattr(context, "tasker", None), "controller", None)
+            img_c = getattr(ctrl, "cached_image", None) if ctrl is not None else None
+            if img_c is not None:
+                coins_read = read_wallet_coins(context, img_c)
+            if coins_read < 0:
+                img_c = capture(context)
+                if img_c is not None:
+                    coins_read = read_wallet_coins(context, img_c)
+        except Exception:
+            coins_read = -1
+
+    eff_coins = coins_read if coins_read >= 0 else (900 if st.gamble_650_won else 450)
+    ledger = build_ledger_from_runtime_state(coins=eff_coins, in_shop=False)
+    econ = EconomyEngine(ledger)
+    picked = econ.evaluate_event_choices(choices, eff_coins)
+    if picked is None:
+        return None
+
+    cons_best = str(getattr(picked, "consequence", "") or "").strip()
+    # 若钱包读数缺失且最优项需要花费金币（非扣血/非扣音符），安全回退下方规则防误点买不起的选项
+    if (
+        coins_read < 0
+        and not EconomyEngine._RE_SPEND_HP.search(cons_best)
+        and not EconomyEngine._RE_SPEND_NOTES.search(cons_best)
+        and EconomyEngine._RE_SPEND_COIN.search(cons_best)
+    ):
+        return None
+
+    # 若命中确定性定向音符奖励（无随机、无概率），同步更新本地音符库存缓存
+    if cons_best and not EconomyEngine._RE_SPEND_NOTES.search(cons_best) and not EconomyEngine._RE_NOTE_PROB.search(cons_best):
+        rand_kws = ("随机", "隨機", "random", "ランダム", "랜덤", "랜럼")
+        if not any(rk in cons_best.lower() for rk in rand_kws):
+            mel = _match_melody_in_text(cons_best)
+            if mel:
+                m_nc = EconomyEngine._RE_NOTE_COUNT.search(cons_best)
+                add_n = 0
+                if m_nc:
+                    for g in m_nc.groups():
+                        if g and g.isdigit():
+                            add_n = int(g)
+                            break
+                if add_n > 0:
+                    st.note_counts[mel] = min(NOTE_COUNT_LIMIT, st.note_counts.get(mel, 0) + add_n)
+
+    logger.info(f"[通用650] 连续冲顶事件决策 -> 「{picked.text}」({cons_best}, 金币={coins_read})")
+    return picked
+
 
 @custom_rule("u650_track_650_gamble")
 def u650_track_650_gamble(

@@ -1,57 +1,82 @@
-# SuperVita (StellaSoraAutoTower)
+# SuperVita
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![GitHub](https://img.shields.io/badge/GitHub-Yukikumo10%2FStellaSoraAutoTower-181717?logo=github)](https://github.com/Yukikumo10/StellaSoraAutoTower)
 
 [中文](README.md) | **English**
 
-An automated, preset-driven Tower 8 endgame record farming extension for **MaaStellaSora** (**CN / TW / EN / JP / KR** auto-detected). Installed non-destructively alongside stock MaaStellaSora files, so upstream client updates never conflict—simply re-run the one-click installer after updating MaaStellaSora.
+Standalone Windows desktop application for automated *Stella Sora* Ascension / Star Tower (Difficulty 8) ceiling record farming. Built on [MaaFramework](https://github.com/MaaXYZ/MaaFramework) and open-source crawl modules from [MaaStellaSora](https://github.com/MaaStellaSora/MaaStellaSora), supporting **CN / TW / EN / JP / KR** servers. Ships as a self-contained portable archive with bundled Python and OCR models—extract and double-click `SuperVita.exe` with zero environment setup.
 
 ---
 
-## Features
+## Quick Start (Zero Prerequisites)
 
-- **Any Element, Any 3-Trekker Team via In-Game Preset ShareCode**: Supports both the latest share codes (with Main Discs & `♥` heart marks) and legacy share codes. Automatically switches between Water/Wind, Fire/Dark, and Light/Earth towers based on the Main Trekker's element.
-- **Intuitive Preset Marking Rules (`Lv.6` / `♥` / `Lv.1–5`)**:
-  - **`Lv.6`**: Mandatory max-level core potentials. All `Lv.6` cores share equal priority so heart marks never sacrifice level spans; `♥` acts as a same-screen same-tier tie-breaker (and preferred recipient when post-run edit points are scarce).
-  - **`Lv.1` + `♥`**: Mandatory **1-level mechanic unlock** (grabbed immediately on `0→1`, never upgraded or enhanced, does not consume substitute budget, and automatically waits for all `Lv.6` cores to open if a trekker's `Lv.6 + Lv.1♥` exceeds the 8/7/7 regular slot cap).
-  - **Other `Lv.1` (unmarked) & `Lv.2–5`**: Optional substitutes / record-edit donors (ordered `5 > 4 > 3 > 2 > 1`, `no_enhance: true`, whole-team substitute level total capped at `<= 6` and concentrated onto one card to align with the 5-point record edit cap).
-- **Zero-Click Disc & Concerto Recognition**: Decodes all 3 Main Discs and 6 Concertos straight from new preset codes, or reads them directly from the pre-start Disc Setup screen (with automatic 5F bag scan fallback when starting mid-run).
-- **Two-Stage High-Efficiency Early-Abort Funnel**: Automatically aborts and decomposes runs (including auto-unlocking `>= 5800` high-score locks and exiting directly from the potential selection modal without consuming target run count) on missed opening 650-coin gamble, no 650 event by 5F shop, or failed 12F checkpoint (dynamically scaled for 3/4/5 core note types). Runs passing 12F always complete through 20F.
-- **Draws and enhancements.** General draws and regular drinks allow up to five rerolls. Directed Main drinks allow three. From floor 12, balanced teams prioritize level gains and heart marks, then finish cards and favor assists within the same tier. Main-heavy builds retain their previous priority order.
-- **Record adjustment planning.** The final shop distinguishes missing cards from levels that can be transferred to acquired cards. It compares the best total Concerto levels before and after each affordable purchase combination, using the same inventory and a shared 15-Note transfer limit. Settlement logs suggest Potential and Note transfers. The script never spends adjustment items.
-- **All 5 Servers Auto-Adapted + Mid-Run Checkpoint Resume**: Automatically detects the active MaaStellaSora region (`CN / TW / EN / JP / KR`), decodes the same ShareCode into localized trekker/potential/disc names, loads the matching localized event rule pack and UI OCR table, and saves atomic checkpoints so mid-run restarts resume cleanly without losing counters or triggering false early aborts.
-- **One-Click Online 5-Language Catalog Updater**: Pulls the latest CN/TW/EN/JP/KR trekker potentials and disc/concerto tables directly from `Hiro420/StellaSoraData` whenever new banners release ahead of MaaStellaSora updates.
-- **Portable Text Logs & Optional Anonymous Telemetry**: Appends full run summaries (`team`, `discs`, `potentials`, `notes`, `concertos`) to `logs/auto_tower_ex/爬塔纪录日志.txt`. Includes an **opt-in (default OFF)** anonymous run-trace upload switch to help improve strategies and OCR resilience.
+1. Download the latest portable archive **`SuperVita-win-x64-v2.0.0.zip`** from [Releases](https://github.com/Yukikumo10/StellaSoraAutoTower/releases).
+2. Extract the **entire archive** into a normal folder (do not copy `SuperVita.exe` out by itself).
+3. Double-click **`SuperVita.exe`**.
+4. Configure your run on the **Launch** (`出征台`) page:
+   - Paste your in-game **Potential Preset ShareCode** (and optionally pin multiple presets to the top strip);
+   - Pick your server region, party slot, controller mode (`Win32 Background` by default for PC; also supports `Win32 Foreground`, `ADB`, and `PlayCover`), and target run count;
+   - *(Optional)* Enter any anti-synergy potential names under Forbidden Potentials.
+5. Keep the game at a 16:9 aspect ratio (1280×720 or higher recommended), stay on the Home screen, and click Start. Mid-tower restarts can resume from local checkpoints.
+
+> **Antivirus note**: `SuperVita.exe` is a lightweight native launcher paired with an embedded Python runtime and Qt6/ONNX DLLs. If security software flags the folder, whitelist the extracted directory. Startup errors are logged to `logs/startup_crash.log`.
 
 ---
 
-## Quick Start
+## Highlights
 
-1. Download and extract the latest archive from [Releases](https://github.com/Yukikumo10/StellaSoraAutoTower/releases) (or clone `https://github.com/Yukikumo10/StellaSoraAutoTower.git`).
-2. Double-click **`一键导入到MaaStellaSora.bat`**, drag your MaaStellaSora root folder (the folder containing `interface.json` and `python/`) into the window, and press Enter.
-3. Restart MaaStellaSora, enable **`自动毕业爬塔`** under the Ascension / Star Tower task group, paste your in-game Potential Preset ShareCode into **`潜能预设码`**, and start from the Home screen.
-   - *(Optional)* Add any harmful/anti-synergy potential names to **`禁抓潜能（可选）`** (comma or space separated).
-4. **Updating for New Banners**: Double-click **`一键更新秘纹与角色底表.bat`** and drop your MaaStellaSora root folder to sync newly released trekkers and discs (CN/TW/EN/JP/KR) from `Hiro420/StellaSoraData` (supports Windows system proxy and automatic jsDelivr fallback).
-5. **Uninstalling**: Double-click **`一键卸载.bat`** and drop the same folder to cleanly remove all files and registration patches.
+### Four-Page Desktop Workbench
+- **Launch (`出征台`)**: Live ShareCode decoding (team roles, Main Discs, and concerto note requirements), saved preset strip, run count and abort toggles, one-click start/stop.
+- **Live Monitor (`实时监控`)**: Real-time floor progress, coins, owned potentials, note counts, and structured run logs.
+- **Offline Simulator (`离线模拟`)**: Production-in-the-loop Monte Carlo simulator sharing the exact live decision core so you can benchmark expected post-edit score, core gap, and concerto levels for any ShareCode offline.
+- **Records & Updates (`纪录与更新`)**:
+  - Searchable run log viewer with Rainbow-only filter and non-destructive UI clear (underlying `logs/auto_tower_ex/爬塔纪录日志.txt` stays intact);
+  - **One-Click 5-Language Catalog Sync**: Pulls newly released trekkers, potentials, and discs directly from `Hiro420/StellaSoraData`;
+  - **Delta Auto-Updater**: `< 1 MB` incremental updates with full SHA-256 verification and automatic rollback while preserving `user_data/` and `logs/`;
+  - Light/dark themes and optional translucent background wallpaper.
+
+### Preset ShareCode Marking Rules (`Lv.6` / `♥` / `Lv.1–5`)
+- **`Lv.6`**: Mandatory max-level core potentials. All `Lv.6` cores compete equally on real level gain; `♥` acts as a same-tier tie-breaker and post-run edit priority.
+- **`Lv.1` + `♥`**: Mandatory 1-level mechanic unlock (`0→1` taken promptly without crowding core enhancement; extra levels are only taken when serving as zero-loss record-edit donors).
+- **Other `Lv.1` (unmarked) & `Lv.2–5`**: Optional secondary potentials and record-edit donors, weighed dynamically against remaining core/concerto gaps and the 5-point edit transfer cap.
+- **Automatic Disc & Concerto Discovery**: Decodes Main Discs and all 6 Concertos directly from new ShareCodes, or reads the pre-start Disc Setup screen automatically (with 5F bag fallback on mid-tower resume).
+
+### Ceiling-Oriented Decision Core
+- **Unified Post-Edit Utility Model**: Jointly optimizes potential picks & rerolls, `+3` option value, 5-point donor planning, dynamic coin shadow pricing across all 4 shops (including exact 20F final-page knapsack solving), and upper-tail event choices.
+- **Two-Stage Early-Abort Funnel**: Automatically resets runs that miss the opening 650-coin gamble (or fail to meet it by 5F) or fall below ceiling viability at 12F—exiting straight from potential selection, auto-unlocking `>= 5800` score locks, and preserving target run count. Runs clearing 12F finish through 20F and log suggested Potential/Note edits without ever spending your edit items.
 
 ---
 
 ## Privacy & Opt-In Anonymous Telemetry
 
-- **Default OFF**: The **`上传匿名日志`** switch is turned **off** by default. Nothing is transmitted unless you explicitly enable it.
-- **What is sent (when enabled)**: Only gameplay decision data for each run—script version, preset share code, team/disc names, event choices, potential offers/picks/refreshes, shop actions, 12F checkpoint metrics, and final settlement summary.
-- **What is NEVER collected**: No game UID, no screenshots, no local file paths, no usernames, and no machine identifiers.
-- Self-hosting maintainers can deploy `telemetry-worker/worker.js` to Cloudflare Workers (see `telemetry-worker/README.md`) so GitHub tokens remain strictly server-side.
+- **Off by default**: Anonymous telemetry is disabled unless you explicitly enable it.
+- **When enabled**: Only gameplay decision metadata is sent (version, ShareCode, team/disc names, event/card/shop choices, 12F metrics, and run summary; ~4–8 KB JSON per run).
+- **Never collected**: No game UID, screenshots, local file paths, usernames, or hardware identifiers.
+- Self-hosted relay source: [`telemetry-worker/README.md`](telemetry-worker/README.md).
 
 ---
 
-## Documentation
+## Running & Building from Source
 
-- Detailed mechanics & decision tree (Chinese): [`决策树与运营机制详解.md`](决策树与运营机制详解.md)
-- Telemetry relay setup (Chinese): [`telemetry-worker/README.md`](telemetry-worker/README.md)
+```powershell
+git clone https://github.com/Yukikumo10/StellaSoraAutoTower.git
+cd StellaSoraAutoTower
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe app.py
+```
 
-## Feedback & License
+Build the standalone portable ZIP, `< 1 MB` delta pack, and run local upgrade/rollback verification:
 
-- Bug reports & strategy suggestions: [GitHub Issues](https://github.com/Yukikumo10/StellaSoraAutoTower/issues)
-- Released under the [MIT License](LICENSE), aligned with [MaaStellaSora](https://github.com/MaaStellaSora/MaaStellaSora).
+```powershell
+.\.venv\Scripts\python.exe tools\build_standalone.py --delta-only --bundle-python --zip-portable --verify
+```
+
+---
+
+## Acknowledgements & License
+
+- Released under the [MIT License](LICENSE).
+- Built with [MaaFramework](https://github.com/MaaXYZ/MaaFramework), [MaaStellaSora](https://github.com/MaaStellaSora/MaaStellaSora), and unpacked tables from [Hiro420/StellaSoraData](https://github.com/Hiro420/StellaSoraData).
+- Bug reports and suggestions: [GitHub Issues](https://github.com/Yukikumo10/StellaSoraAutoTower/issues).

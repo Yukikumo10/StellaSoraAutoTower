@@ -64,6 +64,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "god_roll_mode": True,
     "loop_count": 1,
     "optional_wallpaper_path": "",
+    "records_cleared_before": 0.0,
     "saved_presets": build_default_saved_presets(),
 }
 
@@ -182,6 +183,11 @@ class SettingsStore:
             data["auto_check_update"] = True
         data["github_token"] = str(data.get("github_token") or "").strip()
         data["god_roll_mode"] = bool(data.get("god_roll_mode", True))
+        try:
+            cb_val = float(data.get("records_cleared_before", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            cb_val = 0.0
+        data["records_cleared_before"] = max(0.0, cb_val)
         data["saved_presets"] = SettingsStore._sanitize_saved_presets(data.get("saved_presets"))
         return data
 
@@ -307,6 +313,14 @@ class SettingsStore:
     @optional_wallpaper_path.setter
     def optional_wallpaper_path(self, value: str) -> None:
         self.set("optional_wallpaper_path", value)
+
+    @property
+    def records_cleared_before(self) -> float:
+        return float(self._data.get("records_cleared_before", 0.0) or 0.0)
+
+    @records_cleared_before.setter
+    def records_cleared_before(self, value: float) -> None:
+        self.set("records_cleared_before", max(0.0, float(value or 0.0)))
 
     @property
     def saved_presets(self) -> list[dict[str, Any]]:

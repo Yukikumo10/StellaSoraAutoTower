@@ -415,6 +415,34 @@ def test_records_page_empty_and_populated_flows(qapp: QApplication, tmp_path: Pa
     page.search_input.clear()
     assert page.record_list.count() == 2
 
+    # One-click clear frontend view only (must NOT touch log file on disk)
+    rec_file = rec_dir / "tower8_summary.txt"
+    orig_disk_bytes = rec_file.read_bytes()
+    assert page.restore_records_btn.isHidden() is True
+    page.clear_records_btn.click()
+    assert page.record_list.count() == 0
+    assert rec_file.read_bytes() == orig_disk_bytes
+    assert store.records_cleared_before > 0.0
+    assert page.restore_records_btn.isHidden() is False
+    assert "本地日志文件完好保留" in page.record_preview.toPlainText()
+    # Refreshing immediately must keep old cleared records hidden
+    assert len(page.refresh_records()) == 0
+    # Appending a brand-new record after clearing shows only the new one on refresh
+    newer_block = (
+        "\n[2099-01-01 00:00:01] 第 3 条完整纪录 (早退 0 次) | 队伍: 猫眼+枫+紫槿 (火) | Lv.35 | 10420分 | 总抓 80\n"
+        "【潜能】\n  猫眼 (27抓): 核心(喵神诅咒)\n"
+        "========================================================================\n"
+    )
+    rec_file.write_text(SAMPLE_RECORDS_TEXT + newer_block, encoding="utf-8")
+    after_new = page.refresh_records()
+    assert len(after_new) == 1
+    assert after_new[0].score == 10420
+    # Restoring brings back all 3 records from the untouched log file
+    page.restore_records_btn.click()
+    assert page.record_list.count() == 3
+    assert store.records_cleared_before == 0.0
+    assert page.restore_records_btn.isHidden() is True
+
     # Theme & telemetry toggles
     themes_seen: list[str] = []
     page.theme_changed.connect(themes_seen.append)

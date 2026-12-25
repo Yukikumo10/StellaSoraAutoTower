@@ -127,6 +127,7 @@ class Universal650PreparationAction(CustomAction):
             enable_donor_stop_loss=True,
             donor_stop_loss_after_f12=True,
             donor_effective_cap=True,
+            enable_ceiling_core=bool(attach.get("enable_ceiling_core", True)),
         )
 
         Universal650State.generated_priority_list = list(priority_list)
@@ -155,6 +156,7 @@ class Universal650PreparationAction(CustomAction):
         pot_node_override["attach"] = {
             "priority_list": priority_list,
             "max_refresh_count": Universal650State.max_refresh_general,
+            "reserved_coin": 0 if Universal650State.enable_ceiling_core else 180,
         }
         overrides["星塔_节点_选择潜能_agent"] = pot_node_override
         overrides["星塔_节点_进行对话选择_agent"] = {

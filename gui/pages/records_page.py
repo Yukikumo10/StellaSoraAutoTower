@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import time
 import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime
@@ -336,6 +337,8 @@ class RecordsPage(QWidget):
         self._pending_auto_apply: bool = False
         self._all_records: list[RunRecordEntry] = []
         self._filtered_records: list[RunRecordEntry] = []
+        self._cleared_before: float = 0.0
+        self._hidden_records_count: int = 0
         self._cards: list[QFrame] = []
         self._syncing_controls: bool = False
 
@@ -602,38 +605,57 @@ class RecordsPage(QWidget):
         arc_layout.setSpacing(8)
 
         arc_head = QHBoxLayout()
-        arc_head.setSpacing(8)
+        arc_head.setSpacing(6)
         arc_title = QLabel("通关纪录", self.archive_card)
         arc_title.setObjectName("CardTitle")
-        arc_head.addWidget(arc_title)
+        arc_head.addWidget(arc_title, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.record_count_badge = QLabel("共 0 条", self.archive_card)
         self.record_count_badge.setObjectName("BadgeMuted")
-        arc_head.addWidget(self.record_count_badge)
+        arc_head.addWidget(self.record_count_badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
         arc_head.addStretch(1)
 
         self.search_input = QLineEdit(self.archive_card)
+        self.search_input.setObjectName("CompactSearchInput")
         self.search_input.setPlaceholderText("搜索角色、元素、秘纹或分数...")
         self.search_input.setClearButtonEnabled(True)
-        self.search_input.setFixedWidth(210)
+        self.search_input.setFixedSize(210, 30)
         self.search_input.textChanged.connect(self._apply_record_filters)
-        arc_head.addWidget(self.search_input)
+        arc_head.addWidget(self.search_input, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.rainbow_only_btn = QPushButton("仅看彩评", self.archive_card)
         self.rainbow_only_btn.setToolTip("仅显示 Lv.31 / 9000 分以上纪录")
         self.rainbow_only_btn.setObjectName("ChipButton")
         self.rainbow_only_btn.setCheckable(True)
         self.rainbow_only_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.rainbow_only_btn.setFixedHeight(30)
         self.rainbow_only_btn.toggled.connect(self._apply_record_filters)
-        arc_head.addWidget(self.rainbow_only_btn)
+        arc_head.addWidget(self.rainbow_only_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.refresh_records_btn = QPushButton("刷新", self.archive_card)
-        self.refresh_records_btn.setObjectName("SecondaryButton")
+        self.refresh_records_btn.setObjectName("ChipButton")
         self.refresh_records_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.refresh_records_btn.setFixedHeight(30)
         self.refresh_records_btn.clicked.connect(self.refresh_records)
-        arc_head.addWidget(self.refresh_records_btn)
+        arc_head.addWidget(self.refresh_records_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.clear_records_btn = QPushButton("清空", self.archive_card)
+        self.clear_records_btn.setObjectName("ChipButton")
+        self.clear_records_btn.setToolTip("仅清空前台显示，不动本地日志文件")
+        self.clear_records_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_records_btn.setFixedHeight(30)
+        self.clear_records_btn.clicked.connect(self.clear_records_view)
+        arc_head.addWidget(self.clear_records_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.restore_records_btn = QPushButton("恢复全部", self.archive_card)
+        self.restore_records_btn.setObjectName("ChipButton")
+        self.restore_records_btn.setToolTip("重新显示清空前的历史纪录")
+        self.restore_records_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.restore_records_btn.setFixedHeight(30)
+        self.restore_records_btn.clicked.connect(self.restore_all_records)
+        self.restore_records_btn.setVisible(False)
+        arc_head.addWidget(self.restore_records_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         arc_layout.addLayout(arc_head)
 
@@ -661,7 +683,7 @@ class RecordsPage(QWidget):
         preview_head.addWidget(self.preview_title_lbl, 1)
 
         self.copy_summary_btn = QPushButton("复制摘要", self.archive_card)
-        self.copy_summary_btn.setObjectName("SecondaryButton")
+        self.copy_summary_btn.setObjectName("ChipButton")
         self.copy_summary_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.copy_summary_btn.setFixedHeight(28)
         self.copy_summary_btn.setEnabled(False)
@@ -767,6 +789,7 @@ class RecordsPage(QWidget):
             auto_chk = True
             auto_inst = False
             gh_token = ""
+            cleared_before = 0.0
             if self._settings is not None:
                 tele = bool(self._settings.get("enable_telemetry", False))
                 wp_path = str(self._settings.get("optional_wallpaper_path", "") or "")
@@ -774,6 +797,12 @@ class RecordsPage(QWidget):
                 auto_chk = bool(self._settings.get("auto_check_update", True))
                 auto_inst = bool(self._settings.get("auto_install_update", False))
                 gh_token = str(self._settings.get("github_token", "") or "").strip()
+                try:
+                    cleared_before = max(0.0, float(self._settings.get("records_cleared_before", 0.0) or 0.0))
+                except (TypeError, ValueError):
+                    cleared_before = 0.0
+            self._cleared_before = cleared_before
+            self.restore_records_btn.setVisible(cleared_before > 0.0)
             self.telemetry_switch.setChecked(tele)
             self.auto_check_switch.setChecked(auto_chk)
             self.auto_install_switch.setChecked(auto_inst)
@@ -1118,9 +1147,43 @@ class RecordsPage(QWidget):
     # ------------------------------------------------------------------
 
     def refresh_records(self) -> list[RunRecordEntry]:
-        self._all_records = scan_local_records(self._root)
+        scanned = scan_local_records(self._root)
+        if self._cleared_before > 0.0:
+            self._all_records = [e for e in scanned if e.sort_key > self._cleared_before]
+            self._hidden_records_count = len(scanned) - len(self._all_records)
+        else:
+            self._all_records = scanned
+            self._hidden_records_count = 0
+        self.restore_records_btn.setVisible(self._cleared_before > 0.0)
         self._apply_record_filters()
         return list(self._all_records)
+
+    def clear_records_view(self) -> None:
+        """Clear displayed records in the UI without touching any local log file on disk."""
+        max_existing = max((e.sort_key for e in self._all_records), default=0.0)
+        cutoff = max(time.time(), max_existing)
+        self._cleared_before = cutoff
+        self._hidden_records_count += len(self._all_records)
+        self._all_records = []
+        if self._settings is not None:
+            try:
+                self._settings.set("records_cleared_before", cutoff)
+            except Exception:
+                pass
+        self.restore_records_btn.setVisible(True)
+        self._apply_record_filters()
+
+    def restore_all_records(self) -> list[RunRecordEntry]:
+        """Reset the UI clear watermark and reload all local records from disk."""
+        self._cleared_before = 0.0
+        self._hidden_records_count = 0
+        if self._settings is not None:
+            try:
+                self._settings.set("records_cleared_before", 0.0)
+            except Exception:
+                pass
+        self.restore_records_btn.setVisible(False)
+        return self.refresh_records()
 
     def _apply_record_filters(self, *_args) -> None:
         query = self.search_input.text().strip().lower()
@@ -1152,19 +1215,27 @@ class RecordsPage(QWidget):
         shown_n = len(filtered)
         badge_txt = f"共 {total_n} 条" if shown_n == total_n else f"筛选 {shown_n} / {total_n} 条"
         self.record_count_badge.setText(badge_txt)
+        self.clear_records_btn.setEnabled(total_n > 0)
 
         if filtered:
             self.record_list.setCurrentRow(0)
             self._on_record_selected(0)
         else:
             self.copy_summary_btn.setEnabled(False)
-            self.preview_title_lbl.setText("暂无匹配的通关纪录")
-            if total_n == 0:
+            if total_n == 0 and self._cleared_before > 0.0:
+                self.preview_title_lbl.setText("已清空前台纪录显示")
+                self.record_preview.setPlainText(
+                    "已清空前台显示（本地日志文件完好保留，未被删除或修改）。\n\n"
+                    "后续新通关纪录点击「刷新」后会显示在这里，也可点击「恢复全部」重新查看历史纪录。"
+                )
+            elif total_n == 0:
+                self.preview_title_lbl.setText("暂无匹配的通关纪录")
                 self.record_preview.setPlainText(
                     "暂无本地通关纪录。\n\n"
                     "完成结算后，纪录会自动保存至 logs/auto_tower_ex/，点击右上角「刷新」即可查看。"
                 )
             else:
+                self.preview_title_lbl.setText("暂无匹配的通关纪录")
                 self.record_preview.setPlainText("当前筛选条件下没有匹配的通关纪录，可清空搜索关键词重试。")
 
     def _on_record_selected(self, row: int) -> None:

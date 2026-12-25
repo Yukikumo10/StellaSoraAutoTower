@@ -193,11 +193,55 @@ def test_optimal_potential_edit_solver_rules():
 
 def test_production_adapter_calls_real_auto_tower_ex():
     bootstrap_auto_tower_ex()
+    import custom.climb_tower.auto_tower_ex.ceiling_core as cc_mod
     import custom.climb_tower.auto_tower_ex.harmony as h_mod
     import custom.climb_tower.auto_tower_ex.potential as p_mod
     import custom.climb_tower.auto_tower_ex.progress as prog_mod
     import custom.climb_tower.auto_tower_ex.shop_strategy as ss_mod
 
+    # 1) Default enable_ceiling_core=True routes through clean-room CeilingCore engines
+    cc_calls = {"pot_choose": 0, "shop_sel": 0, "f12_eval": 0, "note_edit": 0}
+    orig_cc_pot = cc_mod.PotentialEngine.choose_on_screen
+    orig_cc_shop = cc_mod.EconomyEngine.select_best_shop_item
+    orig_cc_f12 = cc_mod.Pruner.evaluate_12f
+    orig_cc_edit = cc_mod.EconomyEngine.plan_ceiling_note_edit
+
+    def spy_cc_pot(self, *a, **kw):
+        cc_calls["pot_choose"] += 1
+        return orig_cc_pot(self, *a, **kw)
+
+    def spy_cc_shop(self, *a, **kw):
+        cc_calls["shop_sel"] += 1
+        return orig_cc_shop(self, *a, **kw)
+
+    def spy_cc_f12(self, *a, **kw):
+        cc_calls["f12_eval"] += 1
+        return orig_cc_f12(self, *a, **kw)
+
+    @classmethod
+    def spy_cc_edit(cls, *a, **kw):
+        cc_calls["note_edit"] += 1
+        return orig_cc_edit(*a, **kw)
+
+    team = load_team_from_share_code("balanced_444")
+    world = Tower8WorldModel(calibration_profile=DEFAULT_CALIBRATION_PROFILE)
+    ov_cc = PolicyOverrides(enable_650_abort=False, enable_12f_abort=True, f12_strictness=0.5)
+
+    with (
+        patch.object(cc_mod.PotentialEngine, "choose_on_screen", spy_cc_pot),
+        patch.object(cc_mod.EconomyEngine, "select_best_shop_item", spy_cc_shop),
+        patch.object(cc_mod.Pruner, "evaluate_12f", spy_cc_f12),
+        patch.object(cc_mod.EconomyEngine, "plan_ceiling_note_edit", spy_cc_edit),
+    ):
+        res_cc = world.simulate_run(team, seed=777, overrides=ov_cc)
+
+    assert res_cc.completed is True
+    assert cc_calls["pot_choose"] >= 25
+    assert cc_calls["shop_sel"] >= 4
+    assert cc_calls["f12_eval"] == 1
+    assert cc_calls["note_edit"] >= 1
+
+    # 2) Legacy fallback (enable_ceiling_core=False) preserves legacy modules cleanly
     calls = {"pot_choose": 0, "melody_sel": 0, "f12_eval": 0, "note_edit": 0}
 
     orig_choose = p_mod._PotentialDecision.choose
@@ -221,9 +265,14 @@ def test_production_adapter_calls_real_auto_tower_ex():
         calls["note_edit"] += 1
         return orig_edit(*a, **kw)
 
-    team = load_team_from_share_code("balanced_444")
-    world = Tower8WorldModel(calibration_profile=DEFAULT_CALIBRATION_PROFILE)
-    ov = PolicyOverrides(enable_650_abort=False, enable_12f_abort=True, f12_strictness=0.5)
+    ov = PolicyOverrides(
+        enable_ceiling_core=False,
+        max_refresh_general=5,
+        max_refresh_specified_drink=3,
+        enable_650_abort=False,
+        enable_12f_abort=True,
+        f12_strictness=0.5,
+    )
 
     with (
         patch.object(p_mod._PotentialDecision, "choose", spy_choose),
@@ -245,8 +294,19 @@ def test_crn_ablation_pairing_variance_reduction_and_progress_cb():
     ticks: list[tuple[int, int]] = []
     ab = run_crn_ablation(
         "light_721",
-        baseline_overrides=PolicyOverrides(enable_650_abort=False, enable_12f_abort=False, enable_harmony_floor=True),
-        candidate_overrides=PolicyOverrides(enable_650_abort=False, enable_12f_abort=False, enable_harmony_floor=False),
+        baseline_overrides=PolicyOverrides(
+            enable_ceiling_core=False,
+            max_refresh_general=5,
+            max_refresh_specified_drink=3,
+            enable_650_abort=False,
+            enable_12f_abort=False,
+            enable_harmony_floor=True,
+        ),
+        candidate_overrides=PolicyOverrides(
+            enable_ceiling_core=True,
+            enable_650_abort=False,
+            enable_12f_abort=False,
+        ),
         n_runs=80,
         seed=101,
         progress_cb=lambda cur, tot: ticks.append((cur, tot)),
@@ -328,14 +388,24 @@ def test_calibration_profile_integration_and_rare_pool_split():
             assert len(tk.rare_normals) == 3
             assert tk.rare_normals.issubset(set(tk.all_normals[:9]))
 
-    # If real calibration_profile.json is present, verify Sim-vs-Real fit on Water 5/5/3
+    # If real calibration_profile.json is present, verify R4 WorldModel Sim-vs-Real fit on Water 5/5/3
+    # against the historical legacy policy that generated those 28 empirical logs, and verify CeilingCore improves output
     if profile.get("empirical_targets"):
-        res_w = run_benchmark("water_553", n_runs=250, seed=42, calibration_profile=profile)
+        res_w = run_benchmark(
+            "water_553",
+            overrides=PolicyOverrides(enable_ceiling_core=False, max_refresh_general=5, max_refresh_specified_drink=3),
+            n_runs=250,
+            seed=42,
+            calibration_profile=profile,
+        )
         fit = evaluate_calibration_fit(res_w, profile)
         assert fit.compared_count >= 10
         assert fit.fail_count == 0, f"Expected 0 FAIL metrics on Water 5/5/3 after R4 alignment, got: {fit}"
         assert fit.pass_count >= 9, f"Expected >=9 PASS metrics on Water 5/5/3, got: {fit}"
         assert fit.mean_abs_rel_err_pct is not None and fit.mean_abs_rel_err_pct <= 5.5
+
+        res_cc = run_benchmark("water_553", n_runs=250, seed=42, calibration_profile=profile)
+        assert res_cc.edited_score_mean > res_w.edited_score_mean
 
 
 def test_r4_exact_state_space_kernels():
@@ -448,6 +518,7 @@ def test_zero_privacy_leaks_in_sim_modules():
         root / "sim" / "world_model.py",
         root / "sim" / "adapter.py",
         root / "sim" / "benchmark.py",
+        root / "files" / "agent" / "custom" / "climb_tower" / "auto_tower_ex" / "ceiling_core.py",
         root / "tests" / "test_sim.py",
     ]
     user_token = os.environ.get("USERNAME", "")
@@ -643,7 +714,8 @@ def test_fidelity_timing_event_reserve_and_e105_sample_guard():
     with patch.object(w2.adapter, "choose_potential_screen", side_effect=spy_choose):
         res = w2.simulate_run(team, seed=42, overrides=PolicyOverrides(enable_650_abort=False, enable_12f_abort=False))
     assert res.completed
-    assert len(seen_default_reserves) >= 19
+    # 13 fixed TeamExp DRAW nodes + event potential draws / refreshes, every one carrying reserved_coin=180
+    assert len(seen_default_reserves) >= 14
     assert all(rc == 180 for rc in seen_default_reserves)
 
     # 3) Full-clear elapsed_sec must not double-count refresh/enhance time on top of calibrated full_clear_sec
@@ -670,7 +742,12 @@ def test_whitelist_role_cap_sealing_guards_and_priority():
     wide_light_code = "AAAAogAAAHMAAABrzbADZYbJmCkcSWxSZCJJ"
     team = load_team_from_share_code(wide_light_code, forbidden=("光涟扩散",))
     adapter = ProductionPolicyAdapter()
-    adapter.start_run(team, PolicyOverrides(enable_whitelist_sealing=True), starting_notes=dict(team.starting_notes), ocr_seed=0)
+    adapter.start_run(
+        team,
+        PolicyOverrides(enable_ceiling_core=False, max_refresh_general=5, max_refresh_specified_drink=3, enable_whitelist_sealing=True),
+        starting_notes=dict(team.starting_notes),
+        ocr_seed=0,
+    )
     st = adapter.u650_state
     State = adapter.pot_state
     st.shop_visits = 2
@@ -791,10 +868,15 @@ def test_event_ev_upgrades_e117_e127_e102_all_languages():
 
     team = load_team_from_share_code("balanced_444")
     adapter = ProductionPolicyAdapter()
-    adapter.start_run(team, PolicyOverrides(), starting_notes=dict(team.starting_notes), ocr_seed=0)
+    adapter.start_run(
+        team,
+        PolicyOverrides(enable_ceiling_core=False, max_refresh_general=5, max_refresh_specified_drink=3),
+        starting_notes=dict(team.starting_notes),
+        ocr_seed=0,
+    )
     State = adapter.pot_state
 
-    # E117 picks +30c (idx 1); E118 picks gamble (idx 0)
+    # Legacy mode: E117 picks +30c (idx 1); E118 picks gamble (idx 0)
     assert adapter.choose_event_choice("117", [("赌", "辉光币或生命值发生随机变化！"), ("拿30", "获得30辉光币")], 800, dict(team.starting_notes)) == 1
     assert adapter.choose_event_choice("118", [("赌", "辉光币或生命值或潜能发生随机变化！"), ("拿30", "获得30辉光币")], 800, dict(team.starting_notes)) == 0
 
@@ -818,6 +900,12 @@ def test_event_ev_upgrades_e117_e127_e102_all_languages():
     ]
     assert adapter.choose_event_choice("102", e102_choices, 500, dict(team.starting_notes)) == 1
     assert adapter.choose_event_choice("102", e102_choices, 140, dict(team.starting_notes)) == 3
+
+    # 3) Default CeilingCore (enable_ceiling_core=True): upper-tail E117 gambles for +100c ceiling,
+    #    E121 buys guaranteed 100c potential, and E127 takes support potential until BOTH cores & optionals are maxed!
+    adapter.start_run(team, PolicyOverrides(enable_ceiling_core=True), starting_notes=dict(team.starting_notes), ocr_seed=0)
+    assert adapter.choose_event_choice("117", [("赌", "辉光币或生命值发生随机变化！"), ("拿30", "获得30辉光币")], 800, dict(team.starting_notes)) == 0
+    assert adapter.choose_event_choice("121", [("买", "消耗100辉光币，获得1个潜能"), ("赌", "50%恢复30%生命，50%概率获得1个潜能")], 800, dict(team.starting_notes)) == 0
 
 
 def test_9000_cliff_note_cap_guard():
@@ -868,7 +956,12 @@ def test_balanced_12f_checkpoint_budget_progress_and_guards():
 
     team = load_team_from_share_code("balanced_444", forbidden=("拼刃横扫",))
     adapter = ProductionPolicyAdapter()
-    adapter.start_run(team, PolicyOverrides(enable_12f_abort=True, god_roll_mode=True), starting_notes=dict(team.starting_notes), ocr_seed=0)
+    adapter.start_run(
+        team,
+        PolicyOverrides(enable_ceiling_core=False, enable_12f_abort=True, god_roll_mode=True),
+        starting_notes=dict(team.starting_notes),
+        ocr_seed=0,
+    )
     st = adapter.u650_state
     State = adapter.pot_state
     # 12 cores -> max_core_pts = 72, min_budget_progress = 72 * 0.34 = 24.48
@@ -1142,7 +1235,12 @@ def test_lv1_must_have_plus3_allowed_when_donor_gain_full_and_guarded():
     fire_code = "AAAAcgAAAHkAAAB+MAbA7ADNsAMAAMwGGAGBtwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADFG44glEA="
     team = load_team_from_share_code(fire_code, lang="cn")
     adapter = ProductionPolicyAdapter()
-    adapter.start_run(team, PolicyOverrides(), starting_notes=dict(team.starting_notes), ocr_seed=0)
+    adapter.start_run(
+        team,
+        PolicyOverrides(enable_ceiling_core=False, max_refresh_general=5, max_refresh_specified_drink=3),
+        starting_notes=dict(team.starting_notes),
+        ocr_seed=0,
+    )
     st = adapter.u650_state
     State = adapter.pot_state
 
@@ -1236,7 +1334,12 @@ def test_visible_plus3_cliff_guard_blocks_1_slot_buffer_and_allows_2_slot_buffer
     fire_code = "AAAAcgAAAHkAAAB+MAbA7ADNsAMAAMwGGAGBtwADRDYAA0QNAANEAwAAAAAAAAAAAAAAAADFG44glEA="
     team = load_team_from_share_code(fire_code, lang="cn")
     adapter = ProductionPolicyAdapter()
-    adapter.start_run(team, PolicyOverrides(), starting_notes=dict(team.starting_notes), ocr_seed=0)
+    adapter.start_run(
+        team,
+        PolicyOverrides(enable_ceiling_core=False, max_refresh_general=5, max_refresh_specified_drink=3),
+        starting_notes=dict(team.starting_notes),
+        ocr_seed=0,
+    )
     st = adapter.u650_state
     State = adapter.pot_state
 
@@ -1280,7 +1383,12 @@ def test_visible_plus3_cliff_guard_blocks_1_slot_buffer_and_allows_2_slot_buffer
     # Role with >=2 free buffer after reserving missing cores (wind_534 assist1: 3 cores, 1 opened + 2 missing -> free=4, 4-2=2>=2) -> allowed!
     wind_code = "AAAApgAAAIkAAAB7zbAjAAbDiAMMAKGGwYwAtwADRDgAA0P/AANEKwADRDkAA0PyAAND9QDF6hQoWIA="
     team_w = load_team_from_share_code(wind_code, lang="cn")
-    adapter.start_run(team_w, PolicyOverrides(), starting_notes=dict(team_w.starting_notes), ocr_seed=0)
+    adapter.start_run(
+        team_w,
+        PolicyOverrides(enable_ceiling_core=False, max_refresh_general=5, max_refresh_specified_drink=3),
+        starting_notes=dict(team_w.starting_notes),
+        ocr_seed=0,
+    )
     a1_w = team_w.trekkers[1]
     assert len(a1_w.lv6_cores) == 3 and a1_w.optionals
     State.owned_potentials.potentials = [
@@ -1423,3 +1531,167 @@ def test_settlement_panel_score_rank_cross_check_fixes_leading_digit_ocr_error()
     # Tiny noise (<100) must not be fabricated
     low_score, low_msg = _validate_and_correct_panel_score(42, 30)
     assert low_score == 42 and low_msg == ""
+
+
+def test_exact_rare_indices_assist_starting_notes_and_post_core_optional_edit():
+    # 1) Dark 59B with 3 real Ult-DMG assist discs (甜言蜜果 214014 + 空白的序章 214009 + 夏日午后的雨 214011)
+    code = encode_share_code(
+        [157, 145, 142],  # 花铃 / 乙叶 / 珂赛特
+        [
+            ([0, 1], [6, 6, 6, 0, 0, 0, 0, 0, 6, 0, 4, 0]),  # 4 Lv.6 + 1 mark-4 optional
+            ([0, 1], [6, 6, 1, 0, 0, 0, 6, 6, 0, 0, 0, 0]),  # 4 Lv.6 + 1 Lv.1+♥ must-have (idx 2)
+            ([0, 1], [6, 6, 0, 0, 0, 6, 0, 0, 6, 0, 6, 0]),
+        ],
+        main_disc_ids=[214057, 214045, 214058],
+        assist_disc_ids=[214014, 214009, 214011],
+        heart_marks=[[], [2], []],
+    )
+    team = load_team_from_share_code(code)
+    assert team.has_explicit_assist_discs is True
+    assert team.starting_notes == {
+        "melody_of_pummel": 14,
+        "melody_of_skill": 7,
+        "melody_of_stamina": 21,
+    }
+    assert team.starting_notes.get("melody_of_umbra", 0) == 0
+    assert team.starting_notes.get("melody_of_ultimate", 0) == 0
+    assert team.harmony_weights == (3, 3, 3, 3, 1, 1)
+
+    # Verify non-[0,3,6] CN rare normal pools are loaded accurately from catalog
+    t_bal = load_team_from_share_code("balanced_444")
+    cat_eye = t_bal.trekkers[0]
+    assert cat_eye.name == "猫眼"
+    assert cat_eye.rare_normals == frozenset(cat_eye.all_normals[i] for i in (1, 6, 7))
+
+    # 2) Stage-B 5-pt potential edit: once all Lv.6 cores are maxed, 0-loss Lv.1+♥ surplus & off-preset junk
+    #    transfer cleanly into unmaxed preset optionals without ever dropping donors below Lv.1!
+    m_tk, a1_tk, a2_tk = team.trekkers
+    opt_nm = m_tk.optionals[0][0]
+    must1_nm = a1_tk.lv1_must_have[0]
+    junk_nm = next(
+        nm for nm in a2_tk.all_normals
+        if nm not in a2_tk.lv6_cores and nm not in a2_tk.lv1_must_have and nm not in dict(a2_tk.optionals)
+    )
+    owned = {}
+    for tk in team.trekkers:
+        for nm in tk.lv6_cores:
+            owned[(tk.name, nm)] = 6
+    owned[(a1_tk.name, must1_nm)] = 4  # 0-loss donor: 3 surplus pts
+    owned[(a2_tk.name, junk_nm)] = 3   # junk donor: 2 surplus pts
+    owned[(m_tk.name, opt_nm)] = 1     # high-value main optional: needs 5 pts -> Lv.6
+
+    edited, used, meta = solve_optimal_potential_edit(team, owned, max_points=5)
+    assert used == 5
+    assert meta["core_grad_edited"] is True
+    assert meta["pot_edit_core_used"] == 0
+    assert meta["pot_edit_opt_used"] == 5
+    assert edited[(a1_tk.name, must1_nm)] == 1
+    assert edited[(a2_tk.name, junk_nm)] == 1
+    assert edited[(m_tk.name, opt_nm)] == 6
+    assert sum(edited.values()) == sum(owned.values())
+
+
+def test_ceiling_core_pity_trackers_knapsack_4star_discs_and_5lang_events():
+    import types
+
+    bootstrap_auto_tower_ex()
+    from custom.climb_tower.auto_tower_ex.ceiling_core import (
+        EconomyEngine,
+        Pruner,
+        build_ledger_from_runtime_state,
+        update_enhance_streak_from_screen,
+        update_observed_pity_from_screen,
+    )
+    from custom.climb_tower.auto_tower_ex.events import u650_ceiling_choose_event
+    from custom.climb_tower.climb_tower_event.models import Choice, EventInfo
+    from custom.climb_tower.climb_tower_potential.context import Trekker
+    from custom.climb_tower.climb_tower_potential.state import OwnedPotential
+
+    # 1) R4 (obs_P, obs_Q) pity belief transitions & +3 cap clearing
+    p_lv1 = [types.SimpleNamespace(old_level=0, new_level=1)]
+    p_lv2 = [types.SimpleNamespace(old_level=0, new_level=2)]
+    p_lv3 = [types.SimpleNamespace(old_level=0, new_level=3)]
+    assert update_observed_pity_from_screen(p_lv1, is_core=False, is_enhance=False, plus3_used=4, prev_p=False, prev_q=False) == (True, False)
+    assert update_observed_pity_from_screen(p_lv2, is_core=False, is_enhance=False, plus3_used=4, prev_p=True, prev_q=False) == (False, True)
+    assert update_observed_pity_from_screen(p_lv3, is_core=False, is_enhance=False, plus3_used=4, prev_p=False, prev_q=True) == (False, False)
+    assert update_observed_pity_from_screen(p_lv2, is_core=False, is_enhance=False, plus3_used=10, prev_p=False, prev_q=False) == (False, False)
+
+    # 2) Non-truncated enhance_streak_f: all old_level>=5 must NOT inflate streak_f
+    all_lv5 = [types.SimpleNamespace(old_level=5, new_level=6) for _ in range(3)]
+    low_lv = [types.SimpleNamespace(old_level=3, new_level=4)]
+    proc_2 = [types.SimpleNamespace(old_level=3, new_level=5)]
+    assert update_enhance_streak_from_screen(all_lv5, prev_plus2_used=2, prev_streak_f=1) == (2, 1)
+    assert update_enhance_streak_from_screen(low_lv, prev_plus2_used=2, prev_streak_f=1) == (2, 2)
+    assert update_enhance_streak_from_screen(proc_2, prev_plus2_used=2, prev_streak_f=2) == (3, 0)
+
+    # 3) 4-star main discs (3 harmonies total >= 3) properly verify bag notes
+    team = load_team_from_share_code("balanced_444")
+    adapter = ProductionPolicyAdapter()
+    adapter.start_run(team, PolicyOverrides(enable_ceiling_core=True), starting_notes=dict(team.starting_notes), ocr_seed=0)
+    st = adapter.u650_state
+    st.harmonies_spec = list(team.harmonies_spec[:3])
+    st.harmony_weights = [0, 0, 0]
+    adapter.sync_notes(dict(team.starting_notes), verified=True)
+    assert st.bag_notes_verified is True
+
+    # 4) F20 final-page 0-1 subset knapsack: 200c drink beats greedy 72c note when coins_now == 210
+    st.harmonies_spec = list(team.harmonies_spec)
+    st.harmony_weights = list(team.harmony_weights)
+    st.shop_visits = 4
+    st.shop_refresh_remaining_last = 0
+    ledger_f20 = build_ledger_from_runtime_state(coins=210, in_shop=True, shop_type="final", shop_refresh_remaining=0)
+    econ_f20 = EconomyEngine(ledger_f20)
+    it_note = types.SimpleNamespace(internal_name=team.core_note_ids[0], quantity=5, price=72, bought=False, grid_num=1, trekker_specified=False)
+    it_drink = types.SimpleNamespace(internal_name="potential_drink", quantity=1, price=200, bought=False, grid_num=2, trekker_specified=False)
+    picked_f20 = econ_f20.select_best_shop_item([it_note, it_drink], coins_now=210, current_enh_cost=540, can_refresh_later=False)
+    assert picked_f20 is it_drink
+
+    # 5) 5-region (CN / TW / EN / JP / KR) u650_ceiling_choose_event integration + unknown-wallet safety
+    e117_by_lang = {
+        "cn": ("辉光币或生命值发生随机变化！", "获得30辉光币"),
+        "tw": ("輝光幣或生命值隨機發生變化！", "獲得30輝光幣"),
+        "en": ("Coins or HP randomly changes!", "Obtain 30 Coins"),
+        "jp": ("コインまたはHPがランダムで変動する！", "コインを30枚獲得する"),
+        "kr": ("코인 또는 HP 랜덤 변화!", "30 코인 획득"),
+    }
+    for lg, (g_cons, s_cons) in e117_by_lang.items():
+        st.lang = lg
+        ev = EventInfo(question="117", choices=[Choice(text="A", consequence=g_cons, box=[0, 0, 1, 1]), Choice(text="B", consequence=s_cons, box=[1, 0, 1, 1])])
+        chosen_ch = u650_ceiling_choose_event(None, {}, ev, ev.choices)
+        assert chosen_ch is ev.choices[0], f"{lg} E117 should pick upper-tail gamble"
+
+    # Unknown wallet (context=None -> coins_read=-1) on a paid coin option safely returns None to fall back
+    st.lang = "cn"
+    ev_paid = EventInfo(
+        question="121",
+        choices=[
+            Choice(text="买", consequence="消耗100辉光币，获得1个潜能", box=[0, 0, 1, 1]),
+            Choice(text="赌", consequence="50%恢复30%生命，50%概率获得1个潜能", box=[1, 0, 1, 1]),
+        ],
+    )
+    assert u650_ceiling_choose_event(None, {}, ev_paid, ev_paid.choices) is None
+
+    # 6) Stage-B _core_progress(suggest=True) reports optional upgrade transfers & Pruner cold-start guard
+    fire_code = "AAAAcgAAAHkAAAB+MAbA7ADNsAMAAMwGGAGBtwADRDYAA0QNAANEAwAAAAAAAAAAAAAAAADFG44glEA="
+    team_fire = load_team_from_share_code(fire_code, lang="cn")
+    adapter.start_run(team_fire, PolicyOverrides(enable_ceiling_core=True), starting_notes=dict(team_fire.starting_notes), ocr_seed=0)
+    State = adapter.pot_state
+    State.owned_potentials.potentials = []
+    # Empty/cold-start owned potentials at 12F must NEVER false-abort
+    ledger_empty = build_ledger_from_runtime_state(coins=500, in_shop=True, shop_type="regular")
+    assert Pruner(ledger_empty).evaluate_12f(god_roll_mode=True)[0] is False
+
+    # Populate all Lv.6 cores at Lv.6, Lv.1+♥ 优势火力 at Lv.4 (3 zero-loss donor pts), optional 渡火轮回 at Lv.2
+    for si, tk in enumerate(team_fire.trekkers):
+        for nm in tk.lv6_cores:
+            State.owned_potentials.potentials.append(OwnedPotential(nm, 6, 6, Trekker(si, None, tk.name, si == 0), "common"))
+    State.owned_potentials.potentials.append(OwnedPotential("优势火力", 4, 1, Trekker(0, None, team_fire.trekkers[0].name, True), "common"))
+    opt_fire = team_fire.trekkers[2].optionals[0][0]
+    State.owned_potentials.potentials.append(OwnedPotential(opt_fire, 2, 1, Trekker(2, None, team_fire.trekkers[2].name, False), "common"))
+    prog_s = adapter.core_progress(suggest=True)
+    assert prog_s.after_edit == 0
+    assert prog_s.changes.get("优势火力") == -3
+    assert prog_s.changes.get(opt_fire) == 3
+    assert prog_s.retained_optional_levels == 5
+
+

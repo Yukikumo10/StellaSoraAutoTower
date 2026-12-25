@@ -57,6 +57,7 @@ from custom.climb_tower.auto_tower_ex.events import (
     _find_30_coin_choice,
     _find_free_leave_choice,
     u650_buy_random_notes_if_junk_low,
+    u650_ceiling_choose_event,
     u650_pick_event102_potential,
     u650_pick_free_potential,
     u650_pick_lowest_core_note,

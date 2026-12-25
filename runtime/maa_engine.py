@@ -243,8 +243,8 @@ def build_pipeline_override(config: RunConfig, project_root: Path | None = None)
             "post_wait_freezes": 0,
             "attach": {
                 "handler": "json",
-                "max_refresh_count": 5,
-                "reserved_coin": 180,
+                "max_refresh_count": 8,
+                "reserved_coin": 0,
             },
         },
         "星塔_节点_选择潜能_拿走_agent": {"pre_delay": 0, "post_delay": 120},

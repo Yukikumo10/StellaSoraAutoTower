@@ -60,7 +60,11 @@ def _quantile(sorted_vals: list[float], q: float) -> float:
 
 def _metric_summary(values: list[int | float]) -> dict[str, float | int]:
     if not values:
-        return {"n": 0, "mean": 0.0, "std": 0.0, "p10": 0.0, "p25": 0.0, "p50": 0.0, "p75": 0.0, "p90": 0.0}
+        return {
+            "n": 0, "mean": 0.0, "std": 0.0,
+            "p10": 0.0, "p25": 0.0, "p50": 0.0, "p75": 0.0,
+            "p90": 0.0, "p95": 0.0, "p99": 0.0, "p995": 0.0, "max": 0.0,
+        }
     fvals = sorted(float(v) for v in values)
     n = len(fvals)
     mean = sum(fvals) / n
@@ -74,6 +78,10 @@ def _metric_summary(values: list[int | float]) -> dict[str, float | int]:
         "p50": round(_quantile(fvals, 0.50), 2),
         "p75": round(_quantile(fvals, 0.75), 2),
         "p90": round(_quantile(fvals, 0.90), 2),
+        "p95": round(_quantile(fvals, 0.95), 2),
+        "p99": round(_quantile(fvals, 0.99), 2),
+        "p995": round(_quantile(fvals, 0.995), 2),
+        "max": round(fvals[-1], 2),
     }
 
 
@@ -297,14 +305,19 @@ def summarize_runs(
         "f12_coins": _metric_summary([r.f12_coins for r in runs if r.f12_coins is not None]),
         "f19_coins": _metric_summary([r.f19_coins for r in runs if r.f19_coins is not None]),
         "f20_coins": _metric_summary([r.f20_coins for r in runs if r.f20_coins is not None]),
+        "coins_end": _metric_summary([r.coins_end for r in completed]),
         "f12_core_notes": _metric_summary([r.f12_core_notes for r in runs if r.f12_core_notes is not None]),
         "final_notes": _metric_summary([r.final_notes_total for r in completed]),
         "final_core_notes": _metric_summary([r.final_core_notes for r in completed]),
         "final_grabs": _metric_summary([r.final_grabs for r in completed]),
+        "optional_levels_edited": _metric_summary([r.optional_levels_edited for r in completed]),
         "raw_score": _metric_summary([r.raw_score for r in completed]),
         "edited_score": _metric_summary([r.edited_score for r in completed]),
+        "edited_dps_proxy": _metric_summary([r.edited_dps_proxy for r in completed]),
+        "edited_ceiling_dps": _metric_summary([r.edited_ceiling_dps for r in completed]),
         "raw_harmony_sum": _metric_summary([r.raw_harmony_sum for r in completed]),
         "edited_harmony_sum": _metric_summary([r.edited_harmony_sum for r in completed]),
+        "high_harmony_levels_edited": _metric_summary([r.high_harmony_levels_edited for r in completed]),
         "team_gap_edited": _metric_summary([r.team_gap_edited for r in completed]),
         "pot_refreshes": _metric_summary([r.pot_refreshes for r in completed]),
         "total_enhances": _metric_summary([r.total_enhances for r in completed]),
@@ -698,6 +711,18 @@ def format_benchmark_report(res: BenchmarkResult, fit: CalibrationFitReport | No
         f"  F12 Core Notes : {res.metrics['f12_core_notes']['p25']:.0f} / {res.metrics['f12_core_notes']['p50']:.0f} / {res.metrics['f12_core_notes']['p75']:.0f}",
         f"  Final Grabs    : {res.metrics['final_grabs']['p25']:.0f} / {res.metrics['final_grabs']['p50']:.0f} / {res.metrics['final_grabs']['p75']:.0f}",
         f"  Harmony Edited : {res.metrics['edited_harmony_sum']['p25']:.1f} / {res.metrics['edited_harmony_sum']['p50']:.1f} / {res.metrics['edited_harmony_sum']['p75']:.1f}",
+        "",
+        "Upper-Tail Ceiling (p50 / p90 / p99 / p995 / max):",
+        f"  Ceiling DPS    : {res.metrics['edited_ceiling_dps']['p50']:.2f} / {res.metrics['edited_ceiling_dps']['p90']:.2f} / "
+        f"{res.metrics['edited_ceiling_dps']['p99']:.2f} / {res.metrics['edited_ceiling_dps']['p995']:.2f} / {res.metrics['edited_ceiling_dps']['max']:.2f}",
+        f"  Total Grabs    : {res.metrics['final_grabs']['p50']:.0f} / {res.metrics['final_grabs']['p90']:.0f} / "
+        f"{res.metrics['final_grabs']['p99']:.0f} / {res.metrics['final_grabs']['p995']:.0f} / {res.metrics['final_grabs']['max']:.0f}",
+        f"  Opt Lvls Edit  : {res.metrics['optional_levels_edited']['p50']:.1f} / {res.metrics['optional_levels_edited']['p90']:.1f} / "
+        f"{res.metrics['optional_levels_edited']['p99']:.1f} / {res.metrics['optional_levels_edited']['p995']:.1f} / {res.metrics['optional_levels_edited']['max']:.0f}",
+        f"  High Harmony   : {res.metrics['high_harmony_levels_edited']['p50']:.1f} / {res.metrics['high_harmony_levels_edited']['p90']:.1f} / "
+        f"{res.metrics['high_harmony_levels_edited']['p99']:.1f} / {res.metrics['high_harmony_levels_edited']['p995']:.1f} / {res.metrics['high_harmony_levels_edited']['max']:.0f}",
+        f"  F20 Dead Coins : {res.metrics['coins_end']['p50']:.0f} / {res.metrics['coins_end']['p90']:.0f} / "
+        f"{res.metrics['coins_end']['p99']:.0f}",
         f"  Invariants     : max_+3={res.invariant_checks['max_plus3_used']}/10, +3_after_cap={res.invariant_checks['plus3_offered_after_cap_total']}, "
         f"max_enh+2={res.invariant_checks['max_enhance_plus2_procs']}/5, cap_violations={res.invariant_checks['cap_violation_offers_total']}, "
         f"exp_mismatch={res.invariant_checks['team_exp_draws_mismatch']}",

@@ -126,12 +126,14 @@ class Universal650State:
     event_note_tier: int | None = None
     shop_tier_locked_on_page: bool = False
     shop_f19_refreshes_done: int = 0
+    shop_refresh_remaining_last: int = 2
     bag_notes_verified: bool = False
     verified_note_ids: set[str] = set()
     potentials_reliable: bool = True
     stage_baseline_d_overrides: dict[Any, float] = {}
 
     # 开关与配置
+    enable_ceiling_core: bool = True
     enable_650_abort: bool = True
     enable_12f_abort: bool = True
     god_roll_mode: bool = True
@@ -153,10 +155,13 @@ class Universal650State:
     f19_refresh_min_net_coins: int = 1550
     f19_max_refreshes: int = 1
     optional_total_level_cap: int = 6
-    max_refresh_general: int = 5
-    max_refresh_specified_drink: int = 3
+    max_refresh_general: int = 8
+    max_refresh_specified_drink: int = 6
 
     # 单局运行态
+    obs_pot_p: bool = False
+    obs_pot_q: bool = False
+    enhance_streak_f: int = 0
     gamble_650_triggered: bool = False
     gamble_650_coins_before: int = -1
     gamble_650_won: bool = False
@@ -229,10 +234,12 @@ class Universal650State:
         donor_effective_cap: bool = False,
         enable_whitelist_sealing: bool = True,
         enable_9k_note_cap: bool = True,
+        enable_ceiling_core: bool = True,
     ) -> None:
         from .discs import _build_harmonies_spec_from_disc_ids
         from .progress import _compute_base_note_tier, _compute_hypercarry_mode
 
+        cls.enable_ceiling_core = bool(enable_ceiling_core)
         cls.lang = _normalize_lang(decoded_preset.get("lang"))
         cls.enable_harmony_floor = enable_harmony_floor
         cls.harmony_floor_lv2_groups = max(0, min(6, harmony_floor_lv2_groups))
@@ -378,13 +385,17 @@ class Universal650State:
         cls.f1_extra_260_attempted = False
         cls.f12_deferred_notes = set()
         cls.shop_f19_refreshes_done = 0
+        cls.shop_refresh_remaining_last = 2
         cls.shop_tier_locked_on_page = False
         cls.base_note_tier = _compute_base_note_tier()
         cls.effective_note_tier = _initial_effective_note_tier(cls.base_note_tier)
         cls.effective_note_tier_reason = "init"
         cls.event_note_tier = None
         cls.enhance_plus2_count = 0
+        cls.enhance_streak_f = 0
         cls.new_plus3_count = 0
+        cls.obs_pot_p = False
+        cls.obs_pot_q = False
         cls.plus3_count_reliable = True
         cls.plus3_rejection_reasons = set()
         cls.note_counts = dict(cls.starting_note_counts)
@@ -497,7 +508,10 @@ class Universal650State:
                 "f1_extra_260_attempted": bool(cls.f1_extra_260_attempted),
                 "f12_deferred_notes": sorted(cls.f12_deferred_notes),
                 "enhance_plus2_count": cls.enhance_plus2_count,
+                "enhance_streak_f": int(cls.enhance_streak_f),
                 "new_plus3_count": cls.new_plus3_count,
+                "obs_pot_p": bool(cls.obs_pot_p),
+                "obs_pot_q": bool(cls.obs_pot_q),
                 "plus3_count_reliable": cls.plus3_count_reliable,
                 "plus3_rejection_reasons": sorted(cls.plus3_rejection_reasons),
                 "note_counts": {str(k): int(v) for k, v in cls.note_counts.items()},
@@ -578,7 +592,10 @@ class Universal650State:
         cls.f19_refreshes_used = max(0, int(data.get("f19_refreshes_used", 0)))
         cls.shop_f19_refreshes_done = cls.f19_refreshes_used
         cls.enhance_plus2_count = max(0, int(data.get("enhance_plus2_count", 0)))
+        cls.enhance_streak_f = max(0, min(4, int(data.get("enhance_streak_f", 0))))
         cls.new_plus3_count = max(0, int(data.get("new_plus3_count", 0)))
+        cls.obs_pot_p = bool(data.get("obs_pot_p", False))
+        cls.obs_pot_q = bool(data.get("obs_pot_q", False)) and (cls.new_plus3_count < 10)
         cls.plus3_count_reliable = data.get("plus3_count_reliable", not data.get("resumed_without_checkpoint", False)) is True
         reasons = data.get("plus3_rejection_reasons")
         cls.plus3_rejection_reasons = {reason for reason in reasons if isinstance(reason, str)} if isinstance(reasons, list) else set()
@@ -877,6 +894,16 @@ def _plan_note_edit(note_counts, harmonies_spec=None, *, base_score_no_h: int | 
         if len(Universal650State.harmony_weights) == len(spec)
         else None
     )
+    if Universal650State.enable_ceiling_core:
+        from .ceiling_core import EconomyEngine
+
+        plan, _, _ = EconomyEngine.plan_ceiling_note_edit(
+            note_counts,
+            spec,
+            harmony_weights=weights,
+            base_score_no_h=base_score_no_h,
+        )
+        return plan
     return _harmony_mod._plan_note_edit(
         note_counts,
         spec,

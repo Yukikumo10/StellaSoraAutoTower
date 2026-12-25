@@ -27,6 +27,13 @@
     ]
   },
   {
+    "description": "【1.5 連續衝頂事件求解器】連續衝頂核心開啟時統一按終局%DPS上分位估值決策，關閉或未識別時無損穿透下方規則",
+    "custom": "u650_ceiling_choose_event",
+    "consequences": [
+      ".+"
+    ]
+  },
+  {
     "description": "【2 免費拿潛能】無消耗直接拿潛能（Event127 援護畢業時改領免費音符）",
     "custom": "u650_pick_free_potential",
     "consequences": [

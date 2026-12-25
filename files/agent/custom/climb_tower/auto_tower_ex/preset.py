@@ -352,6 +352,9 @@ def decode_share_code(code: str, catalog: dict[str, Any] | None = None, lang: st
         # 备选按预设等级 5>4>3>2>1 排先后，同级带 ♥ 心标者优先
         optionals.sort(key=lambda pair: (-pair[1], 0 if pair[0] in heart_set else 1))
 
+        raw_rare_idx = tinfo.get("master_rare_idx" if is_main else "assist_rare_idx") or ()
+        rare_normals = [norm_pool[int(ri)] for ri in raw_rare_idx if 0 <= int(ri) < len(norm_pool)]
+
         parsed_trekkers.append({
             "slot": idx,
             "role": "main" if is_main else f"assist{idx}",
@@ -367,6 +370,7 @@ def decode_share_code(code: str, catalog: dict[str, Any] | None = None, lang: st
             "heart_marked": heart_marked,
             "optionals": optionals,
             "all_normals": list(norm_pool),
+            "rare_normals": rare_normals,
         })
 
     total_lv6_t0 = sum(len(t["lv6_t0"]) for t in parsed_trekkers)

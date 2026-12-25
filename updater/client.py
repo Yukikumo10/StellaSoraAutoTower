@@ -847,6 +847,8 @@ class UpdateManager:
                 tables["bin/SecondarySkill.json"],
                 tables["language/zh_CN/Item.json"],
                 tables["language/zh_CN/SecondarySkill.json"],
+                attr_bin=tables.get("bin/Attribute.json"),
+                sp_bin=tables.get("bin/SubNoteSkillPromoteGroup.json"),
                 i18n_tables=i18n_tables,
             )
 
@@ -889,6 +891,7 @@ class UpdateManager:
                 all_discs,
                 concerto_groups,
                 concerto_names,
+                item_bin=tables.get("bin/Item.json"),
                 i18n_tables=i18n_tables,
             )
 

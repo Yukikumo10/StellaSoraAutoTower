@@ -27,6 +27,13 @@
     ]
   },
   {
+    "description": "[1.5 Continuous Ceiling Event Solver] Evaluate upper-tail %DPS across all choices when enable_ceiling_core is active",
+    "custom": "u650_ceiling_choose_event",
+    "consequences": [
+      ".+"
+    ]
+  },
+  {
     "description": "[2 Free Potential] Free potential with zero cost (yields to free notes on E127 once supports are graduated)",
     "custom": "u650_pick_free_potential",
     "consequences": [

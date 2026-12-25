@@ -36,7 +36,9 @@ from .data_loader import (
     RAINBOW_CLIFF_SCORE,
     SimTeamSpec,
     compute_build_score,
+    compute_ceiling_dps_index,
     compute_dps_proxy,
+    compute_harmony_levels,
     lookup_build_rank,
 )
 
@@ -440,6 +442,11 @@ class SimRunResult:
     elapsed_sec: float
     owned_levels: dict[str, int] = field(default_factory=dict)
     final_note_counts: dict[str, int] = field(default_factory=dict)
+    edited_owned_levels: dict[str, int] = field(default_factory=dict)
+    edited_note_counts: dict[str, int] = field(default_factory=dict)
+    optional_levels_edited: int = 0
+    high_harmony_levels_edited: int = 0
+    edited_ceiling_dps: float = 0.0
 
 
 def solve_optimal_potential_edit(
@@ -449,15 +456,19 @@ def solve_optimal_potential_edit(
 ) -> tuple[dict[tuple[str, str], int], int, dict[str, Any]]:
     """Optimal 5-point cross-trekker ``臻藏之酿`` solver (min Lv.1, cannot unlock Lv.0).
 
-    Transfers surplus levels (``lv - 1``) from non-core donors (and surplus ``> 1`` on
-    ``lv1_must_have``) into opened unmaxed ``lv6_cores`` (``1 <= lv < 6``) in descending
-    DPS weight order.
+    Stage A transfers surplus levels (``lv - 1``) from non-core donors (draining 0-loss
+    ``lv1_must_have`` surplus first, then off-preset cards, then lowest-weight optionals)
+    into opened unmaxed ``lv6_cores`` (``1 <= lv < 6``) in descending DPS weight order.
+    Stage B uses any remaining edit budget to transfer surplus from strictly lower-value
+    donors (e.g. ``lv1_must_have`` ``Lv.2+`` or off-preset cards) into opened unmaxed
+    high-priority preset ``optionals`` (``1 <= lv < 6``).
     """
     edited = dict(owned_levels)
 
     target_lv6_keys: set[tuple[str, str]] = set()
     target_must1_keys: set[tuple[str, str]] = set()
     weight_map: dict[tuple[str, str], float] = {}
+    opt_weight_map: dict[tuple[str, str], float] = {}
     for tk in team.trekkers:
         for nm in tk.lv6_cores:
             key = (tk.name, nm)
@@ -467,19 +478,25 @@ def solve_optimal_potential_edit(
             key = (tk.name, nm)
             target_must1_keys.add(key)
             weight_map[key] = tk.dps_weights.get(nm, 0.9)
+        for nm, mark_lv in tk.optionals:
+            key = (tk.name, nm)
+            opt_weight_map[key] = tk.opt_weights.get(nm, 0.22 + 0.08 * int(mark_lv))
 
-    donors: list[tuple[int, tuple[str, str], int]] = []
-    opt_priority: dict[tuple[str, str], int] = {
-        (tk.name, nm): lv for tk in team.trekkers for nm, lv in tk.optionals
-    }
+    def _donor_marginal_loss(key: tuple[str, str]) -> float:
+        if key in target_must1_keys:
+            return 0.0  # Lv.1+♥ above Lv.1 is a pure 0-loss donor
+        if key in opt_weight_map:
+            return opt_weight_map[key]
+        return 0.05  # Off-preset non-forbidden junk card
+
+    donors: list[tuple[float, tuple[str, str], int]] = []
     for key, lv in edited.items():
         if key in target_lv6_keys:
             continue
         if any(bad in key[1] for bad in team.forbidden):
             continue
         if lv > 1:
-            prio = 0 if key in target_must1_keys else opt_priority.get(key, 0)
-            donors.append((prio, key, min(6, lv) - 1))
+            donors.append((_donor_marginal_loss(key), key, min(6, lv) - 1))
     donors.sort(key=lambda row: (row[0], row[1]))
     total_surplus = sum(s for _, _, s in donors)
 
@@ -505,9 +522,9 @@ def solve_optimal_potential_edit(
 
     recipients.sort(key=lambda row: (row[0], row[1]))
     open_gap = sum(g for _, _, g in recipients)
-    used = min(max_points, total_surplus, open_gap)
+    used_core = min(max_points, total_surplus, open_gap)
 
-    rem_out = used
+    rem_out = used_core
     for _, key, avail in donors:
         if rem_out <= 0:
             break
@@ -515,7 +532,7 @@ def solve_optimal_potential_edit(
         edited[key] -= take
         rem_out -= take
 
-    rem_in = used
+    rem_in = used_core
     for _, key, need in recipients:
         if rem_in <= 0:
             break
@@ -523,11 +540,42 @@ def solve_optimal_potential_edit(
         edited[key] = min(6, edited.get(key, 0) + add)
         rem_in -= add
 
+    # Stage B: Transfer leftover edit budget from strictly lower-value donors into unmaxed preset optionals
+    rem_budget = max_points - used_core
+    used_opt = 0
+    while rem_budget > 0:
+        cand_donors = [
+            (_donor_marginal_loss(k), k)
+            for k, lv in edited.items()
+            if lv > 1 and k not in target_lv6_keys and not any(bad in k[1] for bad in team.forbidden)
+        ]
+        cand_recips = [
+            (w, k)
+            for k, w in opt_weight_map.items()
+            if 1 <= edited.get(k, 0) < 6
+        ]
+        if not cand_donors or not cand_recips:
+            break
+        cand_donors.sort(key=lambda row: (row[0], row[1]))
+        cand_recips.sort(key=lambda row: (-row[0], row[1]))
+        d_loss, d_key = cand_donors[0]
+        r_gain, r_key = cand_recips[0]
+        if d_key == r_key or r_gain <= d_loss + 1e-6:
+            break
+        move = min(rem_budget, min(6, edited[d_key]) - 1, 6 - edited[r_key])
+        if move <= 0:
+            break
+        edited[d_key] -= move
+        edited[r_key] += move
+        rem_budget -= move
+        used_opt += move
+
+    used = used_core + used_opt
     main_tk = team.trekkers[0]
     main_opened = sum(1 for nm in main_tk.lv6_cores if edited.get((main_tk.name, nm), 0) >= 1)
     main_maxed = sum(1 for nm in main_tk.lv6_cores if edited.get((main_tk.name, nm), 0) >= 6)
     team_unopened = unopened_lv6 + unopened_must1
-    gap_edited = raw_gap - used
+    gap_edited = raw_gap - used_core
 
     meta = {
         "main_opened": main_opened,
@@ -535,6 +583,8 @@ def solve_optimal_potential_edit(
         "team_unopened": team_unopened,
         "team_gap_raw": raw_gap,
         "team_gap_edited": gap_edited,
+        "pot_edit_core_used": used_core,
+        "pot_edit_opt_used": used_opt,
         "core_grad_native": (team_unopened == 0 and raw_gap == 0),
         "core_grad_edited": (team_unopened == 0 and gap_edited == 0),
     }
@@ -773,12 +823,16 @@ class Tower8WorldModel:
         preferred_set = frozenset(preferred_notes)
         complement_notes = tuple(m for m in active_pool if m not in preferred_set)
 
-        # Initialize support-disc supply notes (~42)
+        # Initialize support-disc supply notes (exact Phase-8 assist_notes when 59B assist_disc_ids present, else ~42)
         note_counts: dict[str, int] = {m: 0 for m in active_pool}
         base_start_sum = sum(team.starting_notes.values())
-        scale_start = (self.support_disc_starting_notes / base_start_sum) if base_start_sum > 0 else 1.0
+        if team.assist_disc_ids:
+            scale_start = 1.0
+        else:
+            scale_start = (self.support_disc_starting_notes / base_start_sum) if base_start_sum > 0 else 1.0
         for mid, cnt in team.starting_notes.items():
-            note_counts[mid] = min(99, note_counts.get(mid, 0) + int(round(cnt * scale_start)))
+            if cnt > 0:
+                note_counts[mid] = min(99, note_counts.get(mid, 0) + int(round(cnt * scale_start)))
 
         # NoteStateSpace v5/r3 latent allocation & Polya urn counters
         _note_T, early_extra_floor, middle_extra_floor, late_extra_floors = r4_sample_note_allocation(rng_init)
@@ -1533,6 +1587,12 @@ class Tower8WorldModel:
 
             raw_dps = compute_dps_proxy(team, owned_map, pink_cnt, note_counts, raw_h_sum, raw_score)
             edited_dps = compute_dps_proxy(team, edited_map, pink_cnt, edited_notes, edited_h_sum, edited_score)
+            edited_ceil_dps = compute_ceiling_dps_index(team, edited_map, pink_cnt, edited_notes, edited_score)
+            opt_keys = {(tk.name, nm) for tk in team.trekkers for nm, _ in tk.optionals}
+            opt_lvs_edited = sum(min(6, max(0, int(edited_map.get(k, 0)))) for k in opt_keys)
+            per_h_edited = compute_harmony_levels(team, edited_notes)
+            hw_seq = team.harmony_weights if len(team.harmony_weights) == len(per_h_edited) else (1,) * len(per_h_edited)
+            high_h_edited = sum(lv for lv, hw in zip(per_h_edited, hw_seq) if int(hw) >= 2)
 
             if aborted_stage == "f2_650":
                 base_sec = self.timing["f2_650_abort_sec"]
@@ -1607,6 +1667,11 @@ class Tower8WorldModel:
                 elapsed_sec=round(elapsed_sec, 2),
                 owned_levels={f"{tk}/{nm}": lv for (tk, nm), lv in sorted(owned_map.items())},
                 final_note_counts=dict(note_counts),
+                edited_owned_levels={f"{tk}/{nm}": lv for (tk, nm), lv in sorted(edited_map.items())},
+                edited_note_counts=dict(edited_notes),
+                optional_levels_edited=opt_lvs_edited,
+                high_harmony_levels_edited=high_h_edited,
+                edited_ceiling_dps=edited_ceil_dps,
             )
 
         # ---- Execute Exact 45-Step R4 Tower 8 Route ----
