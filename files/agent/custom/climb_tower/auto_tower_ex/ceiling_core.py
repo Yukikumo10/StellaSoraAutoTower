@@ -12,9 +12,12 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections import OrderedDict
 import math
+from operator import itemgetter
 import re
 from dataclasses import dataclass, field
 from typing import Any
+
+_ITEM1 = itemgetter(1)
 
 from .harmony import (
     NOTE_COUNT_LIMIT,
@@ -42,6 +45,14 @@ NON_ELEMENT_MELODIES: tuple[str, ...] = (
     "melody_of_focus",
     "melody_of_stamina",
 )
+
+_ACTIVE_MELODY_POOL_CACHE: dict[str, tuple[tuple[str, ...], frozenset[str]]] = {
+    "": (NON_ELEMENT_MELODIES, frozenset(NON_ELEMENT_MELODIES)),
+    **{
+        m: ((m, *NON_ELEMENT_MELODIES), frozenset((m, *NON_ELEMENT_MELODIES)))
+        for m in ELEMENT_MELODIES
+    },
+}
 
 # Official CN StarTowerBuildRank.json: (level, min_score, atk_bonus)
 BUILD_RANK_TABLE: tuple[tuple[int, int, int], ...] = (
@@ -134,13 +145,15 @@ STAGE_FUTURE_COINS_OUTShop: dict[int, float] = {0: 4175.0, 1: 3150.0, 2: 1550.0,
 STAGE_NOTE_HORIZON: dict[int, float] = {0: 46.0, 1: 42.0, 2: 32.0, 3: 20.0, 4: 10.0}
 
 
+_R4_MAIN_WEIGHTS: tuple[int, ...] = (400, 400, 400, 320, 200, 80, 4)
+_R4_ASSIST_WEIGHTS: tuple[int, ...] = (300, 300, 240, 150, 60, 3)
+
+
 def r4_role_weight(owned_regular_count: int, slot: int) -> int:
     """Exact R4 role selection weight: main (slot 0, tau=6, mult=4), assist (slot 1/2, tau=5, mult=3)."""
-    tau = 6 if slot == 0 else 5
-    mult = 4 if slot == 0 else 3
-    rem = max(0, min(4, tau - max(0, owned_regular_count)))
-    inner = max(1, min(100, 30 * rem - 10))
-    return mult * inner
+    if slot == 0:
+        return _R4_MAIN_WEIGHTS[0 if owned_regular_count <= 0 else (6 if owned_regular_count >= 6 else owned_regular_count)]
+    return _R4_ASSIST_WEIGHTS[0 if owned_regular_count <= 0 else (5 if owned_regular_count >= 5 else owned_regular_count)]
 
 
 def r4_old_prob(owned_regular_count: int, slot: int) -> float:
@@ -190,18 +203,26 @@ def build_rank_white_dps_gain(score_before: float, score_after: float) -> float:
     smooth_val = 0.0
     for cliff_score, cliff_pct, width in ((7080.0, 5.20, 900.0), (9000.0, 3.55, 720.0)):
         if score_after < cliff_score:
-            p0 = max(0.0, 1.0 - (cliff_score - score_before) / width)
-            p1 = max(0.0, 1.0 - (cliff_score - score_after) / width)
+            p0 = 1.0 - (cliff_score - score_before) / width
+            if p0 < 0.0:
+                p0 = 0.0
+            p1 = 1.0 - (cliff_score - score_after) / width
+            if p1 < 0.0:
+                p1 = 0.0
             smooth_val += cliff_pct * 0.82 * (p1 * p1 - p0 * p0)
         elif score_before < cliff_score <= score_after:
             # Subtract the already-credited approach potential so total jump equals true cliff
-            p0 = max(0.0, 1.0 - (cliff_score - score_before) / width)
+            p0 = 1.0 - (cliff_score - score_before) / width
+            if p0 < 0.0:
+                p0 = 0.0
             smooth_val -= cliff_pct * 0.82 * (p0 * p0)
 
     # Above 9000, small continuous slope (+15 ATK per 330 score ~ 0.091% per 330 = 0.000275%/pt)
     if score_after > 9000.0 and atk1 == atk0:
-        hi_delta = max(0.0, score_after - max(9000.0, score_before))
-        smooth_val += hi_delta * 0.00028
+        hi_lo = 9000.0 if 9000.0 >= score_before else score_before
+        hi_delta = score_after - hi_lo
+        if hi_delta > 0.0:
+            smooth_val += hi_delta * 0.00028
     return exact_jump + smooth_val
 
 
@@ -224,6 +245,8 @@ class RoleSpec:
     pink_cores: tuple[str, ...] = ()
     card_kinds: dict[str, str] = field(default_factory=dict)
     forbidden_cards: frozenset[str] = frozenset()
+    rare_normals: tuple[str, ...] = ()
+    common_normals: tuple[str, ...] = ()
 
 
 @dataclass
@@ -241,12 +264,92 @@ class ScreenOffer:
     kind: str  # "pink" | "lv6" | "must1" | "opt" | "junk"
 
 
-_ROLES_SPEC_CACHE: dict[tuple[str, frozenset[str], bool], tuple[RoleSpec, ...]] = {}
+_ROLES_SPEC_CACHE: dict[tuple[str, frozenset[str], bool], tuple[tuple[RoleSpec, ...], dict[str, RoleSpec]]] = {}
+_INVENTORY_SUMMARY_LRU: OrderedDict[tuple[Any, ...], tuple[Any, ...]] = OrderedDict()
+_NOTE_STAGE_SUMMARY_LRU: OrderedDict[tuple[Any, ...], tuple[Any, ...]] = OrderedDict()
+_EMPTY_FROZENSET: frozenset[str] = frozenset()
 _HARMONY_MELODY_ROWS_CACHE: dict[
     tuple[Any, ...],
     dict[str, tuple[tuple[float, float, float, float, tuple[tuple[str, float], ...]], ...]],
 ] = {}
-_NOTE_EDIT_LRU_CACHE: OrderedDict[tuple[Any, ...], tuple[HarmonyPlan, float, tuple[int, ...]]] = OrderedDict()
+_COMPILED_DP_SPEC_CACHE: dict[
+    tuple[Any, ...],
+    tuple[
+        tuple[Any, ...],
+        tuple[str, ...],
+        tuple[int, ...],
+        tuple[tuple[tuple[int, ...], ...], ...],
+        tuple[tuple[tuple[int, tuple[tuple[int, int], ...]], ...], ...],
+    ],
+] = {}
+_NOTE_EDIT_LRU_CACHE: OrderedDict[
+    tuple[Any, ...],
+    tuple[tuple[int, float, int, tuple[int, ...], tuple[int, ...]], ...],
+] = OrderedDict()
+
+_BINOM_RARE_PROBS: dict[int, tuple[tuple[int, float], ...]] = {
+    1: ((0, 0.80), (1, 0.20)),
+    2: ((0, 0.64), (1, 0.32), (2, 0.04)),
+    3: ((0, 0.512), (1, 0.384), (2, 0.096), (3, 0.008)),
+}
+
+
+def _get_compiled_dp_spec(
+    harmonies_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]],
+) -> tuple[
+    tuple[Any, ...],
+    tuple[str, ...],
+    tuple[int, ...],
+    tuple[tuple[tuple[int, ...], ...], ...],
+    tuple[tuple[tuple[int, tuple[tuple[int, int], ...]], ...], ...],
+]:
+    spec_key = tuple(
+        (
+            h_nm,
+            tuple(
+                (
+                    int(lv),
+                    tuple((str(mk), int(thr)) for mk, thr in need.items())
+                    if len(need) <= 1
+                    else tuple(sorted((str(mk), int(thr)) for mk, thr in need.items())),
+                )
+                for lv, need in rows
+            ),
+        )
+        for h_nm, rows in harmonies_spec
+    )
+    compiled = _COMPILED_DP_SPEC_CACHE.get(spec_key)
+    if compiled is None:
+        sorted_spec = [
+            (h_nm, sorted(rows, key=lambda row: row[0]))
+            for h_nm, rows in harmonies_spec
+        ]
+        ids = tuple(sorted({str(k) for _, rows in sorted_spec for _, need in rows for k in need}))
+        zero = (0,) * len(ids)
+        id_pos = {k: i for i, k in enumerate(ids)}
+        req_steps_list: list[tuple[tuple[int, ...], ...]] = []
+        eval_list: list[tuple[tuple[int, tuple[tuple[int, int], ...]], ...]] = []
+        for _, rows in sorted_spec:
+            h_steps: list[tuple[int, ...]] = []
+            h_eval: list[tuple[int, tuple[tuple[int, int], ...]]] = []
+            required = zero
+            stopped_req = False
+            for lv, need in rows:
+                if not need:
+                    break
+                h_eval.append((int(lv), tuple((id_pos[str(mid)], int(thr)) for mid, thr in need.items())))
+                if not stopped_req:
+                    required = tuple(max(prev, int(need.get(k, 0))) for k, prev in zip(ids, required))
+                    if any(n > NOTE_COUNT_LIMIT for n in required):
+                        stopped_req = True
+                    else:
+                        h_steps.append(required)
+            req_steps_list.append(tuple(h_steps))
+            eval_list.append(tuple(h_eval))
+        compiled = (spec_key, ids, zero, tuple(req_steps_list), tuple(eval_list))
+        if len(_COMPILED_DP_SPEC_CACHE) < 64:
+            _COMPILED_DP_SPEC_CACHE[spec_key] = compiled
+    return compiled
 _GLOBAL_ROLE_MAX3_LRU: OrderedDict[tuple[Any, ...], list[tuple[float, float]]] = OrderedDict()
 _LAMBDA_COIN_LRU: OrderedDict[tuple[Any, ...], float] = OrderedDict()
 
@@ -267,7 +370,17 @@ def _get_compiled_harmony_melody_rows(
 
     key = (
         tuple(
-            (h_nm, len(rows), tuple(sorted(rows[0][1].items())) if rows else ())
+            (
+                h_nm,
+                len(rows),
+                (
+                    tuple(rows[0][1].items())
+                    if len(rows[0][1]) <= 1
+                    else tuple(sorted(rows[0][1].items()))
+                )
+                if rows
+                else (),
+            )
             for h_nm, rows in harmonies_spec
         ),
         hw_tuple,
@@ -375,11 +488,21 @@ class CeilingLedger:
         bag_notes_verified: bool = False,
         ignored_harmony_names: set[str] | None = None,
         base_harmony_weights: list[int] | tuple[int, ...] | None = None,
+        _owned_items_sig: tuple[tuple[tuple[str, str], int], ...] | None = None,
+        _notes_items_sig: tuple[tuple[str, int], ...] | None = None,
     ) -> None:
         self.decoded_preset = decoded_preset
-        self.forbidden = frozenset(forbidden_names)
+        self.forbidden = (
+            forbidden_names
+            if type(forbidden_names) is frozenset
+            else (frozenset(forbidden_names) if forbidden_names else _EMPTY_FROZENSET)
+        )
         self.harmonies_spec = list(harmonies_spec)
-        self.ignored_harmonies = frozenset(ignored_harmony_names or ())
+        self.ignored_harmonies = (
+            ignored_harmony_names
+            if type(ignored_harmony_names) is frozenset
+            else (frozenset(ignored_harmony_names) if ignored_harmony_names else _EMPTY_FROZENSET)
+        )
         raw_hw = list(harmony_weights) if len(harmony_weights) == len(self.harmonies_spec) else [1] * len(self.harmonies_spec)
         if base_harmony_weights is not None and len(base_harmony_weights) == len(self.harmonies_spec):
             self.base_harmony_weights = [max(0, min(3, int(w))) for w in base_harmony_weights]
@@ -397,7 +520,12 @@ class CeilingLedger:
         self.core_note_freq = dict(core_note_freq)
         self.owned_levels = dict(owned_levels)
         self.pink_core_count = int(pink_core_count)
-        self.note_counts = {str(k): min(NOTE_COUNT_LIMIT, max(0, int(v))) for k, v in note_counts.items()}
+        if _notes_items_sig is not None:
+            self.note_counts = dict(_notes_items_sig)
+            self._notes_items_sig: tuple[tuple[str, int], ...] | None = _notes_items_sig
+        else:
+            self.note_counts = {str(k): min(NOTE_COUNT_LIMIT, max(0, int(v))) for k, v in note_counts.items()}
+            self._notes_items_sig = None
         self.coins = max(0, int(coins))
         self.shop_visits = max(0, min(4, int(shop_visits)))
         self.in_shop = bool(in_shop)
@@ -412,14 +540,15 @@ class CeilingLedger:
         self.potentials_reliable = bool(potentials_reliable)
         self.bag_notes_verified = bool(bag_notes_verified)
         self.has_tier_split = bool(decoded_preset.get("has_lv6_tier_split", False))
+        self._preset_sig = str(self.decoded_preset.get("code") or id(self.decoded_preset))
+        self._owned_items_sig = _owned_items_sig
 
-        self.roles: tuple[RoleSpec, ...] = self._build_roles()
-        self.role_by_name: dict[str, RoleSpec] = {r.name: r for r in self.roles}
+        self.roles, self.role_by_name = self._build_roles()
         self._compute_summary_metrics()
 
-    def _build_roles(self) -> tuple[RoleSpec, ...]:
+    def _build_roles(self) -> tuple[tuple[RoleSpec, ...], dict[str, RoleSpec]]:
         cache_key = (
-            str(self.decoded_preset.get("code") or id(self.decoded_preset)),
+            self._preset_sig,
             self.forbidden,
             self.has_tier_split,
         )
@@ -493,6 +622,9 @@ class CeilingLedger:
                 else:
                     c_kinds[nm] = "junk"
 
+            rare_normals = tuple(nm for nm in all_norms if nm in rare_set)
+            common_normals = tuple(nm for nm in all_norms if nm in common_set)
+
             out.append(
                 RoleSpec(
                     slot=idx,
@@ -512,126 +644,329 @@ class CeilingLedger:
                     pink_cores=pinks,
                     card_kinds=c_kinds,
                     forbidden_cards=frozenset(forb_set_r),
+                    rare_normals=rare_normals,
+                    common_normals=common_normals,
                 )
             )
         res_tuple = tuple(out)
+        res_pair = (res_tuple, {r.name: r for r in res_tuple})
         if len(_ROLES_SPEC_CACHE) < 256:
-            _ROLES_SPEC_CACHE[cache_key] = res_tuple
-        return res_tuple
+            _ROLES_SPEC_CACHE[cache_key] = res_pair
+        return res_pair
 
     def _compute_summary_metrics(self) -> None:
-        self.owned_by_role: list[dict[str, int]] = [{} for _ in self.roles]
-        for (rname, pname), lv in self.owned_levels.items():
-            if lv <= 0:
-                continue
-            r = self.role_by_name.get(rname)
-            if r is not None:
-                self.owned_by_role[r.slot][pname] = min(6, int(lv))
+        owned_items_sig = self._owned_items_sig
+        if owned_items_sig is None:
+            owned_items_sig = tuple(
+                sorted((k, min(6, int(v))) for k, v in self.owned_levels.items() if v > 0)
+            )
+            self._owned_items_sig = owned_items_sig
 
-        self.role_reg_counts: list[int] = [len(d) for d in self.owned_by_role]
-        self.role_upgradable_counts: list[int] = [
-            sum(1 for lv in d.values() if 1 <= lv < 6) for d in self.owned_by_role
-        ]
-        self.role_unopened_lv6: list[int] = []
-        self.role_unopened_must1: list[int] = []
-        self.role_opened_core_gap: list[int] = []
-        self.role_opt_gap: list[int] = []
-
-        self.unmaxed_core_count = 0
-        self.unmaxed_other_count = 0
-        self.zero_loss_donor_pts = 0
-        self.opt_donor_pts = 0
-        self.total_core_weight_sum = 0.0
-        self.opened_core_upg_weights: list[float] = []
-
-        for r in self.roles:
-            owned_r = self.owned_by_role[r.slot]
-            lv6_set = set(r.lv6_cores)
-            must_set = set(r.lv1_must)
-            unop_6 = 0
-            unop_m1 = 0
-            open_gap_6 = 0
-            for nm in r.lv6_cores:
-                lv = owned_r.get(nm, 0)
-                w = r.core_weights[nm]
-                self.total_core_weight_sum += w
+        inv_key = (
+            self._preset_sig,
+            self.forbidden,
+            self.has_tier_split,
+            owned_items_sig,
+            self.shop_visits,
+            self.in_shop,
+        )
+        inv_cached = _INVENTORY_SUMMARY_LRU.get(inv_key)
+        if inv_cached is not None:
+            _INVENTORY_SUMMARY_LRU.move_to_end(inv_key)
+            (
+                cached_role_dicts,
+                self.role_reg_counts,
+                self.role_upgradable_counts,
+                self.role_unopened_lv6,
+                self.role_unopened_must1,
+                self.role_opened_core_gap,
+                self.role_opt_gap,
+                self.unmaxed_core_count,
+                self.unmaxed_other_count,
+                self.zero_loss_donor_pts,
+                self.opt_donor_pts,
+                self.total_core_weight_sum,
+                self.opened_core_upg_weights,
+                self.total_unopened_lv6,
+                self.total_unopened_must1,
+                self.total_opened_core_gap,
+                self.total_raw_core_gap,
+                self.avg_core_upg_val,
+                self.rem_fixed_draws,
+                self.rem_enhances,
+                self.rem_free_notes,
+                self.future_coins,
+                self.p_core_needs_donor,
+                self.rem_5pt_zero_loss_room,
+                self.rem_5pt_total_room,
+                self._enh_dilute_add_factor,
+                self._enh_dilute_rem_factor,
+                self._all_preset_done,
+                self._best_opt_w,
+                self._role_base_weights,
+                self._role_base_w_sum,
+                self._role_base_urgencies,
+                self._role_owned_sigs,
+                self._cur_reg_lvs,
+                self._role_has_unmaxed_normal,
+                self._rem_opt_lvs,
+            ) = inv_cached
+            self.owned_by_role = tuple(d.copy() for d in cached_role_dicts)
+        else:
+            owned_by_role_list: list[dict[str, int]] = [{} for _ in self.roles]
+            cur_reg_lvs = 0
+            for (rname, pname), lv in self.owned_levels.items():
                 if lv <= 0:
-                    unop_6 += 1
-                elif lv < 6:
-                    open_gap_6 += 6 - lv
-                    self.unmaxed_core_count += 1
-                    self.opened_core_upg_weights.append(1.34 * w)
-            for nm in r.lv1_must:
-                lv = owned_r.get(nm, 0)
-                if lv <= 0:
-                    unop_m1 += 1
-                elif lv > 1:
-                    self.zero_loss_donor_pts += lv - 1
+                    continue
+                clv = min(6, int(lv))
+                cur_reg_lvs += clv
+                r = self.role_by_name.get(rname)
+                if r is not None:
+                    owned_by_role_list[r.slot][pname] = clv
+            self._cur_reg_lvs = cur_reg_lvs
+            cached_role_dicts = tuple(owned_by_role_list)
+            self.owned_by_role = tuple(d.copy() for d in cached_role_dicts)
+
+            self.role_reg_counts = tuple(len(d) for d in self.owned_by_role)
+            self.role_upgradable_counts = tuple(
+                sum(1 for lv in d.values() if 1 <= lv < 6) for d in self.owned_by_role
+            )
+            unop_lv6_list: list[int] = []
+            unop_must1_list: list[int] = []
+            open_gap_list: list[int] = []
+            opt_gap_list: list[int] = []
+
+            self.unmaxed_core_count = 0
+            self.unmaxed_other_count = 0
+            self.zero_loss_donor_pts = 0
+            self.opt_donor_pts = 0
+            self.total_core_weight_sum = 0.0
+            opened_upg_weights_list: list[float] = []
+
+            for r in self.roles:
+                owned_r = self.owned_by_role[r.slot]
+                core_weights_r = r.core_weights
+                opts_r = r.optionals
+                unop_6 = 0
+                unop_m1 = 0
+                open_gap_6 = 0
+                for nm in r.lv6_cores:
+                    lv = owned_r.get(nm, 0)
+                    w = core_weights_r[nm]
+                    self.total_core_weight_sum += w
+                    if lv <= 0:
+                        unop_6 += 1
+                    elif lv < 6:
+                        open_gap_6 += 6 - lv
+                        self.unmaxed_core_count += 1
+                        opened_upg_weights_list.append(1.34 * w)
+                for nm in r.lv1_must:
+                    lv = owned_r.get(nm, 0)
+                    if lv <= 0:
+                        unop_m1 += 1
+                    elif lv > 1:
+                        self.zero_loss_donor_pts += lv - 1
+                        if lv < 6:
+                            self.unmaxed_other_count += 1
+                    else:
+                        self.unmaxed_other_count += 1
+
+                opt_g = 0
+                for nm in opts_r:
+                    lv = owned_r.get(nm, 0)
+                    if lv < 6:
+                        opt_g += 6 - lv
+
+                forb_self = self.forbidden
+                for nm, lv in owned_r.items():
+                    if nm in core_weights_r:
+                        continue
+                    if forb_self and any(bad in nm for bad in forb_self):
+                        continue
                     if lv < 6:
                         self.unmaxed_other_count += 1
-                else:
-                    self.unmaxed_other_count += 1
+                    if nm in opts_r:
+                        if lv > 1:
+                            self.opt_donor_pts += lv - 1
+                    else:
+                        if lv > 1:
+                            self.zero_loss_donor_pts += lv - 1
 
-            opt_g = 0
-            for nm in r.optionals:
-                lv = owned_r.get(nm, 0)
-                opt_g += max(0, 6 - lv)
+                unop_lv6_list.append(unop_6)
+                unop_must1_list.append(unop_m1)
+                open_gap_list.append(open_gap_6)
+                opt_gap_list.append(opt_g)
 
-            for nm, lv in owned_r.items():
-                if nm in lv6_set or nm in must_set:
-                    continue
-                if any(bad in nm for bad in self.forbidden):
-                    continue
-                if lv < 6:
-                    self.unmaxed_other_count += 1
-                if nm in r.optionals:
-                    if lv > 1:
-                        self.opt_donor_pts += lv - 1
-                else:
-                    if lv > 1:
-                        self.zero_loss_donor_pts += lv - 1
+            self.role_unopened_lv6 = tuple(unop_lv6_list)
+            self.role_unopened_must1 = tuple(unop_must1_list)
+            self.role_opened_core_gap = tuple(open_gap_list)
+            self.role_opt_gap = tuple(opt_gap_list)
+            self.opened_core_upg_weights = tuple(opened_upg_weights_list)
 
-            self.role_unopened_lv6.append(unop_6)
-            self.role_unopened_must1.append(unop_m1)
-            self.role_opened_core_gap.append(open_gap_6)
-            self.role_opt_gap.append(opt_g)
+            self.total_unopened_lv6 = sum(self.role_unopened_lv6)
+            self.total_unopened_must1 = sum(self.role_unopened_must1)
+            self.total_opened_core_gap = sum(self.role_opened_core_gap)
+            self.total_raw_core_gap = self.total_unopened_lv6 * 6 + self.total_unopened_must1 + self.total_opened_core_gap
+            self.avg_core_upg_val = (
+                sum(self.opened_core_upg_weights) / len(self.opened_core_upg_weights)
+                if self.opened_core_upg_weights
+                else 1.42
+            )
 
-        self.total_unopened_lv6 = sum(self.role_unopened_lv6)
-        self.total_unopened_must1 = sum(self.role_unopened_must1)
-        self.total_opened_core_gap = sum(self.role_opened_core_gap)
-        self.total_raw_core_gap = self.total_unopened_lv6 * 6 + self.total_unopened_must1 + self.total_opened_core_gap
-        self.avg_core_upg_val = (
-            sum(self.opened_core_upg_weights) / len(self.opened_core_upg_weights)
-            if self.opened_core_upg_weights
-            else 1.42
+            # Remaining natural free upgrades & draws from current floor through F20
+            self.rem_fixed_draws = STAGE_REM_FIXED_DRAWS[self.shop_visits]
+            self.rem_enhances = STAGE_REM_ENHANCES[self.shop_visits] + (1.5 if self.in_shop else 0.0)
+            self.rem_free_notes = STAGE_REM_FREE_NOTES[self.shop_visits]
+            self.future_coins = (
+                STAGE_FUTURE_COINS_INShop[max(1, self.shop_visits)]
+                if self.in_shop
+                else STAGE_FUTURE_COINS_OUTShop[self.shop_visits]
+            )
+
+            # Continuous probability [0, 1] that 5-pt edit at F20 will need donor surplus for Lv.6 cores
+            natural_core_Supply = self.rem_fixed_draws * 1.45 + self.rem_enhances * 1.15 + self.zero_loss_donor_pts
+            deficit_vs_supply = self.total_raw_core_gap - natural_core_Supply
+            # Smooth logistic probability of needing additional donor points for cores
+            self.p_core_needs_donor = 1.0 / (1.0 + math.exp(-0.28 * (deficit_vs_supply + 2.0)))
+            if self.total_unopened_lv6 == 0 and self.total_opened_core_gap <= self.zero_loss_donor_pts:
+                self.p_core_needs_donor = 0.05 if self.shop_visits >= 3 else 0.12
+            self.rem_5pt_zero_loss_room = max(0, 5 - self.zero_loss_donor_pts)
+            self.rem_5pt_total_room = max(0, 5 - (self.zero_loss_donor_pts + self.opt_donor_pts))
+
+            self._enh_dilute_add_factor = self._precompute_enh_dilute_factor(+1)
+            self._enh_dilute_rem_factor = self._precompute_enh_dilute_factor(-1)
+            self._all_preset_done = (self.total_raw_core_gap == 0 and all(g == 0 for g in self.role_opt_gap))
+            best_ow = 0.0
+            for rk in self.roles:
+                for ow in rk.opt_weights.values():
+                    if ow > best_ow:
+                        best_ow = ow
+            self._best_opt_w = best_ow
+            self._role_base_weights = tuple(
+                r4_role_weight(self.role_reg_counts[i], i) for i in range(len(self.roles))
+            )
+            self._role_base_w_sum = max(1, sum(self._role_base_weights))
+            self._role_base_urgencies = tuple(
+                self.role_unopened_lv6[i] * 2.10 * ri.role_factor
+                + self.role_unopened_must1[i] * 1.15 * ri.role_factor
+                + self.role_opened_core_gap[i] * 0.22 * ri.role_factor
+                for i, ri in enumerate(self.roles)
+            )
+            self._role_owned_sigs = tuple(tuple(sorted(d.items())) for d in cached_role_dicts)
+            self._role_has_unmaxed_normal = tuple(
+                any(cached_role_dicts[r.slot].get(nm, 0) < 6 for nm in r.all_normals)
+                for r in self.roles
+            )
+            self._rem_opt_lvs = sum(
+                max(0, 6 - cached_role_dicts[r.slot].get(nm, 0)) * (ow / 0.92)
+                for r in self.roles
+                for nm, ow in r.opt_weights.items()
+            )
+
+            _INVENTORY_SUMMARY_LRU[inv_key] = (
+                cached_role_dicts,
+                self.role_reg_counts,
+                self.role_upgradable_counts,
+                self.role_unopened_lv6,
+                self.role_unopened_must1,
+                self.role_opened_core_gap,
+                self.role_opt_gap,
+                self.unmaxed_core_count,
+                self.unmaxed_other_count,
+                self.zero_loss_donor_pts,
+                self.opt_donor_pts,
+                self.total_core_weight_sum,
+                self.opened_core_upg_weights,
+                self.total_unopened_lv6,
+                self.total_unopened_must1,
+                self.total_opened_core_gap,
+                self.total_raw_core_gap,
+                self.avg_core_upg_val,
+                self.rem_fixed_draws,
+                self.rem_enhances,
+                self.rem_free_notes,
+                self.future_coins,
+                self.p_core_needs_donor,
+                self.rem_5pt_zero_loss_room,
+                self.rem_5pt_total_room,
+                self._enh_dilute_add_factor,
+                self._enh_dilute_rem_factor,
+                self._all_preset_done,
+                self._best_opt_w,
+                self._role_base_weights,
+                self._role_base_w_sum,
+                self._role_base_urgencies,
+                self._role_owned_sigs,
+                self._cur_reg_lvs,
+                self._role_has_unmaxed_normal,
+                self._rem_opt_lvs,
+            )
+            if len(_INVENTORY_SUMMARY_LRU) > 256:
+                _INVENTORY_SUMMARY_LRU.popitem(last=False)
+
+        # Coin/inventory-independent note & harmony projection summary LRU
+        notes_items_sig = self._notes_items_sig
+        if notes_items_sig is None:
+            notes_items_sig = tuple(sorted(self.note_counts.items()))
+            self._notes_items_sig = notes_items_sig
+        h_spec_imm_key = tuple(
+            [
+                (h_nm, tuple([(lv, tuple(need.items())) for lv, need in rows]))
+                for h_nm, rows in self.harmonies_spec
+            ]
         )
-
-        # Remaining natural free upgrades & draws from current floor through F20
-        self.rem_fixed_draws = STAGE_REM_FIXED_DRAWS[self.shop_visits]
-        self.rem_enhances = STAGE_REM_ENHANCES[self.shop_visits] + (1.5 if self.in_shop else 0.0)
-        self.rem_free_notes = STAGE_REM_FREE_NOTES[self.shop_visits]
-        self.future_coins = (
-            STAGE_FUTURE_COINS_INShop[max(1, self.shop_visits)]
-            if self.in_shop
-            else STAGE_FUTURE_COINS_OUTShop[self.shop_visits]
+        note_stage_key = (
+            self.master_note,
+            self.core_note_ids,
+            tuple(self.core_note_freq.items()),
+            notes_items_sig,
+            self.shop_visits,
+            h_spec_imm_key,
+            tuple(self.harmony_weights),
+            tuple(self.base_harmony_weights),
         )
+        note_stage_cached = _NOTE_STAGE_SUMMARY_LRU.get(note_stage_key)
+        if note_stage_cached is not None:
+            _NOTE_STAGE_SUMMARY_LRU.move_to_end(note_stage_key)
+            (
+                self.active_melody_pool,
+                self.active_melody_set,
+                self.preferred_notes,
+                self.junk_notes_now,
+                cached_proj_notes,
+                self._proj_note_and_h_pts,
+                self._melody_h_rows,
+            ) = note_stage_cached
+            self.projected_notes = cached_proj_notes.copy()
+        else:
+            pool_entry = _ACTIVE_MELODY_POOL_CACHE.get(self.master_note)
+            if pool_entry is not None:
+                self.active_melody_pool, self.active_melody_set = pool_entry
+            else:
+                self.active_melody_pool = (self.master_note, *NON_ELEMENT_MELODIES) if self.master_note else NON_ELEMENT_MELODIES
+                self.active_melody_set = frozenset(self.active_melody_pool)
+            self.preferred_notes = tuple(m for m in self.core_note_ids if m in self.active_melody_set)
+            self.junk_notes_now = sum(v for k, v in self.note_counts.items() if k not in self.core_note_freq)
+            proj_notes_tmpl = self._project_free_notes()
+            self.projected_notes = proj_notes_tmpl.copy()
+            self._proj_note_and_h_pts = self._compute_proj_note_and_h_pts(proj_notes_tmpl)
+            self._melody_h_rows = _get_compiled_harmony_melody_rows(
+                self.harmonies_spec,
+                self.harmony_weights,
+                self.base_harmony_weights,
+            )
+            _NOTE_STAGE_SUMMARY_LRU[note_stage_key] = (
+                self.active_melody_pool,
+                self.active_melody_set,
+                self.preferred_notes,
+                self.junk_notes_now,
+                proj_notes_tmpl,
+                self._proj_note_and_h_pts,
+                self._melody_h_rows,
+            )
+            if len(_NOTE_STAGE_SUMMARY_LRU) > 128:
+                _NOTE_STAGE_SUMMARY_LRU.popitem(last=False)
 
-        # Continuous probability [0, 1] that 5-pt edit at F20 will need donor surplus for Lv.6 cores
-        natural_core_Supply = self.rem_fixed_draws * 1.45 + self.rem_enhances * 1.15 + self.zero_loss_donor_pts
-        deficit_vs_supply = self.total_raw_core_gap - natural_core_Supply
-        # Smooth logistic probability of needing additional donor points for cores
-        self.p_core_needs_donor = 1.0 / (1.0 + math.exp(-0.28 * (deficit_vs_supply + 2.0)))
-        if self.total_unopened_lv6 == 0 and self.total_opened_core_gap <= self.zero_loss_donor_pts:
-            self.p_core_needs_donor = 0.05 if self.shop_visits >= 3 else 0.12
-        self.rem_5pt_zero_loss_room = max(0, 5 - self.zero_loss_donor_pts)
-        self.rem_5pt_total_room = max(0, 5 - (self.zero_loss_donor_pts + self.opt_donor_pts))
-
-        # Active note pool & projected terminal build score
-        self.active_melody_pool = (self.master_note, *NON_ELEMENT_MELODIES) if self.master_note else NON_ELEMENT_MELODIES
-        self.active_melody_set = frozenset(self.active_melody_pool)
-        self.preferred_notes = tuple(m for m in self.core_note_ids if m in self.active_melody_set)
-        self.junk_notes_now = sum(v for k, v in self.note_counts.items() if k not in self.core_note_freq)
-        self.projected_notes = self._project_free_notes()
         self.projected_build_score = self._estimate_projected_build_score()
 
         # Precompute fast per-ledger invariants (eliminates 300k redundant calls per 20 runs)
@@ -641,20 +976,10 @@ class CeilingLedger:
         self._harm_lv_score_bonus = (
             build_rank_white_dps_gain(self.projected_build_score, self.projected_build_score + 120.0) * 0.45
         )
-        self._melody_h_rows = _get_compiled_harmony_melody_rows(
-            self.harmonies_spec,
-            self.harmony_weights,
-            self.base_harmony_weights,
-        )
         self._role_shift_cache: dict[tuple[int, bool, bool, bool], float] = {}
+        self._ctv_cache: dict[tuple[int, str, float, int, int, bool], float] = {}
         self._enh_ev_cache: dict[float | None, float] = {}
         self._note_pack_cache: dict[tuple[str, int], float] = {}
-        self._role_owned_sigs = tuple(tuple(sorted(d.items())) for d in self.owned_by_role)
-        self._preset_sig = str(self.decoded_preset.get("code") or id(self.decoded_preset))
-        self._enh_dilute_add_factor = self._precompute_enh_dilute_factor(+1)
-        self._enh_dilute_rem_factor = self._precompute_enh_dilute_factor(-1)
-        self._all_preset_done = (self.total_raw_core_gap == 0 and all(g == 0 for g in self.role_opt_gap))
-        self._best_opt_w = max((ow for rk in self.roles for ow in rk.opt_weights.values()), default=0.0)
         if self.enhance_plus2_used < 5 and self.rem_enhances > 0.5:
             _p2 = r4_enhance_plus2_prob(self.enhance_plus2_used, self.enhance_streak_f)
             self._enh_lv5_bonus = 0.14 + 0.14 * _p2
@@ -675,36 +1000,59 @@ class CeilingLedger:
         self._plus3_opp_cost = self._compute_plus3_opp_cost()
 
         tot_rem_draws = self.rem_fixed_draws + (est_future_drinks if self.shop_visits < 4 else max(0.0, float(self.coins) / 180.0))
-        r_weights = [r4_role_weight(self.role_reg_counts[r.slot], r.slot) for r in self.roles]
-        rw_sum = max(1, sum(r_weights))
+        r_weights = self._role_base_weights
+        rw_sum = self._role_base_w_sum
         self.role_unopened_die_prob: list[float] = []
         for r in self.roles:
             s_idx = r.slot
             share_r = r_weights[s_idx] / float(rw_sum)
             # Main also gets specified drinks (~20% of shop drinks)
-            eff_role_draws = tot_rem_draws * share_r + (0.20 * est_future_drinks if s_idx == 0 and self.shop_visits < 4 else 0.0)
+            spec_bonus = 0.20 * est_future_drinks if (s_idx == 0 and self.shop_visits < 4) else 0.0
+            eff_role_draws = tot_rem_draws * share_r + spec_bonus
             c_r = self.role_reg_counts[s_idx]
             u_r = self.role_upgradable_counts[s_idx]
             unop_mand_r = self.role_unopened_lv6[s_idx] + self.role_unopened_must1[s_idx]
-            if c_r >= r.tau and u_r >= 3:
-                new_slot_frac = 0.22  # Must wait for enhance/upgrade to trigger 3-slot padding
-            elif c_r >= r.tau:
-                new_slot_frac = max(0.33, (3 - u_r) / 3.0)
+            if c_r < r.tau and (c_r + unop_mand_r) > r.tau:
+                n_pre = r.tau - c_r
+                n_post = (c_r + unop_mand_r) - r.tau
+                pre_new_frac = sum(1.0 - r4_old_prob(c_step, s_idx) for c_step in range(c_r, r.tau)) / float(n_pre)
+                pre_hit_rate = min(0.85, (3.0 * pre_new_frac) / float(max(1, 12 - c_r)))
+                pre_exp_hits = eff_role_draws * 1.42 * pre_hit_rate
+
+                w_cap = r4_role_weight(r.tau, s_idx)
+                share_cap = w_cap / float(max(1, rw_sum - r_weights[s_idx] + w_cap))
+                eff_draws_cap = tot_rem_draws * share_cap + spec_bonus
+                post_hit_rate = min(0.85, (3.0 * 0.22) / float(max(1, 12 - r.tau)))
+                post_exp_hits = eff_draws_cap * 1.0 * post_hit_rate
+
+                expected_hits = (n_pre * pre_exp_hits + n_post * post_exp_hits) / float(unop_mand_r)
+                self.role_unopened_die_prob.append(math.exp(-expected_hits))
             else:
-                # Average new-card slot fraction across the trajectory c_r .. min(r.tau - 1, c_r + unop_mand_r)
-                c_end = min(r.tau - 1, c_r + max(0, unop_mand_r - 1))
-                steps = range(c_r, max(c_r, c_end) + 1)
-                new_slot_frac = sum(1.0 - r4_old_prob(c_step, s_idx) for c_step in steps) / float(len(steps))
-            unowned_cnt = max(1, 12 - c_r)
-            hit_rate_per_role_draw = min(0.85, (3.0 * new_slot_frac) / float(unowned_cnt))
-            reroll_mult = 1.0 if (c_r >= r.tau and u_r >= 3) else 1.42
-            expected_hits = eff_role_draws * reroll_mult * hit_rate_per_role_draw
-            self.role_unopened_die_prob.append(math.exp(-expected_hits))
+                if c_r >= r.tau and u_r >= 3:
+                    new_slot_frac = 0.22  # Must wait for enhance/upgrade to trigger 3-slot padding
+                elif c_r >= r.tau:
+                    new_slot_frac = max(0.33, (3 - u_r) / 3.0)
+                else:
+                    # Average new-card slot fraction across the trajectory c_r .. min(r.tau - 1, c_r + unop_mand_r)
+                    c_end = min(r.tau - 1, c_r + max(0, unop_mand_r - 1))
+                    steps = range(c_r, max(c_r, c_end) + 1)
+                    new_slot_frac = sum(1.0 - r4_old_prob(c_step, s_idx) for c_step in steps) / float(len(steps))
+                unowned_cnt = max(1, 12 - c_r)
+                hit_rate_per_role_draw = min(0.85, (3.0 * new_slot_frac) / float(unowned_cnt))
+                reroll_mult = 1.0 if (c_r >= r.tau and u_r >= 3) else 1.42
+                expected_hits = eff_role_draws * reroll_mult * hit_rate_per_role_draw
+                self.role_unopened_die_prob.append(math.exp(-expected_hits))
 
         # Coin shadow price (%DPS per coin) via lazy exact scale-invariant Dantzig knapsack dual
         self._lambda_coin: float | None = None
         self._computing_lambda: bool = False
-        self.pot_engine = PotentialEngine(self)
+        self._screen_ev_cache: dict[tuple[str, int | None, str, bool], float] = {}
+        self._screen_dist_cache: dict[tuple[str, int | None, str, bool], list[tuple[float, float]]] = {}
+        self._role_max3_cache: dict[tuple[int, str, bool], list[tuple[float, float]]] = {}
+
+    @property
+    def pot_engine(self) -> PotentialEngine:
+        return PotentialEngine(self)
 
     @property
     def lambda_coin(self) -> float:
@@ -742,15 +1090,44 @@ class CeilingLedger:
         # Note: off-tower elemental melodies (m in ELEMENT_MELODIES and m != master_note) get 0.0 free drops!
         return proj
 
+    def _compute_proj_note_and_h_pts(self, proj_notes: dict[str, float]) -> float:
+        proj_note_sum = 0.0
+        for v in proj_notes.values():
+            proj_note_sum += 99.0 if v > 99.0 else v
+        proj_h_sum = 0
+        if self.harmonies_spec:
+            int_proj = {k: int(round(99.0 if v > 99.0 else v)) for k, v in proj_notes.items()}
+            for _, lv_rows in self.harmonies_spec:
+                lv_hit = 0
+                prev_lv = -1
+                is_sorted = True
+                for lv, _ in lv_rows:
+                    if lv < prev_lv:
+                        is_sorted = False
+                        break
+                    prev_lv = lv
+                iter_rows = lv_rows if is_sorted else sorted(lv_rows, key=lambda x: x[0])
+                for lv, need in iter_rows:
+                    if not need:
+                        break
+                    for mid, thr in need.items():
+                        if int_proj.get(mid, 0) < thr:
+                            break
+                    else:
+                        lv_hit = lv
+                        continue
+                    break
+                proj_h_sum += lv_hit
+        return proj_note_sum * 15.0 + proj_h_sum * 120.0
+
     def _estimate_projected_build_score(self) -> float:
-        cur_reg_lvs = sum(self.owned_levels.values())
-        exp_future_lvs = self.rem_fixed_draws * 1.65 + self.rem_enhances * 1.35 + min(12.0, (self.coins + self.future_coins) / 230.0)
-        proj_reg_lvs = min(96.0, cur_reg_lvs + exp_future_lvs)
-        proj_note_sum = sum(min(99.0, v) for v in self.projected_notes.values())
-        int_proj_notes = {k: int(round(min(99.0, v))) for k, v in self.projected_notes.items()}
-        proj_h_sum = sum(lv for _, lv in _compute_harmonies_from_notes(int_proj_notes, self.harmonies_spec))
-        proj_pinks = 6 if self.shop_visits < 4 else max(self.pink_core_count, 6)
-        return proj_note_sum * 15.0 + proj_h_sum * 120.0 + proj_reg_lvs * 60.0 + proj_pinks * 180.0
+        cur_reg_lvs = self._cur_reg_lvs
+        c_div = (self.coins + self.future_coins) / 230.0
+        exp_future_lvs = self.rem_fixed_draws * 1.65 + self.rem_enhances * 1.35 + (12.0 if c_div > 12.0 else c_div)
+        raw_reg = cur_reg_lvs + exp_future_lvs
+        proj_reg_lvs = 96.0 if raw_reg > 96.0 else raw_reg
+        proj_pinks = 6 if self.shop_visits < 4 else (self.pink_core_count if self.pink_core_count > 6 else 6)
+        return self._proj_note_and_h_pts + proj_reg_lvs * 60.0 + proj_pinks * 180.0
 
     def _compute_coin_shadow_price(self) -> float:
         """Scale-invariant Dantzig continuous-knapsack dual shadow price using live PotentialEngine & EconomyEngine EVs."""
@@ -808,11 +1185,7 @@ class CeilingLedger:
 
         free_pot_lvs = self.rem_fixed_draws * 1.55 + (1.25 if self.shop_visits == 0 else 0.0)
         rem_core_lvs = max(0.0, float(self.total_raw_core_gap - self.zero_loss_donor_pts) - free_pot_lvs * 0.72)
-        rem_opt_lvs = sum(
-            max(0, 6 - self.owned_by_role[r.slot].get(nm, 0)) * (ow / 0.92)
-            for r in self.roles
-            for nm, ow in r.opt_weights.items()
-        )
+        rem_opt_lvs = self._rem_opt_lvs
 
         p3_share = min(1.0, self.plus3_rem / max(1.0, eff_pages * 1.8))
         p2_share = min(1.0, max(0, 5 - self.enhance_plus2_used) / max(1.0, float(rem_shops) * 2.0))
@@ -995,26 +1368,20 @@ class CeilingLedger:
 
         # 3) Symmetric cross-role draw-routing effect on remaining general draws!
         if opens_new_regular and self.rem_fixed_draws > 0.0:
-            w_before = [r4_role_weight(self.role_reg_counts[i], i) for i in range(len(self.roles))]
-            w_after = list(w_before)
-            w_after[slot] = r4_role_weight(c_next, slot)
-            s_before = max(1, sum(w_before))
-            s_after = max(1, sum(w_after))
+            w_before = self._role_base_weights
+            s_before = self._role_base_w_sum
+            w_slot_new = r4_role_weight(c_next, slot)
+            s_after = max(1, s_before - w_before[slot] + w_slot_new)
+            base_u = self._role_base_urgencies
 
-            # Urgency of each role receiving general draws
-            role_urgencies: list[float] = []
-            for i, ri in enumerate(self.roles):
-                u_i = (
-                    self.role_unopened_lv6[i] * 2.10 * ri.role_factor
-                    + self.role_unopened_must1[i] * 1.15 * ri.role_factor
-                    + self.role_opened_core_gap[i] * 0.22 * ri.role_factor
-                )
+            ev_before = 0.0
+            ev_after = 0.0
+            for i in range(len(self.roles)):
+                u_i = base_u[i]
                 if i == slot and is_mandatory_target:
-                    u_i = max(0.0, u_i - 2.10 * ri.role_factor)
-                role_urgencies.append(u_i)
-
-            ev_before = sum((w_before[i] / s_before) * role_urgencies[i] for i in range(len(self.roles)))
-            ev_after = sum((w_after[i] / s_after) * role_urgencies[i] for i in range(len(self.roles)))
+                    u_i = max(0.0, u_i - 2.10 * self.roles[i].role_factor)
+                ev_before += (w_before[i] / s_before) * u_i
+                ev_after += ((w_slot_new if i == slot else w_before[i]) / s_after) * u_i
             # Scale over effective upcoming general + drink draws
             eff_draws = min(8.0, self.rem_fixed_draws + 2.0)
             val += (ev_after - ev_before) * eff_draws * 0.38
@@ -1059,8 +1426,26 @@ class CeilingLedger:
         if r is None or new_lv <= old_lv:
             return -20.0
 
-        ol = max(0, min(6, int(old_lv)))
-        nl = max(ol + 1, min(6, int(new_lv)))
+        ol = int(old_lv)
+        if ol < 0:
+            ol = 0
+        elif ol > 6:
+            ol = 6
+        nl = int(new_lv)
+        if nl <= ol:
+            nl = ol + 1
+        if nl > 6:
+            nl = 6
+        if kind == "lv6" or kind == "must1":
+            weight_val = r.core_weights.get(pot_name, r.role_factor)
+        elif kind == "opt":
+            weight_val = r.opt_weights.get(pot_name, 0.45)
+        else:
+            weight_val = 0.0
+        ctv_key = (r.slot, kind, weight_val, ol, nl, is_enhance)
+        cached_v = self._ctv_cache.get(ctv_key)
+        if cached_v is not None:
+            return cached_v
         span = nl - ol
         opens_new = (ol == 0)
         finishes_6 = (nl >= 6)
@@ -1068,7 +1453,7 @@ class CeilingLedger:
         val = 0.0
 
         if kind == "lv6":
-            w = r.core_weights.get(pot_name, r.role_factor)
+            w = weight_val
             if opens_new:
                 # MDP-consistent tie-break activation (0.16*w) + true Lv.0 stranding prevention (2.30*p_die*w) + level gain
                 p_die = self.role_unopened_die_prob[r.slot]
@@ -1077,7 +1462,9 @@ class CeilingLedger:
                 if nl == 1:
                     # Premature 0->1 lock + old_prob pool-clog cost: opening a safe core at Lv.1 forfeits ~1.2 free birth
                     # levels AND adds 2 extra upgrade steps of pool clog before clearing (smoothly vanishes as p_die rises!)
-                    p3_avail = min(1.0, float(self.plus3_rem) / float(max(1, self.total_unopened_lv6)))
+                    unop_6_denom = self.total_unopened_lv6 if self.total_unopened_lv6 > 1 else 1
+                    p3_ratio = float(self.plus3_rem) / float(unop_6_denom)
+                    p3_avail = 1.0 if p3_ratio > 1.0 else p3_ratio
                     clog_pen = 0.34 if self.role_reg_counts[r.slot] < r.tau else 0.0
                     val -= (1.0 - p_die) * (0.88 + 0.52 * p3_avail + clog_pen) * w
             else:
@@ -1085,27 +1472,29 @@ class CeilingLedger:
                 if finishes_6:
                     # Finishing an owned Lv.6 core permanently shrinks both enhance and old_prob upgrade pools
                     val += 0.26 * w
-            val += self.role_slot_shift_value(r, opens_new, finishes_6, is_mandatory_target=True)
+            if opens_new or finishes_6:
+                val += self.role_slot_shift_value(r, opens_new, finishes_6, is_mandatory_target=True)
             if not is_enhance and opens_new and nl >= 3 and self.plus3_rem > 0:
-                val -= self.plus3_quota_opportunity_cost()
+                val -= self._plus3_opp_cost
 
         elif kind == "must1":
-            w = r.core_weights.get(pot_name, r.role_factor)
+            w = weight_val
             if opens_new:
                 p_die = self.role_unopened_die_prob[r.slot]
                 val += (1.42 + 2.50 * p_die) * w
-                extra_donor = max(0, nl - 1)
+                extra_donor = nl - 1 if nl > 1 else 0
             else:
                 extra_donor = span
 
             if extra_donor > 0:
                 # Pure 0-loss donor levels: valuable up to 5-pt edit room (transfers into cores or optionals)
-                useful_core_donor = min(extra_donor, self.rem_5pt_zero_loss_room)
+                useful_core_donor = extra_donor if extra_donor < self.rem_5pt_zero_loss_room else self.rem_5pt_zero_loss_room
                 recip_val = (
                     self.p_core_needs_donor * (0.86 * self.avg_core_upg_val)
                     + (1.0 - self.p_core_needs_donor) * (0.62 * self._best_opt_w)
                 )
-                val += useful_core_donor * recip_val + max(0, extra_donor - useful_core_donor) * 0.04
+                rem_ed = extra_donor - useful_core_donor
+                val += useful_core_donor * recip_val + (rem_ed * 0.04 if rem_ed > 0 else 0.0)
 
             # Dilution cost if card enters/stays unmaxed in enhance pool
             if opens_new and not finishes_6:
@@ -1113,39 +1502,41 @@ class CeilingLedger:
             elif not opens_new and finishes_6:
                 val -= self.enhance_pool_dilution_cost(-1, 0.25)
 
-            val += self.role_slot_shift_value(r, opens_new, finishes_6, is_mandatory_target=opens_new)
+            if opens_new or finishes_6:
+                val += self.role_slot_shift_value(r, opens_new, finishes_6, is_mandatory_target=opens_new)
             if not is_enhance and opens_new and nl >= 3 and self.plus3_rem > 0:
-                val -= self.plus3_quota_opportunity_cost()
+                val -= self._plus3_opp_cost
 
         elif kind == "opt":
-            raw_ow = r.opt_weights.get(pot_name, 0.45)
+            raw_ow = weight_val
             ow = raw_ow * (0.35 + 0.65 * self.opt_retention_prob)
             direct_open = 0.88 * ow
             direct_step = 0.80 * ow
             # Levels >= 2 within the 5-pt edit room transfer 1-for-1 into Lv.6 cores when cores need donors,
             # and remain as real combat optional levels when cores finish natively!
-            transfer_step_val = (
-                self.p_core_needs_donor * max(direct_step, 0.94 * self.avg_core_upg_val)
-                + (1.0 - self.p_core_needs_donor) * direct_step
-            )
+            core_cand = 0.94 * self.avg_core_upg_val
+            hi_step = direct_step if direct_step >= core_cand else core_cand
+            transfer_step_val = self.p_core_needs_donor * hi_step + (1.0 - self.p_core_needs_donor) * direct_step
             if opens_new:
                 extra_lvs = nl - 1
-                useful_d = min(extra_lvs, self.rem_5pt_total_room)
+                useful_d = extra_lvs if extra_lvs < self.rem_5pt_total_room else self.rem_5pt_total_room
                 rem_lvs = extra_lvs - useful_d
                 val += direct_open + useful_d * transfer_step_val + rem_lvs * direct_step
                 if not finishes_6:
                     val -= self.enhance_pool_dilution_cost(+1, direct_step)
             else:
-                useful_d = min(span, self.rem_5pt_total_room)
+                useful_d = span if span < self.rem_5pt_total_room else self.rem_5pt_total_room
                 rem_lvs = span - useful_d
                 val += useful_d * transfer_step_val + rem_lvs * direct_step
                 if finishes_6:
                     val -= self.enhance_pool_dilution_cost(-1, direct_step)
 
-            val += self.role_slot_shift_value(r, opens_new, finishes_6, is_mandatory_target=False)
+            if opens_new or finishes_6:
+                val += self.role_slot_shift_value(r, opens_new, finishes_6, is_mandatory_target=False)
             if not is_enhance and opens_new and nl >= 3 and self.plus3_rem > 0:
                 eff_last_step = transfer_step_val if self.rem_5pt_total_room >= 2 else direct_step
-                val -= min(eff_last_step * 0.88, self.plus3_quota_opportunity_cost())
+                cap_p3 = eff_last_step * 0.88
+                val -= cap_p3 if cap_p3 < self._plus3_opp_cost else self._plus3_opp_cost
 
         else:  # "junk" (off-preset non-forbidden card)
             direct_step = 0.05
@@ -1155,13 +1546,21 @@ class CeilingLedger:
                 val += base_open + 0.03 * nl - self.enhance_pool_dilution_cost(+1, direct_step)
             else:
                 # Already-owned off-preset card: only late-run stop-loss 5-pt donor value when cores still need donors
-                useful_d = min(span, self.rem_5pt_zero_loss_room) if self.shop_visits >= 3 else 0
+                donor_room = self.rem_5pt_zero_loss_room if self._all_preset_done else self.rem_5pt_total_room
+                useful_d = (span if span < donor_room else donor_room) if self.shop_visits >= 3 else 0
                 recip_val = self.p_core_needs_donor * (self.avg_core_upg_val * 0.45) + 0.04
                 val += useful_d * recip_val + (span - useful_d) * 0.04
                 if finishes_6:
                     val -= self.enhance_pool_dilution_cost(-1, direct_step)
 
-            val += self.role_slot_shift_value(r, opens_new, finishes_6, is_mandatory_target=False)
+            if opens_new or finishes_6:
+                shift_v = self.role_slot_shift_value(r, opens_new, finishes_6, is_mandatory_target=False)
+                if opens_new and not self._all_preset_done and shift_v > 0.0:
+                    unop_mand_r = self.role_unopened_lv6[r.slot] + self.role_unopened_must1[r.slot]
+                    cap_s = 0.0 if unop_mand_r > 0 else 0.95
+                    if shift_v > cap_s:
+                        shift_v = cap_s
+                val += shift_v
             if not is_enhance and opens_new and nl >= 3 and self.plus3_rem > 0:
                 val -= self._plus3_opp_cost * 1.20
 
@@ -1176,6 +1575,7 @@ class CeilingLedger:
             elif ol < 5 and nl == 5:
                 val -= self._enh_lv5_pen * w_scale
 
+        self._ctv_cache[ctv_key] = val
         return val
 
 
@@ -1184,9 +1584,9 @@ class PotentialEngine:
 
     def __init__(self, ledger: CeilingLedger) -> None:
         self.ledger = ledger
-        self._screen_ev_cache: dict[tuple[str, int | None, str, bool], float] = {}
-        self._screen_dist_cache: dict[tuple[str, int | None, str, bool], list[tuple[float, float]]] = {}
-        self._role_max3_cache: dict[tuple[int, str, bool], list[tuple[float, float]]] = {}
+        self._screen_ev_cache = ledger._screen_ev_cache
+        self._screen_dist_cache = ledger._screen_dist_cache
+        self._role_max3_cache = ledger._role_max3_cache
 
     def score_offer(self, offer: ScreenOffer, *, is_enhance: bool) -> float:
         if offer.is_forbidden:
@@ -1233,39 +1633,29 @@ class PotentialEngine:
         L = self.ledger
         owned_r = L.owned_by_role[r.slot]
         c_r = L.role_reg_counts[r.slot]
-
-        unowned_rare = [nm for nm in r.all_normals if nm not in owned_r and nm in r.rare_set]
-        unowned_comm = [nm for nm in r.all_normals if nm not in owned_r and nm in r.common_set]
-        old_rare = [(nm, lv) for nm, lv in owned_r.items() if 1 <= lv < 6 and nm in r.rare_set]
-        old_comm = [(nm, lv) for nm, lv in owned_r.items() if 1 <= lv < 6 and nm in r.common_set]
-
-        spans = self.expected_new_card_spans(first_card=first_card)
+        rare_set = r.rare_set
         forb_r = r.forbidden_cards
         kinds_r = r.card_kinds
         ctv = L.card_transition_value
-        junk_new_cached: float | None = None
 
-        def _new_val(nm: str) -> float:
-            nonlocal junk_new_cached
-            if nm in forb_r:
-                return -25.0
-            kind = kinds_r.get(nm, "junk")
-            if kind == "junk":
-                if junk_new_cached is None:
-                    acc_j = 0.0
-                    for sp, prob in spans:
-                        acc_j += prob * ctv(r, nm, "junk", 0, sp, is_enhance=False)
-                    junk_new_cached = acc_j
-                return junk_new_cached
-            acc = 0.0
-            for sp, prob in spans:
-                acc += prob * ctv(r, nm, kind, 0, sp, is_enhance=False)
-            return acc
+        old_rare: list[tuple[str, int]] = []
+        old_comm: list[tuple[str, int]] = []
+        for nm, lv in owned_r.items():
+            if 1 <= lv < 6:
+                if nm in rare_set:
+                    old_rare.append((nm, lv))
+                elif nm in r.common_set:
+                    old_comm.append((nm, lv))
 
-        def _old_val(nm: str, lv: int) -> float:
-            if nm in forb_r:
-                return -25.0
-            return ctv(r, nm, kinds_r.get(nm, "junk"), lv, 6 if lv >= 5 else lv + 1, is_enhance=False)
+        n_old_elig = (
+            len(old_rare)
+            if rarity_mode == "rare"
+            else (len(old_comm) if rarity_mode == "common" else len(old_rare) + len(old_comm))
+        )
+        if c_r >= r.tau:
+            p_old = 1.0 if n_old_elig >= 3 else (n_old_elig / 3.0)
+        else:
+            p_old = r4_old_prob(c_r, r.slot)
 
         def _weighted_pool(rare_vals: list[float], comm_vals: list[float]) -> list[tuple[float, float]]:
             if rarity_mode == "rare":
@@ -1281,14 +1671,68 @@ class PotentialEngine:
             src = rare_vals or comm_vals
             return [(1.0 / len(src), v) for v in src] if src else []
 
-        new_dist = _weighted_pool([_new_val(nm) for nm in unowned_rare], [_new_val(nm) for nm in unowned_comm])
-        old_dist = _weighted_pool([_old_val(nm, lv) for nm, lv in old_rare], [_old_val(nm, lv) for nm, lv in old_comm])
+        old_dist: list[tuple[float, float]] = []
+        if n_old_elig > 0 and p_old > 0.0:
+            if rarity_mode == "rare":
+                old_r_vals = [
+                    -25.0 if nm in forb_r else ctv(r, nm, kinds_r.get(nm, "junk"), lv, 6 if lv >= 5 else lv + 1, is_enhance=False)
+                    for nm, lv in old_rare
+                ]
+                old_dist = _weighted_pool(old_r_vals, [])
+            elif rarity_mode == "common":
+                old_c_vals = [
+                    -25.0 if nm in forb_r else ctv(r, nm, kinds_r.get(nm, "junk"), lv, 6 if lv >= 5 else lv + 1, is_enhance=False)
+                    for nm, lv in old_comm
+                ]
+                old_dist = _weighted_pool([], old_c_vals)
+            else:
+                old_r_vals = [
+                    -25.0 if nm in forb_r else ctv(r, nm, kinds_r.get(nm, "junk"), lv, 6 if lv >= 5 else lv + 1, is_enhance=False)
+                    for nm, lv in old_rare
+                ]
+                old_c_vals = [
+                    -25.0 if nm in forb_r else ctv(r, nm, kinds_r.get(nm, "junk"), lv, 6 if lv >= 5 else lv + 1, is_enhance=False)
+                    for nm, lv in old_comm
+                ]
+                old_dist = _weighted_pool(old_r_vals, old_c_vals)
 
-        n_old_elig = (len(old_rare) if rarity_mode == "rare" else (len(old_comm) if rarity_mode == "common" else len(old_rare) + len(old_comm)))
-        if c_r >= r.tau:
-            p_old = 1.0 if (n_old_elig >= 3 and old_dist) else min(1.0, n_old_elig / 3.0)
+        if p_old >= 1.0 and old_dist:
+            return old_dist
+
+        spans = self.expected_new_card_spans(first_card=first_card)
+        new_val_memo: dict[tuple[str, float], float] = {}
+        core_w_r = r.core_weights
+        opt_w_r = r.opt_weights
+        rf_r = r.role_factor
+
+        def _new_val(nm: str) -> float:
+            if nm in forb_r:
+                return -25.0
+            kind = kinds_r.get(nm, "junk")
+            if kind == "lv6" or kind == "must1":
+                mk = (kind, core_w_r.get(nm, rf_r))
+            elif kind == "opt":
+                mk = (kind, opt_w_r.get(nm, 0.45))
+            else:
+                mk = ("junk", 0.0)
+            cached_nv = new_val_memo.get(mk)
+            if cached_nv is not None:
+                return cached_nv
+            acc = 0.0
+            for sp, prob in spans:
+                acc += prob * ctv(r, nm, kind, 0, sp, is_enhance=False)
+            new_val_memo[mk] = acc
+            return acc
+
+        if rarity_mode == "rare":
+            new_dist = _weighted_pool([_new_val(nm) for nm in r.rare_normals if nm not in owned_r], [])
+        elif rarity_mode == "common":
+            new_dist = _weighted_pool([], [_new_val(nm) for nm in r.common_normals if nm not in owned_r])
         else:
-            p_old = r4_old_prob(c_r, r.slot)
+            new_dist = _weighted_pool(
+                [_new_val(nm) for nm in r.rare_normals if nm not in owned_r],
+                [_new_val(nm) for nm in r.common_normals if nm not in owned_r],
+            )
 
         if not new_dist and not old_dist:
             return [(1.0, 0.0)]
@@ -1296,8 +1740,6 @@ class PotentialEngine:
             return old_dist
         if not old_dist or p_old <= 0.0:
             return new_dist
-        if p_old >= 1.0:
-            return old_dist
         p_new = 1.0 - p_old
         return [(p_old * p, v) for p, v in old_dist] + [(p_new * p, v) for p, v in new_dist]
 
@@ -1308,16 +1750,88 @@ class PotentialEngine:
             return [(1.0, 0.0)]
         if len(dist) == 1:
             return [(1.0, dist[0][1])]
-        sv = sorted(dist, key=lambda row: row[1])
+        sv = sorted(dist, key=_ITEM1)
         out: list[tuple[float, float]] = []
         cdf_prev = 0.0
         for p, v in sv:
             cdf_now = min(1.0, cdf_prev + p)
             w = cdf_now * cdf_now * cdf_now - cdf_prev * cdf_prev * cdf_prev
             if w > 1e-9:
-                out.append((w, v))
+                if out and out[-1][1] == v:
+                    out[-1] = (out[-1][0] + w, v)
+                else:
+                    out.append((w, v))
             cdf_prev = cdf_now
         return out or [(1.0, sv[-1][1])]
+
+    @staticmethod
+    def _sample_without_replacement_max_dist(vals: list[float], m: int) -> list[tuple[float, float]]:
+        """Exact distribution ``[(prob, max_val), ...]`` of ``max(rng.sample(vals, m))`` for ``0 <= m <= 3``."""
+        if m <= 0 or not vals:
+            return [(1.0, -1e9)]
+        n = len(vals)
+        sv = sorted(vals, reverse=True)
+        if m >= n:
+            return [(1.0, sv[0])]
+        if m == 1:
+            p = 1.0 / float(n)
+            return [(p, v) for v in sv]
+        if m == 2:
+            denom = float(n * (n - 1)) * 0.5
+            return [((n - 1 - i) / denom, sv[i]) for i in range(n - 1)]
+        if m == 3:
+            denom = float(n * (n - 1) * (n - 2)) / 6.0
+            return [(((n - 1 - i) * (n - 2 - i) * 0.5) / denom, sv[i]) for i in range(n - 2)]
+        raise ValueError(f"Unexpected sample size m={m}")
+
+    @classmethod
+    def _exact_r4_padding_max_dist(
+        cls,
+        rare_vals: list[float],
+        comm_vals: list[float],
+        k_new: int,
+        old_floor: float = -1e9,
+    ) -> list[tuple[float, float]]:
+        """Exact R4 ``r4_quality_count`` + hypergeometric without-replacement maximum distribution."""
+        nr = len(rare_vals)
+        nc = len(comm_vals)
+        if k_new <= 0 or (nr + nc) == 0:
+            return [(1.0, old_floor if old_floor > -1e8 else 0.0)]
+        if (nr + nc) <= k_new:
+            all_v = [v for v in (old_floor, *rare_vals, *comm_vals) if v > -1e8]
+            return [(1.0, max(all_v) if all_v else 0.0)]
+
+        kr_probs: dict[int, float] = {}
+        min_kr = max(0, k_new - nc)
+        max_kr = min(k_new, nr)
+        for raw, p_raw in _BINOM_RARE_PROBS[k_new]:
+            kr = min(max_kr, max(min_kr, raw))
+            kr_probs[kr] = kr_probs.get(kr, 0.0) + p_raw
+
+        pairs: list[tuple[float, float]] = []
+        for kr, p_kr in kr_probs.items():
+            kc = k_new - kr
+            r_dist = cls._sample_without_replacement_max_dist(rare_vals, kr)
+            c_dist = cls._sample_without_replacement_max_dist(comm_vals, kc)
+            for pr, vr in r_dist:
+                mr = vr if vr >= old_floor else old_floor
+                p_rc_base = p_kr * pr
+                for pc, vc in c_dist:
+                    mv = vc if vc >= mr else mr
+                    if mv <= -1e8:
+                        mv = 0.0
+                    pairs.append((p_rc_base * pc, mv))
+
+        pairs.sort(key=_ITEM1)
+        out: list[tuple[float, float]] = []
+        for p, v in pairs:
+            if p <= 1e-12:
+                continue
+            if out and abs(out[-1][1] - v) <= 1e-9:
+                out[-1] = (out[-1][0] + p, out[-1][1])
+            else:
+                out.append((p, v))
+        return out or [(1.0, old_floor if old_floor > -1e8 else 0.0)]
 
     def _role_max_dist(self, r: RoleSpec, rarity_mode: str, eff_pity: bool) -> list[tuple[float, float]]:
         rk = (r.slot, rarity_mode, eff_pity)
@@ -1331,13 +1845,14 @@ class PotentialEngine:
             L.forbidden,
             s_idx,
             L._role_owned_sigs[s_idx],
-            tuple(L.role_reg_counts),
-            tuple(L.role_unopened_lv6),
-            tuple(L.role_unopened_must1),
+            L.role_reg_counts,
+            L.role_unopened_lv6,
+            L.role_unopened_must1,
             L.unmaxed_core_count,
             L.unmaxed_other_count,
             L.rem_5pt_zero_loss_room,
             L.rem_5pt_total_room,
+            L._all_preset_done,
             L.shop_visits,
             L.in_shop,
             L.plus3_used,
@@ -1350,13 +1865,63 @@ class PotentialEngine:
             round(L._pot_lv_score_bonus, 3),
             rarity_mode,
             eff_pity,
+            (L.obs_p, L.obs_q) if eff_pity else (False, False),
         )
         g_cached = _GLOBAL_ROLE_MAX3_LRU.get(gk)
         if g_cached is not None:
             _GLOBAL_ROLE_MAX3_LRU.move_to_end(gk)
             self._role_max3_cache[rk] = g_cached
             return g_cached
-        res = self._max_of_3_dist(self.expected_role_slot_values(r, rarity_mode, first_card=eff_pity))
+        if L.role_reg_counts[s_idx] >= r.tau and L.role_upgradable_counts[s_idx] < 3 and rarity_mode == "regular":
+            owned_r = L.owned_by_role[s_idx]
+            unowned_rare = [nm for nm in r.rare_normals if nm not in owned_r]
+            unowned_comm = [nm for nm in r.common_normals if nm not in owned_r]
+            old_cards = [(nm, lv) for nm, lv in owned_r.items() if 1 <= lv < 6]
+            spans = self.expected_new_card_spans(first_card=eff_pity)
+            forb_r = r.forbidden_cards
+            kinds_r = r.card_kinds
+            ctv = L.card_transition_value
+
+            old_floor = -1e9
+            for nm, lv in old_cards:
+                v_old = (
+                    -25.0
+                    if nm in forb_r
+                    else ctv(r, nm, kinds_r.get(nm, "junk"), lv, 6 if lv >= 5 else lv + 1, is_enhance=False)
+                )
+                if v_old > old_floor:
+                    old_floor = v_old
+
+            new_val_memo_p: dict[tuple[str, float], float] = {}
+            core_w_r = r.core_weights
+            opt_w_r = r.opt_weights
+            rf_r = r.role_factor
+
+            def _new_val(nm: str) -> float:
+                if nm in forb_r:
+                    return -25.0
+                kind = kinds_r.get(nm, "junk")
+                if kind == "lv6" or kind == "must1":
+                    mk = (kind, core_w_r.get(nm, rf_r))
+                elif kind == "opt":
+                    mk = (kind, opt_w_r.get(nm, 0.45))
+                else:
+                    mk = ("junk", 0.0)
+                cached_nv = new_val_memo_p.get(mk)
+                if cached_nv is not None:
+                    return cached_nv
+                acc = 0.0
+                for sp, prob in spans:
+                    acc += prob * ctv(r, nm, kind, 0, sp, is_enhance=False)
+                new_val_memo_p[mk] = acc
+                return acc
+
+            rare_vals = [_new_val(nm) for nm in unowned_rare]
+            comm_vals = [_new_val(nm) for nm in unowned_comm]
+            k_new = max(0, 3 - len(old_cards))
+            res = self._exact_r4_padding_max_dist(rare_vals, comm_vals, k_new, old_floor)
+        else:
+            res = self._max_of_3_dist(self.expected_role_slot_values(r, rarity_mode, first_card=eff_pity))
         self._role_max3_cache[rk] = res
         _GLOBAL_ROLE_MAX3_LRU[gk] = res
         if len(_GLOBAL_ROLE_MAX3_LRU) > 4096:
@@ -1400,10 +1965,9 @@ class PotentialEngine:
 
         role_dists: list[tuple[int, list[tuple[float, float]]]] = []
         for r in L.roles:
-            owned_r = L.owned_by_role[r.slot]
-            if not any(owned_r.get(nm, 0) < 6 for nm in r.all_normals):
+            if not L._role_has_unmaxed_normal[r.slot]:
                 continue
-            w = r4_role_weight(L.role_reg_counts[r.slot], r.slot)
+            w = L._role_base_weights[r.slot]
             d_r = self._role_max_dist(r, rarity_mode, eff_pity)
             role_dists.append((w, d_r))
         if not role_dists:
@@ -1456,7 +2020,9 @@ class PotentialEngine:
             rarity_mode=rarity_mode,
             use_live_pity=False,
         )
-        val = sum(w * v for w, v in dist)
+        val = 0.0
+        for w, v in dist:
+            val += w * v
         rem_c = L.coins if avail_coins_after_buy is None else max(0, avail_coins_after_buy)
         k_steps = min(max(0, int(max_rerolls)), rem_c // 40)
         if k_steps <= 0:
@@ -1464,7 +2030,10 @@ class PotentialEngine:
         c_reroll = (40.0 * L.lambda_coin) if reroll_unit_cost is None else float(reroll_unit_cost)
         for _ in range(k_steps):
             thresh = val - c_reroll
-            val = sum(w * (v if v >= thresh else thresh) for w, v in dist)
+            acc = 0.0
+            for w, v in dist:
+                acc += w * (v if v >= thresh else thresh)
+            val = acc
         return val
 
     def choose_on_screen(
@@ -1597,9 +2166,9 @@ class PotentialEngine:
             cand_roles = [(0.5, L.roles[1]), (0.5, L.roles[2])]
         else:
             rws = [
-                (r4_role_weight(L.role_reg_counts[r.slot], r.slot), r)
+                (L._role_base_weights[r.slot], r)
                 for r in L.roles
-                if any(L.owned_by_role[r.slot].get(nm, 0) < 6 for nm in r.all_normals)
+                if L._role_has_unmaxed_normal[r.slot]
             ]
             rw_tot = float(max(1, sum(w for w, _ in rws)))
             cand_roles = [(w / rw_tot, r) for w, r in rws]
@@ -1636,7 +2205,7 @@ class EconomyEngine:
     def __init__(self, ledger: CeilingLedger, pot_engine: PotentialEngine | None = None) -> None:
         self.ledger = ledger
         self.pot_engine = pot_engine if pot_engine is not None else getattr(ledger, "pot_engine", PotentialEngine(ledger))
-        self._f20_base_dp_cache: tuple[int, float] | None = None
+        self._f20_base_dp_cache: tuple[int, float, float] | None = None
         self._refresh_eval_cache: tuple[float, float, float] | None = None
 
     # ------------------------------------------------------------------
@@ -1669,6 +2238,8 @@ class EconomyEngine:
         harmonies_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]],
         harmony_weights: list[int] | tuple[int, ...] | None = None,
         base_score_no_h: int | None = None,
+        *,
+        _compiled_spec: tuple[Any, ...] | None = None,
     ) -> tuple[HarmonyPlan, float, tuple[int, ...]]:
         """Exact 15-note ``万籁之音`` DP solver maximizing continuous (Harmony %DPS + BuildRank White-Stat %DPS)."""
         counts = {k: min(NOTE_COUNT_LIMIT, max(0, int(v))) for k, v in note_counts.items()}
@@ -1676,84 +2247,99 @@ class EconomyEngine:
             return HarmonyPlan(0, 0, {}), 0.0, ()
 
         hw_list = list(harmony_weights) if (harmony_weights and len(harmony_weights) == len(harmonies_spec)) else [1] * len(harmonies_spec)
-        sorted_spec = [
-            (h_nm, sorted(rows, key=lambda row: row[0]))
-            for h_nm, rows in harmonies_spec
-        ]
-        ids = sorted({k for _, rows in sorted_spec for _, need in rows for k in need})
+        spec_key, ids, zero, compiled_req_steps, compiled_eval = (
+            _compiled_spec if _compiled_spec is not None else _get_compiled_dp_spec(harmonies_spec)
+        )
+
         stock = tuple(counts.get(k, 0) for k in ids)
+        stock_sum = sum(stock)
         total = sum(counts.values())
+        non_core_supply = max(0, total - stock_sum)
+        non_core_eff = NOTE_EDIT_LIMIT if non_core_supply > NOTE_EDIT_LIMIT else non_core_supply
         base_sc = float(base_score_no_h) if base_score_no_h is not None else float(total * 15 + 72 * 60 + 6 * 180)
+        hw_tuple = tuple(int(w) for w in hw_list)
 
         lru_key = (
-            tuple((h_nm, len(rows)) for h_nm, rows in sorted_spec),
-            tuple(hw_list),
-            tuple(sorted(counts.items())),
-            int(round(base_sc)) // 180,
+            spec_key,
+            hw_tuple,
+            stock,
+            non_core_eff,
         )
-        cached_dp = _NOTE_EDIT_LRU_CACHE.get(lru_key)
-        if cached_dp is not None:
+        pareto_rows = _NOTE_EDIT_LRU_CACHE.get(lru_key)
+        if pareto_rows is not None:
             _NOTE_EDIT_LRU_CACHE.move_to_end(lru_key)
-            return cached_dp
+        else:
+            max_core_drain = NOTE_EDIT_LIMIT - non_core_eff
+            total_eff = stock_sum + non_core_eff
+            # Tight lossless lower bound: no core note can ever drop by more than max_core_drain!
+            lower = tuple(max(0, s - max_core_drain) for s in stock)
+            targets: set[tuple[int, ...]] = {lower}
 
-        zero = (0,) * len(ids)
-        non_core_supply = max(0, total - sum(stock))
-        max_core_drain = max(0, NOTE_EDIT_LIMIT - non_core_supply)
-        # Tight lossless lower bound: no core note can ever drop by more than max_core_drain!
-        lower = tuple(max(0, s - max_core_drain) for s in stock)
-        targets: set[tuple[int, ...]] = {lower}
+            for h_steps in compiled_req_steps:
+                nxt = set(targets)
+                for required in h_steps:
+                    exceed = False
+                    for n, cur in zip(required, stock):
+                        if n > cur + NOTE_EDIT_LIMIT:
+                            exceed = True
+                            break
+                    if exceed:
+                        break
+                    for prev in targets:
+                        target = tuple(map(max, prev, required))
+                        if target in nxt or sum(target) > total_eff:
+                            continue
+                        moved_chk = 0
+                        for n, cur in zip(target, stock):
+                            if n > cur:
+                                moved_chk += n - cur
+                                if moved_chk > NOTE_EDIT_LIMIT:
+                                    break
+                        else:
+                            nxt.add(target)
+                targets = nxt
 
-        for _, rows in sorted_spec:
-            nxt = set(targets)
-            required = zero
-            for _level, need in rows:
-                if not need:
-                    break
-                required = tuple(max(prev, need.get(k, 0)) for k, prev in zip(ids, required))
-                if any(n > NOTE_COUNT_LIMIT or n > cur + NOTE_EDIT_LIMIT for n, cur in zip(required, stock)):
-                    break
-                for prev in targets:
-                    target = tuple(map(max, prev, required))
-                    if target in nxt or sum(target) > total:
-                        continue
-                    if sum(n - cur for n, cur in zip(target, stock) if n > cur) <= NOTE_EDIT_LIMIT:
-                        nxt.add(target)
-            targets = nxt
+            best_by_lv: dict[int, tuple[float, int, tuple[int, ...], tuple[int, ...]]] = {}
+            for target in targets:
+                lvs_list: list[int] = []
+                tot_lv = 0
+                for c_rows in compiled_eval:
+                    lv_hit = 0
+                    for lv_i, req_pairs in c_rows:
+                        for pos, thr in req_pairs:
+                            if target[pos] < thr:
+                                break
+                        else:
+                            lv_hit = lv_i
+                            continue
+                        break
+                    lvs_list.append(lv_hit)
+                    tot_lv += lv_hit
+                lvs = tuple(lvs_list)
+                moved_n = 0
+                for n, cur in zip(target, stock):
+                    if n > cur:
+                        moved_n += n - cur
+                h_net = round(cls.harmony_utility(lvs, hw_list) - moved_n * 0.001, 8)
+                cand_row = (h_net, -moved_n, lvs, target)
+                prev_row = best_by_lv.get(tot_lv)
+                if prev_row is None or cand_row > prev_row:
+                    best_by_lv[tot_lv] = cand_row
 
-        id_pos = {k: i for i, k in enumerate(ids)}
-        compiled_eval = [
-            [(int(lv), tuple((id_pos[mid], thr) for mid, thr in need.items())) for lv, need in rows if need]
-            for _, rows in sorted_spec
-        ]
-        rank_cache: dict[int, float] = {}
-        best_target = lower
-        best_lvs: tuple[int, ...] = tuple(0 for _ in harmonies_spec)
+            pareto_rows = tuple(
+                (tot_lv, row[0], -row[1], row[3], row[2])
+                for tot_lv, row in sorted(best_by_lv.items())
+            )
+            _NOTE_EDIT_LRU_CACHE[lru_key] = pareto_rows
+            if len(_NOTE_EDIT_LRU_CACHE) > 2048:
+                _NOTE_EDIT_LRU_CACHE.popitem(last=False)
+
+        best_target = pareto_rows[0][3]
+        best_lvs = pareto_rows[0][4]
         best_val = -1e9
         best_tie: tuple[float, int, int] = (-1e9, 0, 0)
-
-        for target in targets:
-            lvs_list: list[int] = []
-            tot_lv = 0
-            for c_rows in compiled_eval:
-                lv_hit = 0
-                for lv_i, req_pairs in c_rows:
-                    if all(target[pos] >= thr for pos, thr in req_pairs):
-                        lv_hit = lv_i
-                    else:
-                        break
-                lvs_list.append(lv_hit)
-                tot_lv += lv_hit
-            lvs = tuple(lvs_list)
-            moved_n = 0
-            for n, cur in zip(target, stock):
-                if n > cur:
-                    moved_n += n - cur
-            h_util = cls.harmony_utility(lvs, hw_list)
-            rank_util = rank_cache.get(tot_lv)
-            if rank_util is None:
-                rank_util = build_rank_white_dps_gain(base_sc, base_sc + tot_lv * 120.0)
-                rank_cache[tot_lv] = rank_util
-            total_util = h_util + rank_util - moved_n * 0.001
+        for tot_lv, h_net, moved_n, target, lvs in pareto_rows:
+            total_util = h_net + build_rank_white_dps_gain(base_sc, base_sc + tot_lv * 120.0)
             tie = (round(total_util, 5), tot_lv, -moved_n)
             if tie > best_tie:
                 best_tie = tie
@@ -1771,11 +2357,7 @@ class EconomyEngine:
             if take > 0:
                 changes[k] = -take
                 remaining -= take
-        res_dp = (HarmonyPlan(sum(best_lvs), moved, changes), best_val, best_lvs)
-        _NOTE_EDIT_LRU_CACHE[lru_key] = res_dp
-        if len(_NOTE_EDIT_LRU_CACHE) > 256:
-            _NOTE_EDIT_LRU_CACHE.popitem(last=False)
-        return res_dp
+        return HarmonyPlan(sum(best_lvs), moved, changes), best_val, best_lvs
 
     def note_pack_value(self, melody_id: str, qty: int, *, _use_cache: bool = True) -> float:
         """Continuous %DPS marginal gain of adding ``qty`` notes of ``melody_id``."""
@@ -1806,15 +2388,23 @@ class EconomyEngine:
         if L.shop_visits >= 4:
             if self._f20_base_dp_cache is None:
                 cur_reg = sum(L.owned_levels.values())
-                b0 = sum(min(99, v) for v in L.note_counts.values()) * 15 + cur_reg * 60 + max(6, L.pink_core_count) * 180
-                _, u0, _ = self.plan_ceiling_note_edit(L.note_counts, L.harmonies_spec, L.harmony_weights, b0)
-                self._f20_base_dp_cache = (b0, u0)
-            base_no_h, u0 = self._f20_base_dp_cache
+                b0 = (
+                    sum(min(NOTE_COUNT_LIMIT, v) for v in L.note_counts.values()) * 15
+                    + cur_reg * 60
+                    + max(6, L.pink_core_count) * 180
+                )
+                plan0, _, lvs0 = self.plan_ceiling_note_edit(L.note_counts, L.harmonies_spec, L.harmony_weights, b0)
+                h_net_0 = self.harmony_utility(lvs0, L.harmony_weights) - plan0.moved * 0.001
+                score_0 = float(b0 + sum(lvs0) * 120)
+                self._f20_base_dp_cache = (b0, h_net_0, score_0)
+            base_no_h, h_net_0, score_0 = self._f20_base_dp_cache
             after_counts = dict(L.note_counts)
             after_counts[melody_id] = cur + eff_q
             base_no_h_after = base_no_h + eff_q * 15
-            _, u1, _ = self.plan_ceiling_note_edit(after_counts, L.harmonies_spec, L.harmony_weights, base_no_h_after)
-            exact_dp_delta = max(0.0, u1 - u0)
+            plan1, _, lvs1 = self.plan_ceiling_note_edit(after_counts, L.harmonies_spec, L.harmony_weights, base_no_h_after)
+            h_net_1 = self.harmony_utility(lvs1, L.harmony_weights) - plan1.moved * 0.001
+            score_1 = float(base_no_h_after + sum(lvs1) * 120)
+            exact_dp_delta = max(0.0, (h_net_1 - h_net_0) + build_rank_white_dps_gain(score_0, score_1))
 
             # If we still have shop refreshes or additional packs on F20, credit partial progress toward next reachable threshold
             partial_bridge = self._smooth_threshold_progress_gain(
@@ -1926,9 +2516,11 @@ class EconomyEngine:
     def random_notes_loss_value(self, count: int) -> float:
         """Expected %DPS loss of losing ``count`` random notes proportionally from current bag."""
         L = self.ledger
-        tot_now = sum(L.note_counts.values())
-        if count <= 0 or tot_now <= 0:
+        if count <= 0:
             return 0.0
+        tot_now = sum(L.note_counts.values())
+        if tot_now <= 0:
+            return self.random_notes_gain_value(count) * 0.95
         eff_cnt = min(count, tot_now)
         loss = 0.0
         for mid, cnt in L.note_counts.items():
@@ -2230,17 +2822,100 @@ class EconomyEngine:
         return best_item
 
     def _solve_final_page_knapsack(self, items: list[Any], *, coins_now: int, current_enh_cost: int) -> Any | None:
-        """Exact 0-1 subset + F20 Enhance Machine knapsack solver for F20's final shelf page (<= 8 items, <= 256 subsets)."""
-        cands: list[tuple[Any, int, float]] = []
+        """Exact 0-1 joint-subset 15-note DP + F20 Enhance Machine knapsack solver for F20's final shelf page."""
+        L = self.ledger
+        cands: list[tuple[Any, int, bool, str, int, float]] = []
         for it in items:
             price = int(getattr(it, "price", 0) or 0)
             if getattr(it, "bought", False) or price <= 0 or price > coins_now:
                 continue
-            g = self.score_shop_item(it, coins_now)
-            if g > 0.002:
-                cands.append((it, price, g))
+            iname = str(getattr(it, "internal_name", "") or "")
+            if iname == "potential_drink":
+                g = self.score_shop_item(it, coins_now)
+                if g > 0.002:
+                    cands.append((it, price, True, iname, 0, g))
+            else:
+                qty = int(getattr(it, "quantity", 0) or 0)
+                if qty > 0:
+                    cands.append((it, price, False, iname, qty, 0.0))
         if not cands:
             return None
+        if len(cands) > 10:
+            cands.sort(
+                key=lambda row: (
+                    1 if row[2] else 0,
+                    (row[5] / float(row[1])) if row[2] else (float(row[4]) / float(row[1])),
+                ),
+                reverse=True,
+            )
+            cands = cands[:10]
+
+        cur_reg = sum(L.owned_levels.values())
+        base_no_h_0 = (
+            sum(min(NOTE_COUNT_LIMIT, v) for v in L.note_counts.values()) * 15
+            + cur_reg * 60
+            + max(6, L.pink_core_count) * 180
+        )
+        compiled_spec = _get_compiled_dp_spec(L.harmonies_spec) if L.harmonies_spec else None
+        if L.harmonies_spec:
+            plan0, _, lvs0 = self.plan_ceiling_note_edit(
+                L.note_counts,
+                L.harmonies_spec,
+                L.harmony_weights,
+                base_no_h_0,
+                _compiled_spec=compiled_spec,
+            )
+            h_net_0 = self.harmony_utility(lvs0, L.harmony_weights) - plan0.moved * 0.001
+            score_0 = float(base_no_h_0 + sum(lvs0) * 120)
+        else:
+            h_net_0 = 0.0
+            score_0 = float(base_no_h_0)
+
+        note_subset_cache: dict[tuple[tuple[str, int], ...], float] = {(): 0.0}
+
+        def _joint_note_gain(deltas: dict[str, int]) -> float:
+            if not deltas:
+                return 0.0
+            key = tuple(sorted(deltas.items()))
+            cached = note_subset_cache.get(key)
+            if cached is not None:
+                return cached
+            after_counts = dict(L.note_counts)
+            eff_added_pts = 0
+            passive_bonus = 0.0
+            fallback_bonus = 0.0
+            for mid, add_q in key:
+                cur_v = min(NOTE_COUNT_LIMIT, max(0, int(after_counts.get(mid, 0))))
+                new_v = min(NOTE_COUNT_LIMIT, cur_v + add_q)
+                eff_q = max(0, new_v - cur_v)
+                after_counts[mid] = new_v
+                if eff_q <= 0:
+                    continue
+                eff_added_pts += eff_q * 15
+                passive_bonus += eff_q * (0.014 if mid in L.core_note_freq else 0.001)
+                if not L.harmonies_spec:
+                    fb_mult = 0.45 if mid == L.master_note else (0.20 if mid in NON_ELEMENT_MELODIES[:5] else 0.02)
+                    fallback_bonus += eff_q * fb_mult * 0.12
+            if eff_added_pts <= 0:
+                note_subset_cache[key] = 0.0
+                return 0.0
+            if L.harmonies_spec:
+                base_no_h_1 = base_no_h_0 + eff_added_pts
+                plan1, _, lvs1 = self.plan_ceiling_note_edit(
+                    after_counts,
+                    L.harmonies_spec,
+                    L.harmony_weights,
+                    base_no_h_1,
+                    _compiled_spec=compiled_spec,
+                )
+                h_net_1 = self.harmony_utility(lvs1, L.harmony_weights) - plan1.moved * 0.001
+                score_1 = float(base_no_h_1 + sum(lvs1) * 120)
+                dp_gain = max(0.0, (h_net_1 - h_net_0) + build_rank_white_dps_gain(score_0, score_1))
+                res = dp_gain + passive_bonus
+            else:
+                res = build_rank_white_dps_gain(score_0, score_0 + float(eff_added_pts)) + fallback_bonus
+            note_subset_cache[key] = res
+            return res
 
         enh_cache: dict[int, float] = {}
 
@@ -2260,15 +2935,20 @@ class EconomyEngine:
 
         for mask in range(1, 1 << m):
             cost = 0
-            gain = 0.0
+            drink_gain = 0.0
+            note_deltas: dict[str, int] = {}
             for i in range(m):
                 if (mask >> i) & 1:
                     cost += cands[i][1]
                     if cost > coins_now:
                         break
-                    gain += cands[i][2]
+                    if cands[i][2]:
+                        drink_gain += cands[i][5]
+                    else:
+                        mid = cands[i][3]
+                        note_deltas[mid] = note_deltas.get(mid, 0) + cands[i][4]
             else:
-                tot = gain + _enh_u(coins_now - cost)
+                tot = drink_gain + _joint_note_gain(note_deltas) + _enh_u(coins_now - cost)
                 if tot > best_total + 1e-6 or (abs(tot - best_total) <= 1e-6 and cost > best_spent):
                     best_total = tot
                     best_mask = mask
@@ -2280,7 +2960,7 @@ class EconomyEngine:
         # Execute drinks & larger-ticket items in the winning bundle first so potential state updates before final notes
         chosen_group.sort(
             key=lambda row: (
-                0 if getattr(row[0], "internal_name", "") == "potential_drink" else 1,
+                0 if row[2] else 1,
                 -row[1],
                 int(getattr(row[0], "grid_num", 0)),
             )
@@ -2702,9 +3382,9 @@ class Pruner:
 
     def __init__(self, ledger: CeilingLedger) -> None:
         self.ledger = ledger
-        self._screen_ev_cache: dict[tuple[str, int | None, str, bool], float] = {}
-        self._screen_dist_cache: dict[tuple[str, int | None, str, bool], list[tuple[float, float]]] = {}
-        self._role_max3_cache: dict[tuple[int, str, bool], list[tuple[float, float]]] = {}
+        self._screen_ev_cache = ledger._screen_ev_cache
+        self._screen_dist_cache = ledger._screen_dist_cache
+        self._role_max3_cache = ledger._role_max3_cache
 
     def evaluate_12f(self, *, strictness: float = 1.0, god_roll_mode: bool = True) -> tuple[bool, str, dict[str, Any]]:
         L = self.ledger
@@ -2864,6 +3544,8 @@ def update_enhance_streak_from_screen(
 
 
 _LEDGER_LRU_CACHE: OrderedDict[tuple[Any, ...], CeilingLedger] = OrderedDict()
+_RUNTIME_STATE_BINDINGS: tuple[Any, Any, Any] | None = None
+_PROGRESS_MOD: Any = None
 
 
 def build_ledger_from_runtime_state(
@@ -2875,29 +3557,72 @@ def build_ledger_from_runtime_state(
     note_counts_override: dict[str, int] | None = None,
 ) -> CeilingLedger:
     """Construct (or reuse from exact state LRU) a live :class:`CeilingLedger` from ``Universal650State``."""
-    from custom.climb_tower.climb_tower_potential.state import State
+    global _RUNTIME_STATE_BINDINGS, _PROGRESS_MOD
+    if _RUNTIME_STATE_BINDINGS is None:
+        from custom.climb_tower.climb_tower_potential.state import State as _State
 
-    from .progress import _normalize_owned_potentials
-    from .state import Universal650State as st
+        from . import progress as _progress_mod
+        from .state import Universal650State as _st
 
-    tk_set = set(st.trekker_order)
-    raw_pots = State.owned_potentials
-    if any(p.trekker is None or p.trekker.name not in tk_set for p in raw_pots):
-        _normalize_owned_potentials()
+        _PROGRESS_MOD = _progress_mod
+        _RUNTIME_STATE_BINDINGS = (_State, _progress_mod, _st)
+    State, progress_mod, st = _RUNTIME_STATE_BINDINGS
+
+    tk_order = st.trekker_order
     owned_map: dict[tuple[str, str], int] = {}
     pink_cnt = 0
+    needs_norm = False
     for p in State.owned_potentials:
-        if p.core:
-            if p.level > 0:
-                pink_cnt += 1
+        tk = p.trekker
+        if tk is None or tk.name not in tk_order:
+            needs_norm = True
+            break
+        lv = p.level
+        if lv <= 0:
             continue
-        if p.level > 0 and p.trekker is not None and p.trekker.name:
-            key = (p.trekker.name, p.name)
-            owned_map[key] = max(owned_map.get(key, 0), min(6, int(p.level)))
+        if p.core:
+            pink_cnt += 1
+        elif tk.name:
+            key = (tk.name, p.name)
+            clv = 6 if lv > 6 else int(lv)
+            prev_lv = owned_map.get(key)
+            if prev_lv is None or clv > prev_lv:
+                owned_map[key] = clv
+    if needs_norm:
+        progress_mod._normalize_owned_potentials()
+        owned_map = {}
+        pink_cnt = 0
+        for p in State.owned_potentials:
+            lv = p.level
+            if lv <= 0:
+                continue
+            if p.core:
+                pink_cnt += 1
+            elif p.trekker is not None and p.trekker.name:
+                key = (p.trekker.name, p.name)
+                clv = 6 if lv > 6 else int(lv)
+                prev_lv = owned_map.get(key)
+                if prev_lv is None or clv > prev_lv:
+                    owned_map[key] = clv
 
-    notes = dict(st.note_counts)
     if note_counts_override:
-        notes.update({str(k): int(v) for k, v in note_counts_override.items() if v is not None and int(v) >= 0})
+        notes_src: dict[str, int] = dict(st.note_counts)
+        for k, v in note_counts_override.items():
+            if v is not None and int(v) >= 0:
+                notes_src[str(k)] = int(v)
+    else:
+        notes_src = st.note_counts
+
+    notes_items_list: list[tuple[str, int]] = []
+    for k, v in notes_src.items():
+        ks = k if type(k) is str else str(k)
+        if type(v) is int and 0 <= v <= NOTE_COUNT_LIMIT:
+            notes_items_list.append((ks, v))
+        else:
+            iv = int(v)
+            notes_items_list.append((ks, 0 if iv < 0 else (NOTE_COUNT_LIMIT if iv > NOTE_COUNT_LIMIT else iv)))
+    notes_items_list.sort()
+    notes_items_sig = tuple(notes_items_list)
 
     eff_shop_ref = (
         int(getattr(st, "shop_refresh_remaining_last", 2))
@@ -2908,18 +3633,22 @@ def build_ledger_from_runtime_state(
     enh_f = int(getattr(st, "enhance_streak_f", 0))
     obs_p = bool(getattr(st, "obs_pot_p", False))
     obs_q = bool(getattr(st, "obs_pot_q", False))
-    ign_h = frozenset(getattr(st, "ignored_harmony_names", None) or ())
+    ign_h_raw = getattr(st, "ignored_harmony_names", None)
+    ign_h = frozenset(ign_h_raw) if ign_h_raw else _EMPTY_FROZENSET
+    base_hw_raw = getattr(st, "base_harmony_weights", None)
+    forb_fset = frozenset(st.forbidden_names) if st.forbidden_names else _EMPTY_FROZENSET
 
+    owned_items_sig = tuple(sorted(owned_map.items()))
     state_key = (
         str(st.decoded_preset.get("code") or id(st.decoded_preset)),
-        frozenset(st.forbidden_names),
-        tuple(h[0] for h in st.harmonies_spec),
+        forb_fset,
+        tuple([h[0] for h in st.harmonies_spec]),
         tuple(st.harmony_weights),
-        tuple(getattr(st, "base_harmony_weights", None) or ()),
+        tuple(base_hw_raw) if base_hw_raw else (),
         st.master_note,
-        tuple(sorted(owned_map.items())),
+        owned_items_sig,
         pink_cnt,
-        tuple(sorted(notes.items())),
+        notes_items_sig,
         int(coins),
         int(st.shop_visits),
         bool(in_shop),
@@ -2942,16 +3671,16 @@ def build_ledger_from_runtime_state(
 
     ledger = CeilingLedger(
         decoded_preset=st.decoded_preset,
-        forbidden_names=set(st.forbidden_names),
-        harmonies_spec=list(st.harmonies_spec),
-        harmony_weights=list(st.harmony_weights),
-        base_harmony_weights=list(getattr(st, "base_harmony_weights", None) or ()),
+        forbidden_names=forb_fset,
+        harmonies_spec=st.harmonies_spec,
+        harmony_weights=st.harmony_weights,
+        base_harmony_weights=base_hw_raw if base_hw_raw else (),
         master_note=st.master_note,
-        core_note_ids=list(st.core_note_ids),
-        core_note_freq=dict(st.core_note_freq),
+        core_note_ids=st.core_note_ids,
+        core_note_freq=st.core_note_freq,
         owned_levels=owned_map,
         pink_core_count=pink_cnt,
-        note_counts=notes,
+        note_counts=notes_src,
         coins=coins,
         shop_visits=st.shop_visits,
         in_shop=in_shop,
@@ -2965,10 +3694,12 @@ def build_ledger_from_runtime_state(
         obs_q=obs_q,
         potentials_reliable=st.potentials_reliable,
         bag_notes_verified=st.bag_notes_verified,
-        ignored_harmony_names=set(ign_h) if ign_h else None,
+        ignored_harmony_names=ign_h if ign_h else None,
+        _owned_items_sig=owned_items_sig,
+        _notes_items_sig=notes_items_sig,
     )
     _LEDGER_LRU_CACHE[state_key] = ledger
-    if len(_LEDGER_LRU_CACHE) > 24:
+    if len(_LEDGER_LRU_CACHE) > 128:
         _LEDGER_LRU_CACHE.popitem(last=False)
     return ledger
 
@@ -2980,28 +3711,40 @@ def build_screen_offers(
     is_core_screen: bool,
 ) -> list[ScreenOffer]:
     """Normalize raw ``Potential`` objects on screen into :class:`ScreenOffer` records."""
-    from .progress import _potential_identity
+    global _PROGRESS_MOD
 
     offers: list[ScreenOffer] = []
+    roles = ledger.roles
+    n_roles = len(roles)
     for idx, p in enumerate(potentials):
         raw_name = str(getattr(p, "name", "") or "").strip()
         tk = getattr(p, "trekker", None)
         hint_role = str(getattr(tk, "name", "") or "") if tk is not None else ""
         hint_slot = int(getattr(tk, "index", -1)) if tk is not None else -1
         is_pink = bool(is_core_screen or getattr(p, "core", False))
-        # If slot index is known and hint_role is empty or doesn't own raw_name, anchor hint_role to the true slot owner
-        if 0 <= hint_slot < len(ledger.roles):
-            slot_role = ledger.roles[hint_slot]
-            if not hint_role or (
+        role_nm = ""
+        canon_nm = ""
+        # Exact-slot canonical fast path (O(1) when raw_name already matches slot_role's canonical pool)
+        if 0 <= hint_slot < n_roles:
+            slot_role = roles[hint_slot]
+            if (is_pink and raw_name in slot_role.pink_cores) or (not is_pink and raw_name in slot_role.card_kinds):
+                role_nm = slot_role.name
+                canon_nm = raw_name
+            elif not hint_role or (
                 not is_pink
                 and raw_name in slot_role.all_normals
                 and hint_role in ledger.role_by_name
                 and raw_name not in ledger.role_by_name[hint_role].all_normals
             ):
                 hint_role = slot_role.name
-        role_nm, canon_nm, _ = _potential_identity(raw_name, hint_role, is_pink)
-        if not role_nm and 0 <= hint_slot < len(ledger.roles):
-            role_nm = ledger.roles[hint_slot].name
+        if not role_nm:
+            if _PROGRESS_MOD is None:
+                from . import progress as _progress_mod
+
+                _PROGRESS_MOD = _progress_mod
+            role_nm, canon_nm, _ = _PROGRESS_MOD._potential_identity(raw_name, hint_role, is_pink)
+            if not role_nm and 0 <= hint_slot < n_roles:
+                role_nm = roles[hint_slot].name
         eff_name = canon_nm or raw_name
         r_spec, kind = ledger.classify_card(role_nm, eff_name, is_core_pink=is_pink)
         slot = r_spec.slot if r_spec is not None else (hint_slot if 0 <= hint_slot < 3 else -1)

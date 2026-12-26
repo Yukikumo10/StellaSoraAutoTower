@@ -138,7 +138,7 @@ LANG_OCR: dict[str, dict[str, list[str]]] = {
         "locked": [r"已锁", r"已锁定"],
         "locked_active": [r"已锁", r"已锁定"],
         "favorite": [r"偏\s*好"],
-        "disc_skills_tab": [r"秘[纹紋]技能"],
+        "disc_skills_tab": [r"[秘祕][纹紋]技能"],
         "note_banner": [r"获得音符", r"得音符"],
         "auto_running": [r"自动前进中"],
         "auto_paused": [r"^自动前进$"],

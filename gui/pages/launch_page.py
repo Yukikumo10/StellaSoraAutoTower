@@ -67,13 +67,6 @@ CONTROLLER_OPTIONS: tuple[tuple[str, str], ...] = (
     ("playcover", "PlayCover"),
 )
 
-QUICK_PRESETS: tuple[tuple[str, str], ...] = (
-    ("light_721", "光 7/2/1"),
-    ("water_553", "水 5/5/3"),
-    ("dark_5note", "暗 5 音符"),
-    ("balanced_444", "平衡 4/4/4"),
-)
-
 MELODY_ID_TO_CN: dict[str, str] = {
     "melody_of_aqua": "水之音",
     "melody_of_ignis": "火之音",
@@ -430,8 +423,8 @@ class TrekkerCard(QFrame):
     def __init__(self, tokens: ThemeTokens, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._tokens = tokens
-        self._element = "光"
-        self._accent_color = QColor("#EAB308")
+        self._element = ""
+        self._accent_color = QColor(tokens.border_strong)
         self._chips: list[PotentialChip] = []
         self.setObjectName("TrekkerCardFrame")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -469,6 +462,8 @@ class TrekkerCard(QFrame):
         self.apply_theme(tokens)
 
     def _resolve_accent_color(self) -> QColor:
+        if not self._element:
+            return QColor(self._tokens.border_strong)
         hex_col = self._tokens.element_colors.get(self._element, self._tokens.primary)
         base = QColor(hex_col)
         if not self._tokens.is_dark:
@@ -480,6 +475,25 @@ class TrekkerCard(QFrame):
             )
             return soft
         return base
+
+    def clear_trekker(self, slot_idx: int = 0) -> None:
+        self._element = ""
+        self._title_lbl.setText("主控旅人 · 待解析" if slot_idx == 0 else f"援护旅人 {slot_idx} · 待解析")
+        self._core_pill.setText("0 核")
+        self._pink_lbl.setText("粘贴预设码后显示粉核与潜能目标")
+        self._pink_lbl.setToolTip("")
+
+        while self._chip_flow.count():
+            item = self._chip_flow.takeAt(0)
+            if item and item.widget():
+                w = item.widget()
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        self._chips.clear()
+
+        self._refresh_pill_style()
+        self.update()
 
     def set_trekker(self, spec: SimTrekkerSpec, *, has_tier_split: bool) -> None:
         self._element = spec.element or "光"
@@ -527,14 +541,19 @@ class TrekkerCard(QFrame):
         self.update()
 
     def _refresh_pill_style(self) -> None:
-        raw_hex = self._tokens.element_colors.get(self._element, self._tokens.primary)
-        base = QColor(raw_hex)
-        if self._tokens.is_dark:
-            bg = QColor(base.red(), base.green(), base.blue(), 42)
-            fg = base.lighter(118)
+        if not self._element:
+            base = QColor(self._tokens.border_strong)
+            bg = QColor(base.red(), base.green(), base.blue(), 42 if self._tokens.is_dark else 34)
+            fg = QColor(self._tokens.text_muted)
         else:
-            bg = QColor(base.red(), base.green(), base.blue(), 34)
-            fg = base.darker(145)
+            raw_hex = self._tokens.element_colors.get(self._element, self._tokens.primary)
+            base = QColor(raw_hex)
+            if self._tokens.is_dark:
+                bg = QColor(base.red(), base.green(), base.blue(), 42)
+                fg = base.lighter(118)
+            else:
+                bg = QColor(base.red(), base.green(), base.blue(), 34)
+                fg = base.darker(145)
         self._core_pill.setStyleSheet(
             f"background-color: rgba({bg.red()}, {bg.green()}, {bg.blue()}, {bg.alpha()});"
             f"color: {fg.name()}; border-radius: 10px; padding: 3px 10px; font-size: 11.5px; font-weight: 700;"
@@ -845,8 +864,8 @@ class LaunchPage(QWidget):
         self._code_edit.textChanged.connect(self._on_code_or_options_changed)
         pill_lay.addWidget(self._code_edit, 1)
 
-        self._valid_badge = QLabel("校验通过", self._code_pill)
-        self._valid_badge.setObjectName("BadgeSuccess")
+        self._valid_badge = QLabel("待填入预设码", self._code_pill)
+        self._valid_badge.setObjectName("BadgeMuted")
         self._valid_badge.setFixedHeight(24)
         self._valid_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         pill_lay.addWidget(self._valid_badge)
@@ -931,7 +950,7 @@ class LaunchPage(QWidget):
         self._add_preset_btn = QPushButton("+ 收藏", action_card)
         self._add_preset_btn.setObjectName("AddChipButton")
         self._add_preset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._add_preset_btn.setToolTip("将当前预设码保存到常用预设栏（右键可恢复默认示例）")
+        self._add_preset_btn.setToolTip("将当前预设码保存到常用预设栏")
         self._add_preset_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._add_preset_btn.clicked.connect(self._on_add_preset_clicked)
         self._add_preset_btn.customContextMenuRequested.connect(self._on_add_preset_context_menu)
@@ -1177,7 +1196,7 @@ class LaunchPage(QWidget):
         nc_title.setObjectName("CardTitle")
         nc_hdr.addWidget(nc_title)
         nc_hdr.addStretch(1)
-        self._notes_meta_lbl = QLabel("4 种核心音符", notes_card)
+        self._notes_meta_lbl = QLabel("待解析预设", notes_card)
         self._notes_meta_lbl.setObjectName("SmallMutedLabel")
         nc_hdr.addWidget(self._notes_meta_lbl)
         self._reset_harmony_btn = QPushButton("重置", notes_card)
@@ -1503,17 +1522,8 @@ class LaunchPage(QWidget):
         act_add = QAction("新增自定义预设…", menu)
         act_add.triggered.connect(self._on_add_preset_clicked)
         menu.addAction(act_add)
-
-        menu.addSeparator()
-        act_reset = QAction("恢复默认示例预设", menu)
-        act_reset.triggered.connect(self._on_reset_default_presets)
-        menu.addAction(act_reset)
         if self._add_preset_btn is not None:
             menu.exec(self._add_preset_btn.mapToGlobal(pos))
-
-    def _on_reset_default_presets(self) -> None:
-        self._store.reset_saved_presets_to_defaults(auto_save=True)
-        self._rebuild_preset_bar()
 
     def _open_preset_context_menu(self, preset_id: str, global_pos: QPoint) -> None:
         presets = self._store.saved_presets
@@ -1590,7 +1600,7 @@ class LaunchPage(QWidget):
 
     def overwrite_saved_preset_with_current(self, preset_id: str) -> bool:
         code = self._code_edit.text().strip()
-        if not code:
+        if self._team is None or not code:
             return False
         updated = self._store.update_saved_preset(
             preset_id,
@@ -1692,11 +1702,29 @@ class LaunchPage(QWidget):
         )
         self._validate_and_render_preset(emit_signal=True)
 
+    def _clear_team_preview(self) -> None:
+        for idx, card in enumerate(self._trekker_cards):
+            card.clear_trekker(idx)
+        self._render_empty_harmony_notes()
+
     def _validate_and_render_preset(self, *, emit_signal: bool) -> None:
         code = self._code_edit.text().strip()
         lang = str(self._region_combo.currentData() or "cn")
         forb_tuple = self._parse_forbidden_tuple()
         self._sync_quick_preset_chips(code)
+
+        if not code:
+            self._team = None
+            self._valid_badge.setObjectName("BadgeMuted")
+            self._valid_badge.setText("待填入预设码")
+            self._valid_badge.setToolTip("请在输入框粘贴游戏内导出的星塔预设码")
+            self._repolish(self._valid_badge)
+            self._start_btn.setEnabled(bool(self._is_running))
+            self._resume_btn.setEnabled(False)
+            self._clear_team_preview()
+            self._sim_foot_hint.setText("粘贴预设码后自动解析队伍与协奏目标")
+            self.refresh_checkpoint_badge()
+            return
 
         try:
             team = load_team_from_share_code(code, forbidden=forb_tuple, lang=lang)
@@ -1706,7 +1734,11 @@ class LaunchPage(QWidget):
             self._valid_badge.setText("无效预设码")
             self._valid_badge.setToolTip(f"预设码解析失败：{exc}")
             self._repolish(self._valid_badge)
-            self._start_btn.setEnabled(False)
+            self._start_btn.setEnabled(bool(self._is_running))
+            self._resume_btn.setEnabled(False)
+            self._clear_team_preview()
+            self._sim_foot_hint.setText("预设码格式有误，请重新从游戏内复制完整预设码")
+            self.refresh_checkpoint_badge()
             return
 
         self._team = team
@@ -1723,6 +1755,7 @@ class LaunchPage(QWidget):
             )
         self._repolish(self._valid_badge)
         self._start_btn.setEnabled(True)
+        self._resume_btn.setEnabled(not self._is_running)
 
         # Render 3 Trekker cards
         for idx, card in enumerate(self._trekker_cards):
@@ -2075,6 +2108,48 @@ class LaunchPage(QWidget):
                 name_lbl.setStyleSheet("font-size: 12px; font-weight: 500;")
                 cnt_lbl.setStyleSheet("")
 
+    def _render_empty_harmony_notes(self) -> None:
+        self._inline_27b_harmony_edit = None
+        self._concerto_chips.clear()
+        self._concerto_chip_aliases.clear()
+        while self._notes_rows_layout.count():
+            item = self._notes_rows_layout.takeAt(0)
+            if item is None:
+                continue
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+            elif item.layout():
+                self._clear_layout(item.layout())
+        self._note_bars.clear()
+
+        self._notes_meta_lbl.setText("待解析预设")
+        self._notes_meta_lbl.setToolTip("粘贴预设码后自动解析主秘纹与 6 组协奏音符需求")
+        self._reset_harmony_btn.setVisible(bool(self._store.harmony_overrides))
+
+        info_box = QFrame(self._notes_card)
+        info_box.setObjectName("SubTile")
+        ib_lay = QVBoxLayout(info_box)
+        ib_lay.setContentsMargins(14, 12, 14, 12)
+        ib_lay.setSpacing(6)
+
+        title_lbl = QLabel("尚未填入预设码", info_box)
+        title_lbl.setStyleSheet("font-size: 12.5px; font-weight: 600;")
+        ib_lay.addWidget(title_lbl)
+
+        desc_lbl = QLabel(
+            "请在顶部输入框粘贴游戏内导出的星塔预设码，系统将自动解析主秘纹与 6 组协奏音符目标。",
+            info_box,
+        )
+        desc_lbl.setObjectName("SmallMutedLabel")
+        desc_lbl.setWordWrap(True)
+        ib_lay.addWidget(desc_lbl)
+
+        self._notes_rows_layout.addWidget(info_box)
+        self._notes_rows_layout.addStretch(1)
+
     def _render_harmony_notes(self, team: SimTeamSpec) -> None:
         self._inline_27b_harmony_edit = None
         self._concerto_chips.clear()
@@ -2355,10 +2430,13 @@ class LaunchPage(QWidget):
         self._is_running = running
         if running:
             self._start_btn.setText("查看监控")
+            self._start_btn.setEnabled(True)
             self._resume_btn.setEnabled(False)
         else:
+            has_team = self._team is not None
             self._start_btn.setText("开始爬塔")
-            self._resume_btn.setEnabled(True)
+            self._start_btn.setEnabled(has_team)
+            self._resume_btn.setEnabled(has_team)
             self.refresh_checkpoint_badge()
 
     def current_team_spec(self) -> SimTeamSpec | None:
@@ -2442,6 +2520,8 @@ class LaunchPage(QWidget):
                 sw.apply_theme(tokens)  # type: ignore[attr-defined]
         if self._team is not None:
             self._render_harmony_notes(self._team)
+        else:
+            self._render_empty_harmony_notes()
 
     @staticmethod
     def _repolish(widget: QWidget) -> None:

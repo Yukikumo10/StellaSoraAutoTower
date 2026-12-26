@@ -1678,3 +1678,868 @@ def test_settlement_audit_fixes_safety_valve_and_stop_handling(tmp_path: Path, m
     assert Universal650State.session_kept_utilities == [130.0, 125.0]
 
 
+def test_ceiling_core_m1_to_m5_universal_math_ground_truth():
+    """Locked ground-truth regression tests for M1..M5 pure mathematical fixes in ceiling_core."""
+    setup_standalone_paths(PROJECT_ROOT)
+    import time
+    from dataclasses import dataclass
+
+    from custom.climb_tower.auto_tower_ex import ceiling_core as cc
+    from custom.climb_tower.auto_tower_ex.discs import (
+        _build_harmonies_spec_from_disc_ids,
+        _infer_harmony_weights,
+    )
+    from custom.climb_tower.auto_tower_ex.preset import decode_share_code
+    from sim.data_loader import BENCHMARK_PRESETS
+
+    @dataclass
+    class _FakeShopItem:
+        internal_name: str
+        price: int
+        quantity: int = 0
+        trekker_specified: bool = False
+        bought: bool = False
+        grid_num: int = 1
+
+    def _make_ledger(
+        decoded: dict,
+        *,
+        owned_levels: dict[tuple[str, str], int],
+        shop_visits: int = 2,
+        in_shop: bool = True,
+        coins: int = 1200,
+        note_counts: dict[str, int] | None = None,
+        harmonies_spec: list | None = None,
+        harmony_weights: list[int] | None = None,
+        shop_refresh_remaining: int = 0,
+        plus3_used: int = 4,
+        enhance_plus2_used: int = 2,
+    ) -> cc.CeilingLedger:
+        h_spec = harmonies_spec if harmonies_spec is not None else []
+        h_w = harmony_weights if harmony_weights is not None else [1] * len(h_spec)
+        freq: dict[str, int] = {}
+        for _, rows in h_spec:
+            for _, need in rows:
+                for m in need:
+                    freq[m] = freq.get(m, 0) + 1
+        master_map = {
+            "水": "melody_of_aqua",
+            "火": "melody_of_ignis",
+            "地": "melody_of_terra",
+            "风": "melody_of_ventus",
+            "光": "melody_of_lux",
+            "暗": "melody_of_umbra",
+        }
+        master = master_map.get(decoded.get("element", "光"), "melody_of_lux")
+        return cc.CeilingLedger(
+            decoded_preset=decoded,
+            forbidden_names=set(),
+            harmonies_spec=h_spec,
+            harmony_weights=h_w,
+            base_harmony_weights=h_w,
+            master_note=master,
+            core_note_ids=list(freq.keys()),
+            core_note_freq=freq,
+            owned_levels=owned_levels,
+            pink_core_count=6,
+            note_counts=dict(note_counts or {}),
+            coins=coins,
+            shop_visits=shop_visits,
+            in_shop=in_shop,
+            shop_type="final" if shop_visits >= 4 else ("regular" if in_shop else ""),
+            shop_refresh_remaining=shop_refresh_remaining,
+            plus3_used=plus3_used,
+            plus3_reliable=True,
+            enhance_plus2_used=enhance_plus2_used,
+            enhance_streak_f=0,
+            obs_p=False,
+            obs_q=False,
+        )
+
+    dec_water = decode_share_code(str(BENCHMARK_PRESETS["water_553"]["code"]), lang="cn")
+    dec_light = decode_share_code(str(BENCHMARK_PRESETS["light_721"]["code"]), lang="cn")
+    t0_name = dec_light["trekkers"][0]["name"]
+    t0_cores = dec_light["trekkers"][0]["lv6_cores"]
+    t0_opt = dec_light["trekkers"][0]["optionals"][0][0]
+    t1_name = dec_light["trekkers"][1]["name"]
+    t2_name = dec_light["trekkers"][2]["name"]
+    t2_core = dec_light["trekkers"][2]["lv6_cores"][0]
+    t2_musts = dec_light["trekkers"][2]["lv1_must_have"]
+
+    # M1A: water_553 invariance (c_r + unop_mand_r <= tau)
+    L_w = _make_ledger(dec_water, owned_levels={}, shop_visits=1, in_shop=True, coins=900)
+    assert L_w.role_unopened_die_prob == pytest.approx([0.06878979, 0.21064890, 0.13575887], abs=1e-6)
+
+    # M1B: light_721 post-tau trajectory (c_0=5, unop_mand_0=2 -> 5+2=7 > 6)
+    owned_m1 = {(t0_name, nm): 4 for nm in t0_cores[:5]}
+    L_l5 = _make_ledger(dec_light, owned_levels=owned_m1, shop_visits=2, in_shop=True, coins=1200)
+    assert L_l5.role_unopened_die_prob[0] == pytest.approx(0.60424379, abs=1e-6)
+
+    # M2A: light_721 1-old + 2-new exact R4 without-replacement deterministic padding (c_0=7 >= 6, u_0=1)
+    owned_m2 = {(t0_name, nm): 6 for nm in t0_cores[:5]}
+    owned_m2[(t0_name, t0_cores[5])] = 4
+    owned_m2[(t0_name, t0_opt)] = 6
+    L_pad = _make_ledger(dec_light, owned_levels=owned_m2, shop_visits=3, in_shop=True, coins=800)
+    dist_pad = L_pad.pot_engine._role_max_dist(L_pad.roles[0], "regular", False)
+    assert sum(p for p, _ in dist_pad) == pytest.approx(1.0, abs=1e-9)
+    assert min(v for _, v in dist_pad) == pytest.approx(1.65208636, abs=1e-6)
+    assert sum(p * v for p, v in dist_pad) == pytest.approx(3.05017349, abs=1e-6)
+
+    # M2B: without-replacement collapse when unowned <= k_new (c_0=10, u_0=0 -> 2 unowned <= 3)
+    r0_pad = L_pad.roles[0]
+    owned_10 = {(t0_name, nm): 6 for nm in r0_pad.all_normals[:10]}
+    L_10 = _make_ledger(dec_light, owned_levels=owned_10, shop_visits=3, in_shop=True, coins=600)
+    dist_10 = L_10.pot_engine._role_max_dist(L_10.roles[0], "regular", False)
+    assert len(dist_10) == 1
+    assert dist_10[0][0] == pytest.approx(1.0, abs=1e-9)
+    assert dist_10[0][1] == pytest.approx(5.14364307, abs=1e-6)
+
+    # M3A & M3B: off-preset junk opening gate-closing cap
+    owned_m3ab = {
+        (t0_name, t0_cores[0]): 3,
+        (t2_name, t2_core): 4,
+        **{(t2_name, m_nm): 1 for m_nm in t2_musts},
+    }
+    L_m3ab = _make_ledger(dec_light, owned_levels=owned_m3ab, shop_visits=1, in_shop=False, coins=500)
+    r0_m3, r1_m3, r2_m3 = L_m3ab.roles[0], L_m3ab.roles[1], L_m3ab.roles[2]
+    assert (L_m3ab.role_unopened_lv6[2] + L_m3ab.role_unopened_must1[2]) == 0
+    assert (L_m3ab.role_unopened_lv6[1] + L_m3ab.role_unopened_must1[1]) > 0
+    junk_r2 = next(nm for nm in r2_m3.all_normals if r2_m3.card_kinds.get(nm) == "junk")
+    junk_r1 = next(nm for nm in r1_m3.all_normals if r1_m3.card_kinds.get(nm) == "junk")
+    val_junk_r2 = L_m3ab.card_transition_value(r2_m3, junk_r2, "junk", 0, 2, is_enhance=False)
+    val_junk_r1 = L_m3ab.card_transition_value(r1_m3, junk_r1, "junk", 0, 2, is_enhance=False)
+    val_core_3to4 = L_m3ab.card_transition_value(r0_m3, t0_cores[0], "lv6", 3, 4, is_enhance=False)
+    assert val_junk_r2 == pytest.approx(-0.34150647, abs=1e-6)
+    assert val_junk_r1 == pytest.approx(-1.29150647, abs=1e-6)
+    assert val_core_3to4 == pytest.approx(1.89258658, abs=1e-6)
+    assert val_junk_r1 < val_junk_r2 < val_core_3to4
+
+    # M3C: owned junk upgrade when preset optionals already fill 5-pt edit cap
+    owned_m3c = {
+        (t0_name, t0_cores[0]): 3,
+        (t0_name, t0_opt): 6,
+        (t2_name, junk_r2): 2,
+    }
+    L_m3c = _make_ledger(dec_light, owned_levels=owned_m3c, shop_visits=3, in_shop=True, coins=600)
+    assert L_m3c.rem_5pt_total_room == 0 and L_m3c.rem_5pt_zero_loss_room == 4
+    assert L_m3c.card_transition_value(L_m3c.roles[2], junk_r2, "junk", 2, 3, is_enhance=False) == pytest.approx(
+        0.04, abs=1e-6
+    )
+
+    # M4A: F20 final page dead partner-note packs vs 260c core enhance
+    d_names, h_spec_summer = _build_harmonies_spec_from_disc_ids([214039, 214066, 214038], lang="cn")
+    h_w_summer = list(_infer_harmony_weights(d_names, h_spec_summer, disc_ids=[214039, 214066, 214038]))
+    owned_f20 = {(t0_name, nm): 6 for nm in t0_cores[:6]}
+    owned_f20[(t0_name, t0_cores[6])] = 4
+    for m_nm in t2_musts:
+        owned_f20[(t2_name, m_nm)] = 1
+    owned_f20[(t2_name, t2_core)] = 6
+    for c1_nm in dec_light["trekkers"][1]["lv6_cores"]:
+        owned_f20[(t1_name, c1_nm)] = 6
+    for o_nm, _ in dec_light["trekkers"][1]["optionals"][:2]:
+        owned_f20[(t1_name, o_nm)] = 4
+    for o_nm, _ in dec_light["trekkers"][0]["optionals"]:
+        owned_f20[(t0_name, o_nm)] = 4
+    for j_nm in dec_light["trekkers"][1]["all_normals"][4:7]:
+        owned_f20.setdefault((t1_name, j_nm), 6)
+    for j_nm in dec_light["trekkers"][2]["all_normals"][4:8]:
+        owned_f20.setdefault((t2_name, j_nm), 3)
+    notes_run10 = {
+        "melody_of_lux": 21,
+        "melody_of_skill": 35,
+        "melody_of_luck": 35,
+        "melody_of_ultimate": 25,
+        "melody_of_focus": 25,
+        "melody_of_stamina": 90,
+    }
+    L_f20 = _make_ledger(
+        dec_light,
+        owned_levels=owned_f20,
+        shop_visits=4,
+        in_shop=True,
+        coins=280,
+        note_counts=notes_run10,
+        harmonies_spec=h_spec_summer,
+        harmony_weights=h_w_summer,
+        shop_refresh_remaining=0,
+        enhance_plus2_used=5,
+    )
+    econ_f20 = cc.EconomyEngine(L_f20)
+    dead_shelf = [
+        _FakeShopItem("melody_of_skill", price=45, quantity=5, grid_num=1),
+        _FakeShopItem("melody_of_skill", price=90, quantity=5, grid_num=2),
+        _FakeShopItem("melody_of_skill", price=90, quantity=5, grid_num=3),
+    ]
+    assert econ_f20._solve_final_page_knapsack(dead_shelf, coins_now=280, current_enh_cost=260) is None
+
+    # M4B: Complementary 2-pack joint bridge unlocks Lv.2 ★Boost
+    syn_spec = [
+        (
+            "双音协同核",
+            [(1, {"melody_of_lux": 15, "melody_of_skill": 15}), (2, {"melody_of_lux": 30, "melody_of_skill": 30})],
+        ),
+    ]
+    owned_all_max = {(t0_name, nm): 6 for nm in t0_cores}
+    L_syn = _make_ledger(
+        dec_light,
+        owned_levels=owned_all_max,
+        shop_visits=4,
+        in_shop=True,
+        coins=200,
+        note_counts={"melody_of_lux": 26, "melody_of_skill": 26},
+        harmonies_spec=syn_spec,
+        harmony_weights=[4],
+        shop_refresh_remaining=0,
+    )
+    econ_syn = cc.EconomyEngine(L_syn)
+    syn_shelf = [
+        _FakeShopItem("melody_of_lux", price=90, quantity=5, grid_num=1),
+        _FakeShopItem("melody_of_skill", price=90, quantity=5, grid_num=2),
+    ]
+    pick_syn = econ_syn._solve_final_page_knapsack(syn_shelf, coins_now=200, current_enh_cost=260)
+    assert pick_syn is not None and pick_syn.internal_name == "melody_of_lux"
+
+    # M4C: Phantom base_no_h=7050->7125 cliff immunity on F20 final knapsack AND note_pack_value
+    cliff_spec = [
+        ("高阶核A", [(lv, {"melody_of_lux": lv * 10}) for lv in range(1, 6)]),
+        ("高阶核B", [(lv, {"melody_of_skill": lv * 10}) for lv in range(1, 6)]),
+        ("高阶核C", [(lv, {"melody_of_luck": lv * 10}) for lv in range(1, 6)]),
+        ("高阶核D", [(1, {"melody_of_ultimate": 15})]),
+    ]
+    owned_50 = {(t0_name, nm): 6 for nm in t0_cores}
+    owned_50[(t1_name, dec_light["trekkers"][1]["lv6_cores"][0])] = 6
+    owned_50[(t2_name, t2_core)] = 2
+    notes_7050 = {
+        "melody_of_lux": 34,
+        "melody_of_skill": 50,
+        "melody_of_luck": 50,
+        "melody_of_ultimate": 64,
+    }
+    L_cliff = _make_ledger(
+        dec_light,
+        owned_levels=owned_50,
+        shop_visits=4,
+        in_shop=True,
+        coins=120,
+        note_counts=notes_7050,
+        harmonies_spec=cliff_spec,
+        harmony_weights=[3, 3, 3, 2],
+        shop_refresh_remaining=0,
+        enhance_plus2_used=5,
+    )
+    econ_cliff = cc.EconomyEngine(L_cliff)
+    cliff_shelf = [_FakeShopItem("melody_of_lux", price=90, quantity=5, grid_num=1)]
+    pick_cliff = econ_cliff._solve_final_page_knapsack(cliff_shelf, coins_now=120, current_enh_cost=90)
+    assert pick_cliff is not None and pick_cliff.internal_name == "melody_of_lux"
+    assert econ_cliff.note_pack_value("melody_of_lux", 5) > 2.5
+
+    # M4 stress check: synthetic 15-item shelf completes cleanly under 0.1s via <=10 cap
+    big_shelf = [
+        _FakeShopItem(
+            "potential_drink" if i < 2 else (["melody_of_lux", "melody_of_skill", "melody_of_luck", "melody_of_ultimate"][i % 4]),
+            price=45 + (i % 4) * 30,
+            quantity=0 if i < 2 else 5,
+            grid_num=i + 1,
+        )
+        for i in range(15)
+    ]
+    t_start = time.perf_counter()
+    econ_f20._solve_final_page_knapsack(big_shelf, coins_now=350, current_enh_cost=260)
+    assert (time.perf_counter() - t_start) < 0.1
+
+    # M5: Pre-F5 bag-scan blind-window note-loss floor (tot_now == 0)
+    L_prebag = _make_ledger(
+        dec_light,
+        owned_levels={},
+        shop_visits=0,
+        in_shop=False,
+        coins=300,
+        note_counts={},
+        harmonies_spec=h_spec_summer,
+        harmony_weights=h_w_summer,
+    )
+    econ_prebag = cc.EconomyEngine(L_prebag)
+    assert econ_prebag.random_notes_loss_value(0) == 0.0
+    assert econ_prebag.random_notes_loss_value(5) == pytest.approx(0.79693285, abs=1e-6)
+    assert econ_prebag.random_notes_loss_value(5) == pytest.approx(
+        0.95 * econ_prebag.random_notes_gain_value(5), abs=1e-9
+    )
+
+
+def test_ceiling_core_round1_challenger_defects_regression():
+    """Regression suite covering all 5 Challenger-reproduced defects (Pareto DP, aliasing, LRU keys, R4 WOR)."""
+    setup_standalone_paths(PROJECT_ROOT)
+    import copy
+    from dataclasses import dataclass
+
+    from custom.climb_tower.auto_tower_ex import ceiling_core as cc
+    from custom.climb_tower.auto_tower_ex.preset import decode_share_code
+    from sim.data_loader import BENCHMARK_PRESETS
+
+    @dataclass
+    class _FakeShopItem:
+        internal_name: str
+        price: int
+        quantity: int = 0
+        trekker_specified: bool = False
+        bought: bool = False
+        grid_num: int = 1
+
+    def _make_ledger(
+        decoded: dict,
+        *,
+        owned_levels: dict[tuple[str, str], int],
+        shop_visits: int = 4,
+        in_shop: bool = True,
+        coins: int = 200,
+        note_counts: dict[str, int] | None = None,
+        harmonies_spec: list | None = None,
+        harmony_weights: list[int] | None = None,
+        enhance_plus2_used: int = 5,
+        obs_p: bool = False,
+        obs_q: bool = False,
+    ) -> cc.CeilingLedger:
+        h_spec = harmonies_spec if harmonies_spec is not None else []
+        h_w = harmony_weights if harmony_weights is not None else [1] * len(h_spec)
+        freq: dict[str, int] = {}
+        for _, rows in h_spec:
+            for _, need in rows:
+                for m in need:
+                    freq[m] = freq.get(m, 0) + 1
+        return cc.CeilingLedger(
+            decoded_preset=decoded,
+            forbidden_names=set(),
+            harmonies_spec=h_spec,
+            harmony_weights=h_w,
+            base_harmony_weights=h_w,
+            master_note="melody_of_lux",
+            core_note_ids=list(freq.keys()),
+            core_note_freq=freq,
+            owned_levels=owned_levels,
+            pink_core_count=6,
+            note_counts=dict(note_counts or {}),
+            coins=coins,
+            shop_visits=shop_visits,
+            in_shop=in_shop,
+            shop_type="final" if shop_visits >= 4 else ("regular" if in_shop else ""),
+            shop_refresh_remaining=0,
+            plus3_used=4,
+            plus3_reliable=True,
+            enhance_plus2_used=enhance_plus2_used,
+            enhance_streak_f=0,
+            obs_p=obs_p,
+            obs_q=obs_q,
+        )
+
+    def _make_owned_mid_enhance(decoded: dict, target_sum: int) -> dict[tuple[str, str], int]:
+        t2 = decoded["trekkers"][2]
+        c2 = t2["lv6_cores"][0]
+        owned: dict[tuple[str, str], int] = {(t2["name"], c2): 4}
+        junks = [
+            nm
+            for nm in t2["all_normals"]
+            if nm != c2 and nm not in t2["lv1_must_have"] and nm not in dict(t2["optionals"])
+        ]
+        for jnm in junks[:3]:
+            owned[(t2["name"], jnm)] = 2
+        rem = target_sum - sum(owned.values())
+        for tk in decoded["trekkers"]:
+            for nm in tk["lv6_cores"]:
+                if (tk["name"], nm) in owned:
+                    continue
+                if rem >= 6:
+                    owned[(tk["name"], nm)] = 6
+                    rem -= 6
+        for tk in decoded["trekkers"]:
+            for nm in tk["all_normals"]:
+                if (tk["name"], nm) in owned or rem <= 0:
+                    continue
+                add = min(6, rem)
+                owned[(tk["name"], nm)] = add
+                rem -= add
+        assert sum(owned.values()) == target_sum
+        return owned
+
+    dec_light = decode_share_code(str(BENCHMARK_PRESETS["light_721"]["code"]), lang="cn")
+    t0_name = dec_light["trekkers"][0]["name"]
+    t0_cores = dec_light["trekkers"][0]["lv6_cores"]
+    t0_opt = dec_light["trekkers"][0]["optionals"][0][0]
+    t1_name = dec_light["trekkers"][1]["name"]
+    t2_name = dec_light["trekkers"][2]["name"]
+
+    spec_a = [
+        ("主核H", [(1, {"melody_of_lux": 20})]),
+        ("凑数A", [(1, {"melody_of_skill": 15})]),
+        ("凑数B", [(1, {"melody_of_luck": 15})]),
+    ]
+    owned_80 = _make_owned_mid_enhance(dec_light, 80)
+
+    # 1. Defect #1: intermediate-subset 7080 cliff flip in _solve_final_page_knapsack
+    notes_a = {
+        "melody_of_lux": 5,
+        "melody_of_skill": 8,
+        "melody_of_luck": 7,
+        "melody_of_stamina": 40,
+    }
+    L_d1 = _make_ledger(
+        dec_light,
+        owned_levels=owned_80,
+        coins=90,
+        note_counts=notes_a,
+        harmonies_spec=spec_a,
+        harmony_weights=[3, 0, 0],
+    )
+    econ_d1 = cc.EconomyEngine(L_d1)
+    shelf_d1 = [_FakeShopItem("melody_of_stamina", price=90, quantity=5, grid_num=i + 1) for i in range(5)]
+    cc._NOTE_EDIT_LRU_CACHE.clear()
+    pick_d1 = econ_d1._solve_final_page_knapsack(shelf_d1, coins_now=90, current_enh_cost=60)
+    assert pick_d1 is not None and pick_d1.internal_name == "melody_of_stamina"
+
+    # 2. Defect #2 & #2B: same-180-bucket (6900 -> 6975, both bucket 38) flip in plan_ceiling_note_edit & knapsack
+    notes_6900 = {
+        "melody_of_lux": 5,
+        "melody_of_skill": 8,
+        "melody_of_luck": 7,
+        "melody_of_stamina": 48,
+    }
+    cc._NOTE_EDIT_LRU_CACHE.clear()
+    _, _, lvs_6900 = cc.EconomyEngine.plan_ceiling_note_edit(notes_6900, spec_a, [3, 0, 0], 6900)
+    _, u_6975_cached, lvs_6975_cached = cc.EconomyEngine.plan_ceiling_note_edit(notes_6900, spec_a, [3, 0, 0], 6975)
+    cc._NOTE_EDIT_LRU_CACHE.clear()
+    _, u_6975_fresh, lvs_6975_fresh = cc.EconomyEngine.plan_ceiling_note_edit(notes_6900, spec_a, [3, 0, 0], 6975)
+    assert lvs_6900 != lvs_6975_fresh
+    assert lvs_6975_cached == lvs_6975_fresh
+    assert u_6975_cached == pytest.approx(u_6975_fresh, abs=1e-9)
+
+    L_d2 = _make_ledger(
+        dec_light,
+        owned_levels=owned_80,
+        coins=180,
+        note_counts=notes_6900,
+        harmonies_spec=spec_a,
+        harmony_weights=[3, 0, 0],
+    )
+    econ_d2 = cc.EconomyEngine(L_d2)
+    shelf_d2 = [
+        _FakeShopItem("melody_of_stamina", price=90, quantity=5, grid_num=1),
+        _FakeShopItem("melody_of_lux", price=180, quantity=5, grid_num=2),
+    ]
+    cc._NOTE_EDIT_LRU_CACHE.clear()
+    pick_d2 = econ_d2._solve_final_page_knapsack(shelf_d2, coins_now=180, current_enh_cost=60)
+    assert pick_d2 is not None and pick_d2.internal_name == "melody_of_stamina"
+
+    # 3. Defect #3: in-place harmonies_spec list mutation before re-calling plan_ceiling_note_edit
+    mut_spec = [("核A", [(1, {"melody_of_lux": 10})])]
+    counts_mut = {"melody_of_lux": 10, "melody_of_skill": 20}
+    _, _, lvs_mut_before = cc.EconomyEngine.plan_ceiling_note_edit(counts_mut, mut_spec, [3], 7000)
+    assert lvs_mut_before == (1,)
+    mut_spec.clear()
+    mut_spec.extend([
+        ("核A", [(1, {"melody_of_lux": 50})]),
+        ("核B", [(1, {"melody_of_skill": 20})]),
+    ])
+    _, u_mut_after, lvs_mut_after = cc.EconomyEngine.plan_ceiling_note_edit(counts_mut, mut_spec, [3, 3], 7000)
+    fresh_spec = copy.deepcopy(mut_spec)
+    cc._COMPILED_DP_SPEC_CACHE.clear()
+    cc._NOTE_EDIT_LRU_CACHE.clear()
+    _, u_mut_fresh, lvs_mut_fresh = cc.EconomyEngine.plan_ceiling_note_edit(counts_mut, fresh_spec, [3, 3], 7000)
+    assert lvs_mut_after == lvs_mut_fresh == (0, 1)
+    assert u_mut_after == pytest.approx(u_mut_fresh, abs=1e-9)
+
+    # 4A. Defect #4A: _GLOBAL_ROLE_MAX3_LRU isolation across (obs_p, obs_q) when eff_pity=True
+    owned_m2 = {(t0_name, nm): 6 for nm in t0_cores[:5]}
+    owned_m2[(t0_name, t0_cores[5])] = 4
+    owned_m2[(t0_name, t0_opt)] = 6
+    cc._GLOBAL_ROLE_MAX3_LRU.clear()
+    L_p1 = _make_ledger(
+        dec_light,
+        owned_levels=owned_m2,
+        shop_visits=3,
+        coins=800,
+        enhance_plus2_used=2,
+        obs_p=True,
+        obs_q=False,
+    )
+    L_p2 = _make_ledger(
+        dec_light,
+        owned_levels=owned_m2,
+        shop_visits=3,
+        coins=800,
+        enhance_plus2_used=2,
+        obs_p=True,
+        obs_q=True,
+    )
+    ev_p1 = sum(p * v for p, v in L_p1.pot_engine._role_max_dist(L_p1.roles[0], "regular", True))
+    ev_p2_cached = sum(p * v for p, v in L_p2.pot_engine._role_max_dist(L_p2.roles[0], "regular", True))
+    cc._GLOBAL_ROLE_MAX3_LRU.clear()
+    L_p2.pot_engine._role_max3_cache.clear()
+    ev_p2_fresh = sum(p * v for p, v in L_p2.pot_engine._role_max_dist(L_p2.roles[0], "regular", True))
+    assert ev_p2_cached == pytest.approx(ev_p2_fresh, abs=1e-9)
+    assert abs(ev_p2_fresh - ev_p1) > 0.05
+
+    # 4B. Defect #4B: _GLOBAL_ROLE_MAX3_LRU isolation across _all_preset_done (False vs True)
+    base_all_max: dict[tuple[str, str], int] = {}
+    for tk in dec_light["trekkers"]:
+        for nm in tk["lv6_cores"]:
+            base_all_max[(tk["name"], nm)] = 6
+        for nm in tk["lv1_must_have"]:
+            base_all_max[(tk["name"], nm)] = 6
+        for nm, _ in tk["optionals"]:
+            base_all_max[(tk["name"], nm)] = 6
+    r2_junk = next(nm for nm in dec_light["trekkers"][2]["all_normals"] if (t2_name, nm) not in base_all_max)
+    base_all_max[(t2_name, r2_junk)] = 6
+    r1_opt = dec_light["trekkers"][1]["optionals"][0][0]
+    r1_junk = next(nm for nm in dec_light["trekkers"][1]["all_normals"] if (t1_name, nm) not in base_all_max)
+    owned_done_f = dict(base_all_max)
+    owned_done_f[(t1_name, r1_opt)] = 4
+    owned_done_f[(t1_name, r1_junk)] = 6
+    owned_done_t = dict(base_all_max)
+    owned_done_t[(t1_name, r1_opt)] = 6
+    owned_done_t[(t1_name, r1_junk)] = 4
+    cc._GLOBAL_ROLE_MAX3_LRU.clear()
+    L_df = _make_ledger(dec_light, owned_levels=owned_done_f, shop_visits=3, coins=800, enhance_plus2_used=2)
+    L_dt = _make_ledger(dec_light, owned_levels=owned_done_t, shop_visits=3, coins=800, enhance_plus2_used=2)
+    assert L_df._all_preset_done is False and L_dt._all_preset_done is True
+    ev_df = sum(p * v for p, v in L_df.pot_engine._role_max_dist(L_df.roles[0], "regular", False))
+    ev_dt_cached = sum(p * v for p, v in L_dt.pot_engine._role_max_dist(L_dt.roles[0], "regular", False))
+    cc._GLOBAL_ROLE_MAX3_LRU.clear()
+    L_dt.pot_engine._role_max3_cache.clear()
+    ev_dt_fresh = sum(p * v for p, v in L_dt.pot_engine._role_max_dist(L_dt.roles[0], "regular", False))
+    assert ev_dt_cached == pytest.approx(ev_dt_fresh, abs=1e-9)
+    assert abs(ev_dt_fresh - ev_df) > 0.1
+
+    # 5. Defect #5: rarity-pool exhaustion without replacement (nr=2, nc=1, k_new=2 -> zero double-draw of single common)
+    r0_ref = L_p1.roles[0]
+    comm_all = list(r0_ref.common_normals)
+    rare_all = list(r0_ref.rare_normals)
+    # Own 1 rare junk (rare_all[1]) + 8 commons (leaving 2 unowned rare lv6 cores & 1 unowned common junk)
+    owned_wor: dict[tuple[str, str], int] = {(t0_name, nm): 6 for nm in comm_all if nm != comm_all[2]}
+    owned_wor[(t0_name, comm_all[7])] = 4  # u_0 = 1 -> k_new = 2
+    owned_wor[(t0_name, rare_all[1])] = 6
+    cc._GLOBAL_ROLE_MAX3_LRU.clear()
+    L_wor = _make_ledger(dec_light, owned_levels=owned_wor, shop_visits=3, coins=800, enhance_plus2_used=2)
+    d_wor = L_wor.pot_engine._role_max_dist(L_wor.roles[0], "regular", False)
+    assert len(d_wor) == 1
+    assert d_wor[0][0] == pytest.approx(1.0, abs=1e-9)
+    assert sum(p * v for p, v in d_wor) == pytest.approx(4.485344, abs=1e-5)
+    # Direct closed-form check: drawing 2 from {2 distinct rares, 1 common} has 0% chance of common-only double-draw
+    d_direct = cc.PotentialEngine._exact_r4_padding_max_dist([4.485344, 4.10], [-1.20], 2, -0.0302)
+    assert len(d_direct) == 2
+    assert d_direct[0] == (pytest.approx(0.48, abs=1e-9), pytest.approx(4.10, abs=1e-6))
+    assert d_direct[1] == (pytest.approx(0.52, abs=1e-9), pytest.approx(4.485344, abs=1e-6))
+
+
+def test_ceiling_core_and_discs_round2_cache_hygiene_regression(monkeypatch):
+    """Regression suite covering Round-2 cache-hygiene defects (ABA id reuse, MappingProxy, dynamic progress lookup, clamped _cur_reg_lvs)."""
+    setup_standalone_paths(PROJECT_ROOT)
+    import gc
+    from types import MappingProxyType, SimpleNamespace
+
+    import numpy as np
+
+    from custom.climb_tower.auto_tower_ex import ceiling_core as cc
+    from custom.climb_tower.auto_tower_ex import discs as discs_mod
+    from custom.climb_tower.auto_tower_ex import progress as prog_mod
+    from custom.climb_tower.auto_tower_ex.preset import decode_share_code
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
+    from custom.climb_tower.climb_tower_potential.context import Trekker
+    from custom.climb_tower.climb_tower_potential.state import OwnedPotential, State
+    from custom.climb_tower_neural import note_catalog
+    from sim.data_loader import BENCHMARK_PRESETS
+
+    # 1. _load_merged_disc_rules: read-only MappingProxyType + strong-ref ABA invalidation
+    disc_real, cg_real, cn_real = discs_mod._load_merged_disc_rules()
+    assert isinstance(disc_real, MappingProxyType)
+    assert isinstance(cg_real, MappingProxyType)
+    assert isinstance(cn_real, MappingProxyType)
+    with pytest.raises(TypeError):
+        disc_real[999999] = {}  # type: ignore[index]
+    with pytest.raises(TypeError):
+        cg_real["fake_group"] = []  # type: ignore[index]
+    with pytest.raises(TypeError):
+        cn_real["fake_name"] = {}  # type: ignore[index]
+
+    monkeypatch.setattr(discs_mod, "_MERGED_DISC_RULES_CACHE", None)
+    atk_seq = iter([654, 981, 932, 883])
+    last_rules_holder: list[dict] = []
+
+    def _fresh_rules():
+        atk = next(atk_seq)
+        rules = {
+            "discs": [{"id": 990001, "name_zh": "测试秘纹", "lv90_atk": atk}],
+            "concerto_groups": {},
+            "concerto_names": {},
+        }
+        last_rules_holder[:] = [rules]
+        return rules
+
+    monkeypatch.setattr(note_catalog, "load_rules", _fresh_rules)
+    for expected_atk in (654, 981, 932, 883):
+        gc.collect()
+        d_map, _, _ = discs_mod._load_merged_disc_rules()
+        assert isinstance(d_map, MappingProxyType)
+        assert d_map[990001]["lv90_atk"] == expected_atk
+        assert discs_mod._MERGED_DISC_RULES_CACHE is not None
+        assert discs_mod._MERGED_DISC_RULES_CACHE[0] is last_rules_holder[0]
+
+    stable_rules = {"discs": [{"id": 990002, "name_zh": "稳定秘纹", "lv90_atk": 981}]}
+    monkeypatch.setattr(note_catalog, "load_rules", lambda: stable_rules)
+    res_a = discs_mod._load_merged_disc_rules()
+    res_b = discs_mod._load_merged_disc_rules()
+    assert res_a is res_b
+
+    # 2. Dynamic progress module lookup in build_screen_offers & build_ledger_from_runtime_state
+    dec_light = decode_share_code(str(BENCHMARK_PRESETS["light_721"]["code"]), lang="cn")
+    t0_name = dec_light["trekkers"][0]["name"]
+    t0_cores = dec_light["trekkers"][0]["lv6_cores"]
+    State.reset()
+    Universal650State.reset_session(decoded_preset=dec_light, forbidden_names=set())
+
+    # Warm both module caches first
+    unnorm_tk = Trekker(index=0, image=np.array([]), name="", is_main=True)
+    State.owned_potentials.potentials.append(
+        OwnedPotential(name=t0_cores[0], level=2, recommended_level=6, trekker=unnorm_tk, rarity="common")
+    )
+    cc._LEDGER_LRU_CACHE.clear()
+    warm_ledger = cc.build_ledger_from_runtime_state(coins=100)
+    cc.build_screen_offers(
+        warm_ledger,
+        [SimpleNamespace(name="未知噪点词", old_level=0, new_level=1, core=False, rarity="common", trekker=None)],
+        is_core_screen=False,
+    )
+
+    # Monkeypatch progress functions AFTER warming and confirm dynamic attribute lookup sees both patches
+    pid_calls = 0
+    norm_calls = 0
+
+    def _patched_identity(raw_name: str, hint_role: str = "", is_core: bool = False):
+        nonlocal pid_calls
+        pid_calls += 1
+        return (t0_name, t0_cores[0], False)
+
+    def _patched_normalize():
+        nonlocal norm_calls
+        norm_calls += 1
+        tk0 = Trekker(index=0, image=np.array([]), name=t0_name, is_main=True)
+        State.owned_potentials.potentials = [
+            OwnedPotential(name=t0_cores[0], level=3, recommended_level=6, trekker=tk0, rarity="common")
+        ]
+
+    monkeypatch.setattr(prog_mod, "_potential_identity", _patched_identity)
+    monkeypatch.setattr(prog_mod, "_normalize_owned_potentials", _patched_normalize)
+
+    patched_offers = cc.build_screen_offers(
+        warm_ledger,
+        [SimpleNamespace(name="未知噪点词2", old_level=0, new_level=1, core=False, rarity="common", trekker=None)],
+        is_core_screen=False,
+    )
+    assert pid_calls == 1
+    assert patched_offers[0].role == t0_name and patched_offers[0].name == t0_cores[0]
+
+    State.owned_potentials.potentials = [
+        OwnedPotential(
+            name=t0_cores[0],
+            level=3,
+            recommended_level=6,
+            trekker=Trekker(index=0, image=np.array([]), name="", is_main=True),
+            rarity="common",
+        )
+    ]
+    cc._LEDGER_LRU_CACHE.clear()
+    patched_ledger = cc.build_ledger_from_runtime_state(coins=150)
+    assert norm_calls == 1
+    assert patched_ledger.owned_by_role[0][t0_cores[0]] == 3
+
+    # 3. _INVENTORY_SUMMARY_LRU & _NOTE_STAGE_SUMMARY_LRU dict.copy() isolation & clamped _cur_reg_lvs consistency
+    def _build_clamped_ledger(
+        owned_map: dict[tuple[str, str], int],
+        harmonies_spec: list | None = None,
+        harmony_weights: list[int] | None = None,
+    ) -> cc.CeilingLedger:
+        h_spec = harmonies_spec if harmonies_spec is not None else []
+        h_w = harmony_weights if harmony_weights is not None else [1] * len(h_spec)
+        return cc.CeilingLedger(
+            decoded_preset=dec_light,
+            forbidden_names=set(),
+            harmonies_spec=h_spec,
+            harmony_weights=h_w,
+            base_harmony_weights=h_w,
+            master_note="melody_of_lux",
+            core_note_ids=["melody_of_lux"],
+            core_note_freq={"melody_of_lux": 1},
+            owned_levels=owned_map,
+            pink_core_count=6,
+            note_counts={"melody_of_lux": 25},
+            coins=400,
+            shop_visits=2,
+            in_shop=True,
+            shop_type="regular",
+            shop_refresh_remaining=2,
+            plus3_used=4,
+            plus3_reliable=True,
+            enhance_plus2_used=2,
+            enhance_streak_f=0,
+            obs_p=False,
+            obs_q=False,
+        )
+
+    over_map = {(t0_name, t0_cores[0]): 9, (t0_name, t0_cores[1]): -2, (t0_name, t0_cores[2]): 0}
+    exact_map = {(t0_name, t0_cores[0]): 6}
+
+    cc._INVENTORY_SUMMARY_LRU.clear()
+    cc._NOTE_STAGE_SUMMARY_LRU.clear()
+    L_over = _build_clamped_ledger(over_map)
+    L_exact = _build_clamped_ledger(exact_map)
+    assert isinstance(L_over.owned_by_role[0], dict)
+    assert isinstance(L_exact.owned_by_role[0], dict)
+    # Cross-ledger mutation isolation for both owned_by_role and projected_notes
+    L_over.owned_by_role[0]["__POISON__"] = 6
+    L_over.projected_notes["__POISON__"] = 99.0
+    assert "__POISON__" not in L_exact.owned_by_role[0]
+    assert "__POISON__" not in L_exact.projected_notes
+    L_after_poison = _build_clamped_ledger(over_map)
+    assert "__POISON__" not in L_after_poison.owned_by_role[0]
+    assert "__POISON__" not in L_after_poison.projected_notes
+
+    assert L_over._cur_reg_lvs == 6
+    assert L_exact._cur_reg_lvs == 6
+    assert L_over.owned_by_role[0][t0_cores[0]] == 6
+    assert L_over.projected_build_score == pytest.approx(L_exact.projected_build_score, abs=1e-9)
+
+    cc._INVENTORY_SUMMARY_LRU.clear()
+    L_exact_first = _build_clamped_ledger(exact_map)
+    L_over_second = _build_clamped_ledger(over_map)
+    assert L_exact_first._cur_reg_lvs == 6
+    assert L_over_second._cur_reg_lvs == 6
+    assert L_exact_first.projected_build_score == pytest.approx(L_over_second.projected_build_score, abs=1e-9)
+
+    # _NOTE_STAGE_SUMMARY_LRU immunity against in-place harmonies_spec mutation
+    mut_h_spec = [("协奏A", [(1, {"melody_of_lux": 10})])]
+    L_h1 = _build_clamped_ledger(exact_map, harmonies_spec=mut_h_spec, harmony_weights=[3])
+    mut_h_spec[0][1][0][1]["melody_of_lux"] = 99
+    L_h2 = _build_clamped_ledger(exact_map, harmonies_spec=mut_h_spec, harmony_weights=[3])
+    assert L_h1.projected_build_score - L_h2.projected_build_score == pytest.approx(120.0, abs=1e-6)
+
+
+def test_tw_recognition_overlays_bag_close_fallback_and_bag_disc_discovery(monkeypatch):
+    """Regression suite for TW 祕紋技能 (U+7955) mismatch, neural/note TW overlays,
+    shop bag-close fallback & failed enter_shopping guard, and 5-lang bag disc discovery.
+    """
+    import re
+    import types
+
+    setup_standalone_paths(PROJECT_ROOT)
+    from custom.climb_tower import climb_tower_melody_scan as mscan
+    from custom.climb_tower.auto_tower_ex import discs as discs_mod
+    from custom.climb_tower.auto_tower_ex.preset import decode_share_code, lang_ocr
+    from custom.climb_tower.auto_tower_ex.shop import Universal650ShopHandler
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
+    from custom.climb_tower_neural import note_setup_reader
+
+    # 1. Verify real MaaFramework Resource overlays for both tw and cn
+    engine = StandaloneMaaEngine(project_root=PROJECT_ROOT)
+    for lg in ("tw", "cn"):
+        res = engine.build_resource(lang=lg, platform="windows")
+        assert res.loaded
+        bag_tab = res.get_node_data("星塔_背包_打开秘纹技能_agent")
+        assert bag_tab is not None
+        exps = bag_tab["recognition"]["param"]["expected"]
+        for sample in ("祕紋技能", "秘紋技能", "秘纹技能"):
+            assert any(re.search(pat, sample) for pat in exps), f"{lg} bag tab missed {sample!r}: {exps}"
+        assert any(re.search(pat, "祕紋技能") for pat in lang_ocr("disc_skills_tab", lg))
+
+    res_tw = engine.build_resource(lang="tw", platform="windows")
+    conc_node = res_tw.get_node_data("星塔_音符采集_协奏等级")
+    assert conc_node is not None
+    conc_exps = conc_node["recognition"]["param"]["expected"]
+    for sample in ("未啟動", "未解鎖", "等級 3", "Lv.2", "已滿級", "MAX"):
+        assert any(re.search(pat, sample) for pat in conc_exps), f"TW concerto level missed {sample!r}"
+
+    bag_cnt_node = res_tw.get_node_data("星塔_音符采集_背包数量")
+    assert bag_cnt_node is not None
+    bag_cnt_exps = bag_cnt_node["recognition"]["param"]["expected"]
+    for sample in ("未獲得", "12個", "Lv.5"):
+        assert any(re.search(pat, sample) for pat in bag_cnt_exps), f"TW bag count missed {sample!r}"
+
+    auto_run = res_tw.get_node_data("星塔_神经网络_自动前进中")
+    auto_off = res_tw.get_node_data("星塔_神经网络_自动前进已关闭文字")
+    assert auto_run is not None and any(re.search(p, "自動前進中") for p in auto_run["recognition"]["param"]["expected"])
+    assert auto_off is not None and any(re.search(p, "自動前進") for p in auto_off["recognition"]["param"]["expected"])
+
+    # Verify note_setup_reader._concerto_level parses official TW strings using real TW node rules
+    fake_tw_ctx = types.SimpleNamespace(get_node_data=res_tw.get_node_data)
+    for txt, expected_lv in (("未啟動", 0), ("未解鎖", 0), ("等級 1", 1), ("等級 3", 3), ("Lv.4", 4), ("已滿級", 5)):
+        parsed = note_setup_reader._concerto_level(
+            [{"text": txt, "score": 0.99, "box": [0, 0, 50, 20]}],
+            context=fake_tw_ctx,
+        )
+        assert parsed == expected_lv, f"TW _concerto_level({txt!r}) -> {parsed}, expected {expected_lv}"
+
+    # 2. Verify _update_current_melodies closes bag when _open_melody_detail fails (unless stopping)
+    close_calls: list[object] = []
+    monkeypatch.setattr(mscan, "_open_melody_detail", lambda ctx: False)
+    monkeypatch.setattr(mscan, "_close_bag", lambda ctx: close_calls.append(ctx) or True)
+
+    ctx_active = types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=False))
+    handler_active = Universal650ShopHandler.__new__(Universal650ShopHandler)
+    handler_active.interactor = types.SimpleNamespace(context=ctx_active)
+    handler_active.bag_notes_verified = True
+    handler_active._update_current_melodies()
+    assert close_calls == [ctx_active]
+    assert handler_active.bag_notes_verified is False
+
+    close_calls.clear()
+    ctx_stopping = types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=True))
+    handler_stopping = Universal650ShopHandler.__new__(Universal650ShopHandler)
+    handler_stopping.interactor = types.SimpleNamespace(context=ctx_stopping)
+    handler_stopping._update_current_melodies()
+    assert close_calls == []
+
+    # 3. Verify read_goods_page_info aborts cleanly without blind coin/grid OCR if enter_shopping fails
+    ocr_called: list[str] = []
+    handler_fail = Universal650ShopHandler.__new__(Universal650ShopHandler)
+    handler_fail.interactor = types.SimpleNamespace(
+        context=types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=False)),
+        enter_shopping=lambda: False,
+    )
+    handler_fail.data = types.SimpleNamespace(items=["stale"], refresh_remaining=2)
+    handler_fail.page_index = 0
+    handler_fail._entered_shopping_ok = True
+    handler_fail._update_refresh_info = lambda: ocr_called.append("refresh")
+    handler_fail.update_coin = lambda: ocr_called.append("coin")
+    handler_fail._update_goods_info = lambda: ocr_called.append("goods")
+    handler_fail.read_goods_page_info()
+    assert handler_fail._entered_shopping_ok is False
+    assert handler_fail.data.items == []
+    assert ocr_called == []
+    assert handler_fail.page_index == 0
+
+    # 4. Verify _discover_concertos_from_bag_image resolves TW main discs even when upstream returns id=None
+    decoded_tw = decode_share_code("AAAApgAAAIUAAAB7zbAjAAYwAEFsBqGGwIwA", lang="tw")
+    Universal650State.reset_session(decoded_preset=decoded_tw, forbidden_names=set())
+    monkeypatch.setattr(
+        note_setup_reader,
+        "read_bag_skill_page",
+        lambda ctx, img: {
+            "main_discs": [
+                {"slot": 1, "id": None, "name_zh": None, "text": "掌間星芒"},
+                {"slot": 2, "id": None, "name_zh": None, "text": "冬夜後的黎明"},
+                {"slot": 3, "id": None, "name_zh": None, "text": "謝幕時刻"},
+            ],
+            "concertos": [],
+        },
+    )
+    ok = discs_mod._discover_concertos_from_bag_image(fake_tw_ctx, None)
+    assert ok is True
+    assert Universal650State.concertos_discovered is True
+    assert Universal650State.discovered_discs == ["掌間星芒", "冬夜後的黎明", "謝幕時刻"]
+    assert len(Universal650State.harmonies_spec) == 6
+    assert len(Universal650State.harmony_weights) == 6
+    assert Universal650State.master_note == "melody_of_ventus"
+    assert all(not h[0].startswith("协奏#") for h in Universal650State.harmonies_spec)
+
+
+
+
+
+

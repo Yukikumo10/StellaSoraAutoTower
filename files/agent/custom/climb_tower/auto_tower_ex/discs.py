@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from difflib import SequenceMatcher
+from types import MappingProxyType
 from typing import Any
 
 from maa.context import Context
@@ -229,17 +231,44 @@ def format_harmony_overrides_text(overrides: Any) -> str:
         parts.append(f"{prefix}{name}")
     return ", ".join(parts)
 
-def _load_merged_disc_rules() -> tuple[dict[int, dict[str, Any]], dict[str, Any], dict[str, Any]]:
+_MERGED_DISC_RULES_CACHE: (
+    tuple[
+        Any,
+        Any,
+        tuple[Mapping[int, dict[str, Any]], Mapping[str, Any], Mapping[str, Any]],
+    ]
+    | None
+) = None
+
+
+def _load_merged_disc_rules() -> tuple[Mapping[int, dict[str, Any]], Mapping[str, Any], Mapping[str, Any]]:
     """合并本体 note_catalog 与本插件自带 tower8_trekker_catalog.json 中的最新秘纹/协奏覆盖层，
     确保即使 MaaStellaSora 本体底表尚未更新新版本秘纹（如「掌间星芒」「谢幕时刻」），通用版也能开局零盲窗直认。"""
+    global _MERGED_DISC_RULES_CACHE
+    rules_obj: Any = None
+    try:
+        from custom.climb_tower_neural.note_catalog import load_rules
+
+        rules_obj = load_rules()
+    except Exception:
+        rules_obj = None
+
+    catalog_obj: Any = None
+    try:
+        catalog_obj = load_trekker_catalog()
+    except Exception:
+        catalog_obj = None
+
+    cache_entry = _MERGED_DISC_RULES_CACHE
+    if cache_entry is not None and cache_entry[0] is rules_obj and cache_entry[1] is catalog_obj:
+        return cache_entry[2]
+
     disc_by_id: dict[int, dict[str, Any]] = {}
     cg_map: dict[str, Any] = {}
     cn_map: dict[str, Any] = {}
 
     try:
-        from custom.climb_tower_neural.note_catalog import load_rules
-
-        rules = load_rules() or {}
+        rules = rules_obj or {}
         for d in rules.get("discs") or []:
             if d.get("id") is not None:
                 disc_by_id[int(d["id"])] = d
@@ -249,7 +278,7 @@ def _load_merged_disc_rules() -> tuple[dict[int, dict[str, Any]], dict[str, Any]
         pass
 
     try:
-        overlay = (load_trekker_catalog().get("disc_catalog") or {})
+        overlay = ((catalog_obj or {}).get("disc_catalog") or {})
         for d in overlay.get("discs") or []:
             if d.get("id") is not None:
                 did = int(d["id"])
@@ -281,7 +310,13 @@ def _load_merged_disc_rules() -> tuple[dict[int, dict[str, Any]], dict[str, Any]
     except Exception:
         pass
 
-    return disc_by_id, cg_map, cn_map
+    res = (
+        MappingProxyType(disc_by_id),
+        MappingProxyType(cg_map),
+        MappingProxyType(cn_map),
+    )
+    _MERGED_DISC_RULES_CACHE = (rules_obj, catalog_obj, res)
+    return res
 
 
 def _pick_localized_name(obj: dict[str, Any], lang: str | None = None, fallback: str = "") -> str:
@@ -294,7 +329,7 @@ def _pick_localized_name(obj: dict[str, Any], lang: str | None = None, fallback:
     return str(obj.get("name_zh") or fallback).strip()
 
 
-def _resolve_disc_from_overlay(text: str, disc_by_id: dict[int, dict[str, Any]]) -> dict[str, Any] | None:
+def _resolve_disc_from_overlay(text: str, disc_by_id: Mapping[int, dict[str, Any]]) -> dict[str, Any] | None:
     """当本体 resolve_disc_name 未收录新秘纹或非简中服识别时，从合并后的 5 语秘纹表按精确/归一化/相似度匹配."""
     norm_q = re.sub(r"[\s·•,，。!！?？：:（）()\-_~～「」『』'\"’]", "", text or "").lower()
     if not norm_q:
@@ -350,7 +385,7 @@ def _disc_concerto_count(disc: dict[str, Any] | None) -> int:
 def _match_discs_aligned(
     disc_names: list[str] | tuple[str, ...] | None,
     n_h: int,
-    disc_by_id: dict[int, dict[str, Any]],
+    disc_by_id: Mapping[int, dict[str, Any]],
     disc_ids: list[int] | tuple[int, ...] | None = None,
 ) -> list[dict[str, Any] | None]:
     """按槽位严格对齐地匹配主秘纹，遇到未知 disc_id 时保留 None 占位避免后续秘纹整体左移。"""
@@ -682,36 +717,47 @@ def _discover_concertos_from_bag_image(context: Context, norm_img) -> bool:
         disc_names: list[str] = []
         disc_ids: list[int] = []
         for d in (bag_info.get("main_discs") or []):
+            raw_txt = str(d.get("text") or "").strip()
             did = d.get("id")
+            if did is None and raw_txt:
+                resolved = _resolve_disc_from_overlay(raw_txt, disc_by_id)
+                if resolved and resolved.get("id") is not None:
+                    did = int(resolved["id"])
             if did is not None and int(did) in disc_by_id:
                 disc_ids.append(int(did))
-                disc_names.append(_pick_localized_name(disc_by_id[int(did)], lg, fallback=str(d.get("name_zh") or d.get("text") or "")))
+                disc_names.append(_pick_localized_name(disc_by_id[int(did)], lg, fallback=str(d.get("name_zh") or raw_txt or "")))
             else:
-                disc_names.append((d.get("name_zh") or d.get("text") or f"秘纹#{d.get('slot', '?')}").strip())
+                disc_names.append((d.get("name_zh") or raw_txt or f"秘纹#{d.get('slot', '?')}").strip())
 
         harmonies_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]] = []
-        for card in bag_info.get("concertos") or []:
-            gid = card.get("group_id")
-            if gid is not None:
-                gid_str = str(gid)
-                rows = cg_map.get(gid_str) or cg_map.get(gid) or []
-                nm_obj = cn_map.get(gid_str) or cn_map.get(gid) or {}
-                h_name = _pick_localized_name(nm_obj, lg, fallback=f"协奏#{card.get('slot', '?')}")
-                if rows:
-                    lv_rows = [
-                        (int(r["level"]), {k: int(v) for k, v in (r.get("need") or {}).items()})
-                        for r in rows
-                    ]
+        if len(disc_ids) == 3:
+            matched_names, matched_harmonies = _build_harmonies_spec_from_disc_ids(disc_ids, lang=lg)
+            if len(matched_names) == 3 and matched_harmonies:
+                disc_names = matched_names
+                harmonies_spec = matched_harmonies
+        if not harmonies_spec:
+            for card in bag_info.get("concertos") or []:
+                gid = card.get("group_id")
+                if gid is not None:
+                    gid_str = str(gid)
+                    rows = cg_map.get(gid_str) or cg_map.get(gid) or []
+                    nm_obj = cn_map.get(gid_str) or cn_map.get(gid) or {}
+                    h_name = _pick_localized_name(nm_obj, lg, fallback=f"协奏#{card.get('slot', '?')}")
+                    if rows:
+                        lv_rows = [
+                            (int(r["level"]), {k: int(v) for k, v in (r.get("need") or {}).items()})
+                            for r in rows
+                        ]
+                        harmonies_spec.append((h_name, lv_rows))
+                        continue
+                # 兜底：若未来新版本秘纹尚未进 catalog，则直接用背包卡片当前显示的 need 推算标准阶梯
+                disp_need = {k: int(v) for k, v in (card.get("displayed_need") or {}).items() if v is not None}
+                if disp_need:
+                    h_name = f"协奏#{card.get('slot', '?')}"
+                    is_triple = len(disp_need) >= 3
+                    steps = (15, 30, 45, 60, 75) if is_triple else (10, 25, 40, 55, 70)
+                    lv_rows = [(i + 1, {m: thr for m in disp_need}) for i, thr in enumerate(steps)]
                     harmonies_spec.append((h_name, lv_rows))
-                    continue
-            # 兜底：若未来新版本秘纹尚未进 catalog，则直接用背包卡片当前显示的 need 推算标准阶梯
-            disp_need = {k: int(v) for k, v in (card.get("displayed_need") or {}).items() if v is not None}
-            if disp_need:
-                h_name = f"协奏#{card.get('slot', '?')}"
-                is_triple = len(disp_need) >= 3
-                steps = (15, 30, 45, 60, 75) if is_triple else (10, 25, 40, 55, 70)
-                lv_rows = [(i + 1, {m: thr for m in disp_need}) for i, thr in enumerate(steps)]
-                harmonies_spec.append((h_name, lv_rows))
 
         if harmonies_spec:
             Universal650State.set_discovered_concertos(

@@ -79,6 +79,7 @@ class Universal650ShopHandler(ShopHandler):
         self._page_pot_sig: tuple[tuple[str, int], ...] | None = None
         self._f1_prephase_done: bool = False
         self._hc_enhanced_first_on_page: bool = False
+        self._entered_shopping_ok: bool = True
         Universal650State.shop_f19_refreshes_done = self.f19_refreshes_done
         Universal650State.shop_tier_locked_on_page = False
         Universal650State.bag_notes_verified = False
@@ -148,6 +149,8 @@ class Universal650ShopHandler(ShopHandler):
 
         ctx = self.interactor.context
         if not mscan._open_melody_detail(ctx):
+            if not getattr(getattr(ctx, "tasker", None), "stopping", False):
+                mscan._close_bag(ctx)
             return
         parsed: dict[str, int] = {}
         try:
@@ -197,16 +200,35 @@ class Universal650ShopHandler(ShopHandler):
         if Universal650State.enable_ceiling_core:
             if not State.owned_potentials or self.data.enhance_error > 0:
                 return False
+            enh_cost = int(self.data.current_enhancement_cost)
+            coins_now = max(0, int(self.data.current_coin))
+            if enh_cost < 0 or coins_now < enh_cost:
+                return False
+            min_lv_pad = 4 if Universal650State.enhance_plus2_count < 5 else 5
+            reg_owned = 0
+            reg_unmaxed = 0
+            reg_ready = 0
+            for p in State.owned_potentials:
+                if not p.core and p.level > 0:
+                    reg_owned += 1
+                    if p.level < 6:
+                        reg_unmaxed += 1
+                        if p.level >= min_lv_pad:
+                            reg_ready += 1
+            if reg_unmaxed <= 0 or reg_ready <= 0:
+                return False
+            if reg_owned < 5 and (Universal650State.shop_visits not in (2, 3) or reg_unmaxed < 4):
+                return False
             self._sync_notes_to_state()
             ledger = build_ledger_from_runtime_state(
-                coins=max(0, int(self.data.current_coin)),
+                coins=coins_now,
                 in_shop=True,
                 shop_type=str(self.data.shop_type or ""),
                 shop_refresh_remaining=max(0, int(self.data.refresh_remaining)),
             )
             return EconomyEngine(ledger).should_enhance_before_buying(
-                int(self.data.current_enhancement_cost),
-                max(0, int(self.data.current_coin)),
+                enh_cost,
+                coins_now,
             )
         if not State.owned_potentials or self.data.total_enhancement_count <= 0 or self.data.enhance_error > 0:
             return False
@@ -357,9 +379,14 @@ class Universal650ShopHandler(ShopHandler):
     def enhance_all(self):
         if Universal650State.enable_ceiling_core:
             while not self.interactor.context.tasker.stopping and self.data.enhance_error == 0:
-                self._sync_notes_to_state()
                 enh_cost = int(self.data.current_enhancement_cost)
                 coins_now = max(0, int(self.data.current_coin))
+                if enh_cost < 0 or coins_now < enh_cost:
+                    logger.info(
+                        f"[通用650] 结束商店强化：当前费用={enh_cost}币，余额={coins_now}币"
+                    )
+                    break
+                self._sync_notes_to_state()
                 ledger = build_ledger_from_runtime_state(
                     coins=coins_now,
                     in_shop=True,
@@ -459,7 +486,16 @@ class Universal650ShopHandler(ShopHandler):
             Universal650State.shop_tier_locked_on_page = True
 
     def read_goods_page_info(self) -> None:
-        super().read_goods_page_info()
+        entered = self.interactor.enter_shopping()
+        stopping = bool(getattr(getattr(self.interactor.context, "tasker", None), "stopping", False))
+        if entered is False or stopping:
+            self._entered_shopping_ok = False
+            self.data.items = []
+            return
+        self._entered_shopping_ok = True
+        self._update_refresh_info()
+        self.update_coin()
+        self._update_goods_info()
         self.page_index += 1
         self._page_tier = None
         self._hc_enhanced_first_on_page = False
@@ -857,6 +893,8 @@ class Universal650ShopAction(CustomAction):
         data.shop_type = shop_type
         handler = facade_attr("Universal650ShopHandler", Universal650ShopHandler)(interactor, data)
         handler.read_shop_page_info()
+        if context.tasker.stopping:
+            return False
 
         # 无快照塔内冷启动：首次常规店结合背包音符总量与金币安全推断楼层阶段，并放行本层不误早退
         if cold_resume_shop and shop_type == "regular":
@@ -924,6 +962,8 @@ class Universal650ShopAction(CustomAction):
         shop_bought: list[dict[str, Any]] = []
         while not interactor.context.tasker.stopping:
             handler.read_goods_page_info()
+            if interactor.context.tasker.stopping or not getattr(handler, "_entered_shopping_ok", True):
+                break
             handler.reconcile_f19_refresh()
             if interactor.context.tasker.stopping:
                 break
@@ -937,8 +977,8 @@ class Universal650ShopAction(CustomAction):
             handler.refresh()
             shop_refreshes += 1
 
-        # 若购物期间收到任务停止请求：保留 shop_stage="in_shop" 不提交离店档位，重入同店可继续完成购物与强化
-        if interactor.context.tasker.stopping:
+        # 若购物期间收到任务停止请求或进入购物界面失败：保留 shop_stage="in_shop" 不提交离店档位，重入同店可继续完成购物与强化
+        if interactor.context.tasker.stopping or not getattr(handler, "_entered_shopping_ok", True):
             Universal650State.shop_tier_locked_on_page = False
             Universal650State.save_checkpoint()
             return False

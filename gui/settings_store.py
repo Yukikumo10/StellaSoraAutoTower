@@ -14,10 +14,9 @@ from typing import Any
 
 from runtime.maa_engine import RunConfig
 from sim.adapter import bootstrap_auto_tower_ex
-from sim.data_loader import BENCHMARK_PRESETS
 
 
-DEFAULT_PRESET_CODE: str = str(BENCHMARK_PRESETS["light_721"]["code"])
+DEFAULT_PRESET_CODE: str = ""
 
 _DISCS_OVERRIDE_HELPERS: tuple[Any, Any, Any] | None = None
 
@@ -60,30 +59,8 @@ def format_harmony_overrides(overrides: Any) -> str:
 
 
 def build_default_saved_presets() -> list[dict[str, Any]]:
-    """Return a fresh copy of the starter presets shown on first launch."""
-    presets: list[dict[str, Any]] = []
-    starter_order = (
-        ("light_721", "光 7/2/1"),
-        ("water_553", "水 5/5/3"),
-        ("dark_5note", "暗 5 音符"),
-        ("balanced_444", "火 4/4/4"),
-    )
-    for key, label in starter_order:
-        entry = BENCHMARK_PRESETS.get(key)
-        if not entry:
-            continue
-        forb = ", ".join(entry.get("forbidden") or ())
-        presets.append(
-            {
-                "id": f"preset_{key}",
-                "name": label,
-                "code": str(entry["code"]),
-                "forbidden": forb,
-                "party_index": None,
-                "harmony_overrides": {},
-            }
-        )
-    return presets
+    """Return an empty starter preset list (zero built-in client presets)."""
+    return []
 
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -135,7 +112,7 @@ class SettingsStore:
     def load(self) -> dict[str, Any]:
         """Load persisted JSON settings, merging cleanly over ``DEFAULT_SETTINGS``."""
         merged = dict(DEFAULT_SETTINGS)
-        merged["saved_presets"] = build_default_saved_presets()
+        merged["saved_presets"] = []
         if self.path.is_file():
             try:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
@@ -149,7 +126,7 @@ class SettingsStore:
     @staticmethod
     def _sanitize_saved_presets(raw_list: Any) -> list[dict[str, Any]]:
         if not isinstance(raw_list, list):
-            return build_default_saved_presets()
+            return []
         cleaned: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
         for idx, item in enumerate(raw_list):
@@ -215,7 +192,7 @@ class SettingsStore:
             loops = 1
         data["loop_count"] = max(1, min(999, loops))
 
-        data["preset_code"] = str(data.get("preset_code") or DEFAULT_PRESET_CODE).strip()
+        data["preset_code"] = str(data.get("preset_code") or "").strip()
         data["forbidden_list"] = str(data.get("forbidden_list") or "").strip()
         data["harmony_overrides"] = sanitize_harmony_overrides(data.get("harmony_overrides"))
         data["hwnd_or_addr"] = str(data.get("hwnd_or_addr") or "").strip()

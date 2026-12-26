@@ -648,22 +648,34 @@ def test_main_window_close_event_cancels_sim_and_joins_updater(
 def test_editable_saved_presets_crud_persistence_and_launch_page(
     qapp: QApplication, tmp_path: Path
 ) -> None:
-    """Editable preset bar supports add, click-switch, overwrite, reorder, delete-all, and dialog validation."""
+    """Fresh LaunchPage starts with zero default presets and supports full saved-preset CRUD + dialog validation."""
+    from gui.pages import launch_page as lp_mod
     from gui.pages.launch_page import LaunchPage, PresetEditorDialog
+    from gui.settings_store import DEFAULT_PRESET_CODE, build_default_saved_presets
     from sim.data_loader import BENCHMARK_PRESETS
 
+    assert DEFAULT_PRESET_CODE == ""
+    assert build_default_saved_presets() == []
+    assert not hasattr(lp_mod, "QUICK_PRESETS")
+
     store = SettingsStore(project_root=tmp_path)
-    assert len(store.saved_presets) == 4
+    assert store.preset_code == ""
+    assert store.saved_presets == []
 
     lp = LaunchPage(settings_store=store, tokens=LIGHT_TOKENS)
-    assert len(lp._preset_buttons) == 4
+    assert lp._preset_buttons == {}
+    assert lp._team is None
+    assert not hasattr(lp, "_on_reset_default_presets")
 
-    # 1. Add a custom preset with party_index=2 & forbidden potential
+    # 1. Add two custom presets (one with party_index=2 & forbidden potential)
     water_code = str(BENCHMARK_PRESETS["water_553"]["code"])
+    light_code = str(BENCHMARK_PRESETS["light_721"]["code"])
+    p_first = store.add_saved_preset("我的光队", light_code)
     created = store.add_saved_preset("我的水队", water_code, forbidden="拼刃横扫", party_index=2)
     lp._rebuild_preset_bar()
+    assert p_first["id"] in lp._preset_buttons
     assert created["id"] in lp._preset_buttons
-    assert len(lp._preset_buttons) == 5
+    assert len(lp._preset_buttons) == 2
 
     # 2. Clicking the custom preset applies code, forbidden, AND party_index=2
     lp._preset_buttons[created["id"]].click()
@@ -675,10 +687,9 @@ def test_editable_saved_presets_crud_persistence_and_launch_page(
 
     # 3. Reorder custom preset left by 1
     assert lp.move_saved_preset(created["id"], -1) is True
-    assert store.saved_presets[3]["id"] == created["id"]
+    assert store.saved_presets[0]["id"] == created["id"]
 
     # 4. Overwrite an existing preset with current input
-    light_code = str(BENCHMARK_PRESETS["light_721"]["code"])
     lp._code_edit.setText(light_code)
     lp._forbidden_edit.setText("测试禁用")
     qapp.processEvents()
@@ -686,7 +697,7 @@ def test_editable_saved_presets_crud_persistence_and_launch_page(
     updated = lp._find_saved_preset(created["id"])
     assert updated is not None and updated["code"] == light_code and updated["forbidden"] == "测试禁用"
 
-    # 5. Delete ALL presets -> persists empty list even across fresh SettingsStore reload!
+    # 5. Delete ALL presets -> persists empty list cleanly across fresh SettingsStore reload
     for item in list(store.saved_presets):
         assert lp.delete_saved_preset(item["id"]) is True
     assert store.saved_presets == []
@@ -695,12 +706,7 @@ def test_editable_saved_presets_crud_persistence_and_launch_page(
     reloaded = SettingsStore(project_root=tmp_path)
     assert reloaded.saved_presets == []
 
-    # 6. Reset defaults restores starter 4 cleanly
-    lp._on_reset_default_presets()
-    assert len(store.saved_presets) == 4
-    assert len(lp._preset_buttons) == 4
-
-    # 7. PresetEditorDialog live validation rejects invalid code and accepts valid code
+    # 6. PresetEditorDialog live validation rejects invalid code and accepts valid code
     dlg = PresetEditorDialog(
         title="测试编辑",
         name="自用光队",
@@ -716,6 +722,126 @@ def test_editable_saved_presets_crud_persistence_and_launch_page(
     assert vals["name"] == "自用光队"
     assert vals["code"] == light_code
     dlg.close()
+    lp.close()
+
+
+def test_launch_page_empty_and_invalid_preset_state_machine_and_running_guard(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Zero built-in presets: clean empty/invalid preview states, no reset-defaults menu, and 500ms timer guard."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QMenu
+
+    from gui.pages.launch_page import LaunchPage
+    from sim.data_loader import BENCHMARK_PRESETS
+
+    store = SettingsStore(project_root=tmp_path)
+    assert store.preset_code == ""
+    assert store.saved_presets == []
+
+    lp = LaunchPage(settings_store=store, tokens=LIGHT_TOKENS)
+    try:
+        # 1. Fresh empty state
+        assert lp._team is None
+        assert lp._valid_badge.objectName() == "BadgeMuted"
+        assert lp._valid_badge.text() == "待填入预设码"
+        assert lp._start_btn.isEnabled() is False
+        assert lp._resume_btn.isEnabled() is False
+        assert lp._preset_buttons == {}
+        assert lp._trekker_cards[0]._title_lbl.text() == "主控旅人 · 待解析"
+        assert lp._trekker_cards[1]._title_lbl.text() == "援护旅人 1 · 待解析"
+        assert lp._trekker_cards[2]._title_lbl.text() == "援护旅人 2 · 待解析"
+        assert all(len(c._chips) == 0 for c in lp._trekker_cards)
+        assert lp._notes_meta_lbl.text() == "待解析预设"
+        assert lp._concerto_chips == []
+        assert lp._note_bars == []
+        assert "恢复默认" not in lp._add_preset_btn.toolTip()
+
+        # Verify right-click context menu on '+ 收藏' has no '恢复默认示例预设' entry
+        from gui.pages import launch_page as lp_mod
+
+        captured_menu_texts: list[str] = []
+
+        class _CapturingMenu(QMenu):
+            def exec(self, *_args, **_kwargs):  # type: ignore[override]
+                captured_menu_texts.extend(act.text() for act in self.actions() if not act.isSeparator())
+                return None
+
+        monkeypatch.setattr(lp_mod, "QMenu", _CapturingMenu)
+        lp._on_add_preset_context_menu(QPoint(0, 0))
+        assert captured_menu_texts == ["新增自定义预设…"]
+
+        # Theme switch in empty state renders cleanly without error
+        for tok in (DARK_TOKENS, LIGHT_TOKENS):
+            lp.apply_theme(tok)
+            pm = _render_widget_to_pixmap(lp, QSize(1072, 680))
+            assert _count_non_transparent_pixels(pm) > 200
+
+        # 2. Running-state 500ms timer guard while _team is None
+        lp.set_running_state(False)
+        assert lp._start_btn.isEnabled() is False
+        assert lp._resume_btn.isEnabled() is False
+
+        lp.set_running_state(True)
+        assert lp._start_btn.text() == "查看监控"
+        assert lp._start_btn.isEnabled() is True
+        assert lp._resume_btn.isEnabled() is False
+
+        lp.set_running_state(False)
+        assert lp._start_btn.text() == "开始爬塔"
+        assert lp._start_btn.isEnabled() is False
+        assert lp._resume_btn.isEnabled() is False
+
+        # 3. Pasting a valid 59B ShareCode populates cards, chips, bars, and enables both buttons
+        code_59b = str(BENCHMARK_PRESETS["balanced_444"]["code"])
+        lp._code_edit.setText(code_59b)
+        qapp.processEvents()
+        assert lp._team is not None
+        assert lp._valid_badge.objectName() == "BadgeSuccess"
+        assert lp._start_btn.isEnabled() is True
+        assert lp._resume_btn.isEnabled() is True
+        assert all(len(c._chips) > 0 for c in lp._trekker_cards)
+        assert len(lp._concerto_chips) == 6
+        assert len(lp._note_bars) >= 3
+
+        # 4. Clearing _code_edit back to "" wipes preview and disables both buttons
+        lp._code_edit.setText("")
+        qapp.processEvents()
+        assert lp._team is None
+        assert lp._valid_badge.objectName() == "BadgeMuted"
+        assert lp._valid_badge.text() == "待填入预设码"
+        assert lp._start_btn.isEnabled() is False
+        assert lp._resume_btn.isEnabled() is False
+        assert lp._trekker_cards[0]._title_lbl.text() == "主控旅人 · 待解析"
+        assert lp._trekker_cards[1]._title_lbl.text() == "援护旅人 1 · 待解析"
+        assert lp._trekker_cards[2]._title_lbl.text() == "援护旅人 2 · 待解析"
+        assert all(len(c._chips) == 0 for c in lp._trekker_cards)
+        assert lp._concerto_chips == []
+        assert lp._note_bars == []
+        assert lp._notes_meta_lbl.text() == "待解析预设"
+
+        # 5. Typing invalid non-empty string shows BadgeDanger and keeps cards cleared & buttons disabled
+        saved_valid = store.add_saved_preset("有效预设保护测试", code_59b)
+        lp._rebuild_preset_bar()
+        lp._code_edit.setText("BAD_CODE")
+        qapp.processEvents()
+        assert lp._team is None
+        assert lp._valid_badge.objectName() == "BadgeDanger"
+        assert lp._valid_badge.text() == "无效预设码"
+        assert lp._start_btn.isEnabled() is False
+        assert lp._resume_btn.isEnabled() is False
+        assert all(len(c._chips) == 0 for c in lp._trekker_cards)
+        assert lp._concerto_chips == []
+        assert lp._note_bars == []
+        # Public guard: overwrite_saved_preset_with_current must refuse invalid ShareCodes when _team is None
+        assert lp.overwrite_saved_preset_with_current(saved_valid["id"]) is False
+        kept_entry = lp._find_saved_preset(saved_valid["id"])
+        assert kept_entry is not None and kept_entry["code"] == code_59b
+        lp.set_running_state(False)
+        assert lp._start_btn.isEnabled() is False
+        assert lp._resume_btn.isEnabled() is False
+    finally:
+        lp.close()
 
 
 def test_launch_page_27b_discless_code_does_not_fabricate_harmony_bars(
@@ -1151,11 +1277,15 @@ def test_launch_page_three_tier_concerto_chips_27b_input_and_preset_persistence(
         fire_code,
         harmony_overrides=store.harmony_overrides,
     )
+    water_saved = store.add_saved_preset(
+        "水队对照测试",
+        str(BENCHMARK_PRESETS["water_553"]["code"]),
+    )
     lp._rebuild_preset_bar()
     assert "协奏调权：" in lp._preset_buttons[saved["id"]].toolTip()
 
-    # Switching to default starter preset clears overrides; switching back restores chip states!
-    lp._apply_saved_preset("preset_water_553")
+    # Switching to another saved preset without overrides clears overrides; switching back restores chip states!
+    lp._apply_saved_preset(water_saved["id"])
     qapp.processEvents()
     assert store.harmony_overrides == {}
 

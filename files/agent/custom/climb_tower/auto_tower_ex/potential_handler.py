@@ -809,14 +809,44 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
 
     def cache_potential_data(self, potential):
         st = Universal650State
-        inventory = facade_attr("_potential_edit_inventory", _potential_edit_inventory)()
-        unopened_before = inventory.unopened
-        if potential is not None and potential.name:
-            role, name, core = _potential_identity(
-                potential.name, potential.trekker.name or "", potential.core
+        pot_src = getattr(self.data.params, "potential_source", "")
+        need_inventory = (
+            potential is not None
+            and not self.data.core_potential
+            and pot_src != "enhance"
+            and (
+                potential.old_level == 0
+                or any((p.old_level, p.new_level) == (0, 3) for p in self.data.potentials)
             )
+        )
+        inventory = facade_attr("_potential_edit_inventory", _potential_edit_inventory)() if need_inventory else None
+        unopened_before = inventory.unopened if inventory is not None else {}
+        if potential is not None and potential.name:
+            tk_pools = {
+                t["name"]: (t.get("all_normals", ()), t.get("pink_cores", ()))
+                for t in (st.decoded_preset.get("trekkers") or ())
+            }
+            p_tk = potential.trekker.name if potential.trekker is not None else ""
+            p_nm = potential.name
+            p_core = bool(potential.core)
+            if p_tk in tk_pools and p_nm in tk_pools[p_tk][1 if p_core else 0]:
+                role, name, core = p_tk, p_nm, p_core
+            else:
+                role, name, core = _potential_identity(p_nm, p_tk or "", p_core)
             potential.trekker.name, potential.name = role, name
-            _normalize_owned_potentials()
+            seen_keys: set[tuple[str, str, bool]] = set()
+            needs_norm = False
+            for entry in State.owned_potentials:
+                etk = entry.trekker.name if entry.trekker is not None else ""
+                enm = entry.name
+                ecore = bool(entry.core)
+                ekey = (etk, enm, ecore)
+                if not etk or etk not in tk_pools or enm not in tk_pools[etk][1 if ecore else 0] or ekey in seen_keys:
+                    needs_norm = True
+                    break
+                seen_keys.add(ekey)
+            if needs_norm:
+                _normalize_owned_potentials()
             if role:
                 owned = State.owned_potentials.find(name, mode="EXACT", trekker_name=role, core=core)
                 if owned is not None:
@@ -828,7 +858,6 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
                 if potential.old_level == 0:
                     State.owned_potentials.add(potential)
                 logger.info(f"[通用650] 潜能归属未确认 {name}，标记持有清单不可信")
-        pot_src = getattr(self.data.params, "potential_source", "")
         if pot_src and pot_src not in SHOP_POTENTIAL_SOURCES:
             # 非商店来源的正常选潜能意味着已离开上一间商店进入后续楼层
             Universal650State.confirm_shop_exited()
@@ -850,7 +879,7 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
             if Universal650State.new_plus3_count >= 10:
                 Universal650State.obs_pot_q = False
         if potential is not None:
-            if not self.data.core_potential and pot_src != "enhance":
+            if inventory is not None and not self.data.core_potential and pot_src != "enhance":
                 chosen = (potential.trekker.name, potential.name)
                 last_lv6 = (potential.old_level == 0 and unopened_before.get(chosen) == 6
                             and sum(gap == 6 for gap in unopened_before.values()) == 1)
