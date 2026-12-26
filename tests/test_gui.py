@@ -905,3 +905,94 @@ def test_launch_page_loop_count_visible_on_top_bar_and_defaults_to_one(
         assert lp.build_run_config(resume=False).loop_count == 3
     finally:
         lp.close()
+
+
+def test_aspect_ratio_badge_warning_dialog_and_hard_block(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """Non-16:9 Win32 windows show red badge, copyable launch-arg dialog with confirm-only button, and block start."""
+    from gui.main_window import AspectRatioWarningDialog, MainWindow
+    from runtime.maa_engine import UNITY_16_9_LAUNCH_ARGS, inspect_game_aspect_ratio
+
+    class _StubEngine:
+        def __init__(self, aspect: dict[str, Any]) -> None:
+            self.aspect = aspect
+            self.started_configs: list[Any] = []
+            self.status: dict[str, Any] = {
+                "running": False,
+                "stopping": False,
+                "phase": "idle",
+                "current_node": "",
+                "floor": "",
+                "last_error": "",
+            }
+            from runtime.state_bridge import StateBridge
+
+            self.state_bridge = StateBridge()
+
+        def discover_windows(self) -> list[dict[str, Any]]:
+            return [
+                {
+                    "hwnd": 0x1234,
+                    "class_name": "UnityWndClass",
+                    "window_name": "xtlr",
+                    "client_width": self.aspect["width"],
+                    "client_height": self.aspect["height"],
+                    "aspect": dict(self.aspect),
+                }
+            ]
+
+        def discover_adb_devices(self) -> list[dict[str, Any]]:
+            return []
+
+        def inspect_target_window(self, config: Any) -> dict[str, Any] | None:
+            return {**self.aspect, "hwnd": 0x1234, "window_name": "xtlr"}
+
+        def start(self, config: Any) -> bool:
+            self.started_configs.append(config)
+            return True
+
+        def stop(self, wait_timeout: float = 1.5) -> bool:
+            return True
+
+    # 1. Dialog UI: single confirm button, no continue-anyway button, copy button copies exact Unity args
+    asp_16_10 = inspect_game_aspect_ratio(2560, 1600)
+    dlg = AspectRatioWarningDialog(asp_16_10, tokens=DARK_TOKENS)
+    try:
+        assert not hasattr(dlg, "continue_btn")
+        assert dlg.confirm_btn.text() == "确认"
+        assert dlg.args_edit.text() == UNITY_16_9_LAUNCH_ARGS
+        dlg.copy_btn.click()
+        assert QApplication.clipboard().text() == UNITY_16_9_LAUNCH_ARGS
+        assert dlg.copy_btn.text() == "已复制"
+    finally:
+        dlg.close()
+
+    # 2. LaunchPage badge & MainWindow hard block on 16:10, allow on 16:9
+    store = SettingsStore(project_root=tmp_path)
+    stub = _StubEngine(asp_16_10)
+    win = MainWindow(settings_store=store, engine=stub, initial_theme="dark")  # type: ignore[arg-type]
+    warned: list[dict[str, Any]] = []
+    win._show_non_16_9_warning = lambda info: warned.append(info)  # type: ignore[method-assign]
+    try:
+        win.launch_page.refresh_windows()
+        assert win.launch_page._win_status_lbl.objectName() == "BadgeDanger"
+        assert "非16:9" in win.launch_page._win_status_lbl.text()
+        assert "2560×1600" in win.launch_page._win_status_lbl.text()
+
+        cfg = win.launch_page.build_run_config(resume=False)
+        win._on_start_run(cfg)
+        assert len(warned) == 1
+        assert warned[0]["ratio_label"] == "16:10"
+        assert stub.started_configs == []
+
+        # Switch to 16:9 -> badge turns green and start succeeds
+        stub.aspect = inspect_game_aspect_ratio(1280, 720)
+        win.launch_page.refresh_windows()
+        assert win.launch_page._win_status_lbl.objectName() == "BadgeSuccess"
+        assert "1280×720" in win.launch_page._win_status_lbl.text()
+
+        win._on_start_run(cfg)
+        assert len(stub.started_configs) == 1
+    finally:
+        win.close()

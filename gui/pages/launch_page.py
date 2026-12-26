@@ -1731,13 +1731,21 @@ class LaunchPage(QWidget):
             if targets:
                 for item in targets:
                     if "hwnd" in item:
-                        label = f"{item.get('window_name') or 'StellaSora'} (0x{int(item['hwnd']):X})"
+                        wname = item.get("window_name") or "StellaSora"
+                        asp = item.get("aspect") if isinstance(item.get("aspect"), dict) else None
+                        if asp and asp.get("issue") == "minimized":
+                            label = f"{wname} · 已最小化 (0x{int(item['hwnd']):X})"
+                        elif asp and asp.get("width") and asp.get("height"):
+                            label = (
+                                f"{wname} · {asp['width']}×{asp['height']} "
+                                f"({asp['ratio_label']}) (0x{int(item['hwnd']):X})"
+                            )
+                        else:
+                            label = f"{wname} (0x{int(item['hwnd']):X})"
                         self._target_combo.addItem(label, str(item["hwnd"]))
                     else:
                         label = f"{item.get('name') or 'ADB'} ({item.get('address') or ''})"
                         self._target_combo.addItem(label, str(item.get("address") or ""))
-                self._win_status_lbl.setObjectName("BadgeSuccess")
-                self._win_status_lbl.setText(f"已发现 {len(targets)} 个窗口")
                 # Persist first match automatically
                 first_val = str(self._target_combo.currentData() or "")
                 self._store.set("hwnd_or_addr", first_val, auto_save=True)
@@ -1745,13 +1753,52 @@ class LaunchPage(QWidget):
                     self._store.set("adb_path", str(targets[0]["adb_path"]), auto_save=True)
             else:
                 self._target_combo.addItem("自动匹配游戏窗口", "")
-                self._win_status_lbl.setObjectName("BadgeMuted")
-                self._win_status_lbl.setText("未检测到游戏窗口")
         finally:
             self._target_combo.blockSignals(False)
 
-        self._repolish(self._win_status_lbl)
+        self._update_window_status_badge()
         self.engine_windows_refreshed.emit(len(targets))
+
+    def _update_window_status_badge(self) -> None:
+        targets = self._discovered_targets
+        if not targets:
+            self._win_status_lbl.setObjectName("BadgeMuted")
+            self._win_status_lbl.setText("未检测到游戏窗口")
+            self._win_status_lbl.setToolTip("")
+            self._repolish(self._win_status_lbl)
+            return
+
+        idx = self._target_combo.currentIndex()
+        selected = targets[idx] if 0 <= idx < len(targets) else targets[0]
+        asp = selected.get("aspect") if isinstance(selected, dict) and isinstance(selected.get("aspect"), dict) else None
+        if asp:
+            issue = str(asp.get("issue") or "")
+            w, h = int(asp.get("width") or 0), int(asp.get("height") or 0)
+            rlabel = str(asp.get("ratio_label") or "")
+            if issue == "minimized":
+                self._win_status_lbl.setObjectName("BadgeGold")
+                self._win_status_lbl.setText("窗口已最小化")
+                self._win_status_lbl.setToolTip("游戏窗口当前处于最小化状态，请先还原窗口后再启动。")
+            elif issue == "non_16_9":
+                self._win_status_lbl.setObjectName("BadgeDanger")
+                self._win_status_lbl.setText(f"非16:9 · {w}×{h}")
+                self._win_status_lbl.setToolTip(
+                    f"检测到客户区为 {w}×{h}（{rlabel}），非 16:9 比例可能导致识别偏移。\n"
+                    "请通过游戏快捷方式启动参数强制 16:9 窗口，例如：\n"
+                    "-screen-fullscreen 0 -screen-width 1280 -screen-height 720"
+                )
+            else:
+                self._win_status_lbl.setObjectName("BadgeSuccess")
+                if len(targets) == 1:
+                    self._win_status_lbl.setText(f"已连接 · {w}×{h}")
+                else:
+                    self._win_status_lbl.setText(f"已发现 {len(targets)} 个窗口 · {w}×{h}")
+                self._win_status_lbl.setToolTip(f"游戏客户区 {w}×{h}（{rlabel}），比例正常。")
+        else:
+            self._win_status_lbl.setObjectName("BadgeSuccess")
+            self._win_status_lbl.setText(f"已发现 {len(targets)} 个窗口")
+            self._win_status_lbl.setToolTip("")
+        self._repolish(self._win_status_lbl)
 
     def set_running_state(self, running: bool) -> None:
         self._is_running = running
@@ -1789,6 +1836,7 @@ class LaunchPage(QWidget):
         else:
             cleaned = "" if text.strip() == "自动匹配游戏窗口" else text.strip()
             self._store.set("hwnd_or_addr", cleaned, auto_save=True)
+        self._update_window_status_badge()
 
     def _on_loop_changed(self, val: int) -> None:
         self._store.set("loop_count", int(val), auto_save=True)

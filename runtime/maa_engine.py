@@ -12,7 +12,9 @@ import argparse
 import ctypes
 import importlib
 import json
+import math
 import re
+import sys
 import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -53,6 +55,96 @@ DEFAULT_ENTRY_NODE = "星塔_入口_agent"
 DEFAULT_WIN32_CLASS_REGEX = r"UnityWndClass"
 DEFAULT_WIN32_WINDOW_REGEX = r"xtlr|星塔旅人|ステラソラ|StellaSora"
 SUPPORTED_LANGS = ("cn", "tw", "en", "jp", "kr")
+UNITY_16_9_LAUNCH_ARGS = "-screen-fullscreen 0 -screen-width 1280 -screen-height 720"
+
+_COMMON_ASPECT_RATIOS: tuple[tuple[float, str], ...] = (
+    (16.0 / 9.0, "16:9"),
+    (16.0 / 10.0, "16:10"),
+    (21.0 / 9.0, "21:9"),
+    (64.0 / 27.0, "21:9"),
+    (32.0 / 9.0, "32:9"),
+    (3.0 / 2.0, "3:2"),
+    (4.0 / 3.0, "4:3"),
+    (5.0 / 4.0, "5:4"),
+    (9.0 / 16.0, "9:16"),
+)
+
+
+class _Win32Rect(ctypes.Structure):
+    _fields_ = [
+        ("left", ctypes.c_long),
+        ("top", ctypes.c_long),
+        ("right", ctypes.c_long),
+        ("bottom", ctypes.c_long),
+    ]
+
+
+def get_win32_client_size(hwnd: int) -> tuple[int, int] | None:
+    """Return ``(width, height)`` of a Win32 window's client area, or ``(0, 0)`` if minimized."""
+    if sys.platform != "win32" or not hwnd:
+        return None
+    try:
+        user32 = ctypes.windll.user32
+        handle = ctypes.c_void_p(int(hwnd))
+        if hasattr(user32, "IsWindow") and not user32.IsWindow(handle):
+            return None
+        if hasattr(user32, "IsIconic") and user32.IsIconic(handle):
+            return (0, 0)
+        rect = _Win32Rect()
+        if not user32.GetClientRect(handle, ctypes.byref(rect)):
+            return None
+        return (max(0, int(rect.right - rect.left)), max(0, int(rect.bottom - rect.top)))
+    except Exception:
+        return None
+
+
+def inspect_game_aspect_ratio(
+    width: int,
+    height: int,
+    *,
+    tolerance: float = 0.03,
+) -> dict[str, Any]:
+    """Validate whether a game viewport ``(width, height)`` matches the 16:9 pipeline coordinate space."""
+    w = int(width or 0)
+    h = int(height or 0)
+    if w <= 0 or h <= 0:
+        return {
+            "ok": False,
+            "issue": "minimized",
+            "width": w,
+            "height": h,
+            "ratio": 0.0,
+            "ratio_label": "已最小化",
+        }
+
+    ratio = float(w) / float(h)
+    target = 16.0 / 9.0
+    is_16_9 = abs(ratio - target) / target <= float(tolerance)
+
+    ratio_label = ""
+    if is_16_9:
+        ratio_label = "16:9"
+    else:
+        for ref_ratio, label in _COMMON_ASPECT_RATIOS:
+            if abs(ratio - ref_ratio) / ref_ratio <= 0.025:
+                ratio_label = label
+                break
+        if not ratio_label:
+            g = math.gcd(w, h)
+            rw, rh = w // g, h // g
+            if rw <= 32 and rh <= 32:
+                ratio_label = f"{rw}:{rh}"
+            else:
+                ratio_label = f"{ratio:.2f}:1"
+
+    return {
+        "ok": is_16_9,
+        "issue": "" if is_16_9 else "non_16_9",
+        "width": w,
+        "height": h,
+        "ratio": round(ratio, 4),
+        "ratio_label": ratio_label,
+    }
 
 _REGISTRY_LOCK = threading.RLock()
 
@@ -409,14 +501,53 @@ class StandaloneMaaEngine:
                 continue
             if win_pat and not win_pat.search(wname):
                 continue
-            matched.append(
-                {
-                    "hwnd": _hwnd_to_int(getattr(win, "hwnd", 0)),
-                    "class_name": cname,
-                    "window_name": wname,
-                }
-            )
+            hwnd_int = _hwnd_to_int(getattr(win, "hwnd", 0))
+            entry: dict[str, Any] = {
+                "hwnd": hwnd_int,
+                "class_name": cname,
+                "window_name": wname,
+            }
+            csize = get_win32_client_size(hwnd_int)
+            if csize is not None:
+                entry["client_width"] = csize[0]
+                entry["client_height"] = csize[1]
+                entry["aspect"] = inspect_game_aspect_ratio(csize[0], csize[1])
+            matched.append(entry)
         return matched
+
+    def inspect_target_window(self, config: RunConfig) -> dict[str, Any] | None:
+        """Inspect the active Win32 game window client size & 16:9 aspect status before starting."""
+        ctype = str(config.controller_type or "win32_bg").strip().lower()
+        if ctype not in ("win32_bg", "win32_fg"):
+            return None
+
+        hwnd = _hwnd_to_int(config.hwnd_or_addr) if config.hwnd_or_addr else 0
+        win_name = ""
+        if hwnd:
+            csize = get_win32_client_size(hwnd)
+            if csize is None:
+                hwnd = 0
+        if not hwnd:
+            windows = self.discover_windows()
+            if not windows:
+                return None
+            first = windows[0]
+            hwnd = int(first["hwnd"])
+            win_name = str(first.get("window_name") or "")
+            if isinstance(first.get("aspect"), dict):
+                return {
+                    **first["aspect"],
+                    "hwnd": hwnd,
+                    "window_name": win_name,
+                }
+
+        csize = get_win32_client_size(hwnd)
+        if csize is None:
+            return None
+        info = inspect_game_aspect_ratio(csize[0], csize[1])
+        info["hwnd"] = hwnd
+        info["window_name"] = win_name
+        return info
 
     def discover_adb_devices(self) -> list[dict[str, Any]]:
         """Discover connected ADB emulator/device targets safely via MaaFw Toolkit."""
@@ -557,6 +688,24 @@ class StandaloneMaaEngine:
             conn_job = controller.post_connection().wait()
             if not conn_job.succeeded:
                 raise RuntimeError(f"Failed to connect controller ({config.controller_type}).")
+
+            # Stop early with a clear reason if a connected mobile/emulator screen is not 16:9
+            if str(config.controller_type or "").strip().lower() in ("adb", "playcover"):
+                rw, rh = 0, 0
+                try:
+                    rw, rh = controller.resolution
+                    if rw <= 0 or rh <= 0:
+                        controller.post_screencap().wait()
+                        rw, rh = controller.resolution
+                except Exception:
+                    rw, rh = 0, 0
+                if rw > 0 and rh > 0:
+                    asp = inspect_game_aspect_ratio(rw, rh)
+                    if not asp["ok"]:
+                        raise RuntimeError(
+                            f"检测到当前设备画面为 {asp['width']}×{asp['height']}（{asp['ratio_label']}），"
+                            "非 16:9 比例无法正常运行，请在模拟器设置中调整为 16:9 分辨率（如 1920×1080 或 1280×720）后重试。"
+                        )
 
             tasker = Tasker()
             tasker_sink = _BridgeTaskerSink(self.state_bridge)

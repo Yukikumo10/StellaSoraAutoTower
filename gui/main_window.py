@@ -28,9 +28,11 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -46,7 +48,7 @@ from gui.pages.live_page import LivePage
 from gui.settings_store import SettingsStore
 from gui.theme.dwm import apply_window_titlebar_theme
 from gui.theme.stylesheet import build_stylesheet
-from runtime.maa_engine import RunConfig, StandaloneMaaEngine
+from runtime.maa_engine import RunConfig, StandaloneMaaEngine, UNITY_16_9_LAUNCH_ARGS
 from runtime.state_bridge import StateBridge
 
 
@@ -561,6 +563,90 @@ class _PlaceholderPage(QWidget):
         pass
 
 
+class AspectRatioWarningDialog(QDialog):
+    """Modal warning dialog shown when the target Stella Sora Win32 window is not 16:9."""
+
+    def __init__(
+        self,
+        aspect_info: dict[str, Any],
+        *,
+        tokens: ThemeTokens = LIGHT_TOKENS,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._tokens = tokens
+        self._launch_args = UNITY_16_9_LAUNCH_ARGS
+        self.setWindowTitle("游戏窗口比例不是 16:9")
+        self.setModal(True)
+        self.setMinimumWidth(520)
+
+        w = int(aspect_info.get("width") or 0)
+        h = int(aspect_info.get("height") or 0)
+        rlabel = str(aspect_info.get("ratio_label") or "非 16:9")
+
+        root_lay = QVBoxLayout(self)
+        root_lay.setContentsMargins(20, 18, 20, 18)
+        root_lay.setSpacing(12)
+
+        title_lbl = QLabel(f"检测到当前游戏窗口为 {w}×{h}（{rlabel}）", self)
+        title_lbl.setObjectName("CardTitle")
+        root_lay.addWidget(title_lbl)
+
+        body_lbl = QLabel(
+            "脚本的识别区域与点击坐标基于 16:9 画面，在 16:10 或其他非 16:9 比例下直接运行容易偏移或卡住。\n"
+            "游戏内设置无法跨比例切换，请右键游戏本体快捷方式 → 属性 → 在「目标」栏末尾加一个空格后追加以下启动参数，再通过该快捷方式启动游戏：",
+            self,
+        )
+        body_lbl.setWordWrap(True)
+        body_lbl.setObjectName("MutedLabel")
+        root_lay.addWidget(body_lbl)
+
+        cmd_row = QHBoxLayout()
+        cmd_row.setSpacing(8)
+        self.args_edit = QLineEdit(self._launch_args, self)
+        self.args_edit.setReadOnly(True)
+        self.args_edit.setCursorPosition(0)
+        cmd_row.addWidget(self.args_edit, 1)
+
+        self.copy_btn = QPushButton("复制参数", self)
+        self.copy_btn.setObjectName("GhostButton")
+        self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_btn.clicked.connect(self._on_copy_clicked)
+        cmd_row.addWidget(self.copy_btn)
+        root_lay.addLayout(cmd_row)
+
+        hint_lbl = QLabel(
+            "提示：如需更高清晰度可将宽高改为 1920 与 1080；也可改用设置为 16:9 分辨率的安卓模拟器。",
+            self,
+        )
+        hint_lbl.setWordWrap(True)
+        hint_lbl.setObjectName("SmallMutedLabel")
+        root_lay.addWidget(hint_lbl)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+        btn_row.addStretch(1)
+
+        self.confirm_btn = QPushButton("确认", self)
+        self.confirm_btn.setObjectName("PrimaryButton")
+        self.confirm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.confirm_btn.setDefault(True)
+        self.confirm_btn.setAutoDefault(True)
+        self.confirm_btn.clicked.connect(self.accept)
+        btn_row.addWidget(self.confirm_btn)
+
+        root_lay.addLayout(btn_row)
+        self.confirm_btn.setFocus()
+        apply_window_titlebar_theme(self, tokens)
+
+    def _on_copy_clicked(self) -> None:
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(self._launch_args)
+        self.args_edit.selectAll()
+        self.copy_btn.setText("已复制")
+
+
 class MainWindow(QMainWindow):
     """Standalone desktop main window for SuperVita."""
 
@@ -898,10 +984,27 @@ class MainWindow(QMainWindow):
         super().showEvent(event)
         apply_window_titlebar_theme(self, self._tokens)
 
+    def _show_non_16_9_warning(self, aspect_info: dict[str, Any]) -> None:
+        dlg = AspectRatioWarningDialog(aspect_info, tokens=self._tokens, parent=self)
+        dlg.exec()
+
     def _on_start_run(self, config: RunConfig) -> None:
         if self.engine.status.get("running"):
             self.switch_page("live")
             return
+        aspect_info = self.engine.inspect_target_window(config)
+        if aspect_info is not None and not aspect_info.get("ok", True):
+            issue = str(aspect_info.get("issue") or "")
+            if issue == "minimized":
+                QMessageBox.warning(
+                    self,
+                    "游戏窗口已最小化",
+                    "检测到目标游戏窗口当前处于最小化状态，后台截图无法获取画面。\n\n请先还原游戏窗口后再点击启动。",
+                )
+                return
+            if issue == "non_16_9":
+                self._show_non_16_9_warning(aspect_info)
+                return
         try:
             self.engine.start(config)
         except Exception as exc:

@@ -11,7 +11,7 @@ Standalone Windows desktop application for automated *Stella Sora* Ascension / S
 
 ## Quick Start (Zero Prerequisites)
 
-1. Download the latest portable archive **`SuperVita-win-x64-v2.0.0.zip`** from [Releases](https://github.com/Yukikumo10/StellaSoraAutoTower/releases).
+1. Download the latest portable archive **`SuperVita-win-x64-v2.0.1.zip`** (or latest `SuperVita-win-x64-*.zip`) from [Releases](https://github.com/Yukikumo10/StellaSoraAutoTower/releases).
 2. Extract the **entire archive** into a normal folder (do not copy `SuperVita.exe` out by itself).
 3. Double-click **`SuperVita.exe`**.
 4. Configure your run on the **Launch** (`出征台`) page:
@@ -19,6 +19,7 @@ Standalone Windows desktop application for automated *Stella Sora* Ascension / S
    - Pick your server region, party slot, controller mode (`Win32 Background` by default for PC; also supports `Win32 Foreground`, `ADB`, and `PlayCover`), and target run count;
    - *(Optional)* Enter any anti-synergy potential names under Forbidden Potentials.
 5. Keep the game at a 16:9 aspect ratio (1280×720 or higher recommended), stay on the Home screen, and click Start. Mid-tower restarts can resume from local checkpoints.
+   - **16:10 / non-16:9 displays**: In-game settings only expose your monitor's native aspect ratio. Right-click the game executable shortcut → Properties → append `-screen-fullscreen 0 -screen-width 1280 -screen-height 720` (or `1920` / `1080`) after a space in Target and launch via that shortcut, or use a 16:9 Android emulator.
 
 > **Antivirus note**: `SuperVita.exe` is a lightweight native launcher paired with an embedded Python runtime and Qt6/ONNX DLLs. If security software flags the folder, whitelist the extracted directory. Startup errors are logged to `logs/startup_crash.log`.
 

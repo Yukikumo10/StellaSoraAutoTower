@@ -599,3 +599,34 @@ def test_ceiling_event_parser_edge_cases():
     ledger_empty.pink_core_count = 4
     abort_flag, _, _ = Pruner(ledger_empty).evaluate_12f(strictness=1.0, god_roll_mode=True)
     assert abort_flag is False
+
+
+def test_inspect_game_aspect_ratio_classification():
+    """16:9 (including 1366x768) passes; 16:10, ultrawide, 4:3, and minimized are flagged."""
+    from runtime.maa_engine import UNITY_16_9_LAUNCH_ARGS, inspect_game_aspect_ratio
+
+    assert UNITY_16_9_LAUNCH_ARGS == "-screen-fullscreen 0 -screen-width 1280 -screen-height 720"
+
+    for w, h in ((1280, 720), (1920, 1080), (2560, 1440), (1366, 768)):
+        info = inspect_game_aspect_ratio(w, h)
+        assert info["ok"] is True
+        assert info["issue"] == ""
+        assert info["ratio_label"] == "16:9"
+
+    for w, h, expected_lbl in (
+        (2560, 1600, "16:10"),
+        (1920, 1200, "16:10"),
+        (1280, 800, "16:10"),
+        (2560, 1080, "21:9"),
+        (1024, 768, "4:3"),
+        (1440, 960, "3:2"),
+    ):
+        info = inspect_game_aspect_ratio(w, h)
+        assert info["ok"] is False
+        assert info["issue"] == "non_16_9"
+        assert info["ratio_label"] == expected_lbl
+
+    mini = inspect_game_aspect_ratio(0, 0)
+    assert mini["ok"] is False
+    assert mini["issue"] == "minimized"
+    assert mini["ratio_label"] == "已最小化"

@@ -36,6 +36,7 @@ from updater.manifest import (
     build_manifest,
     compare_versions,
     parse_manifest,
+    parse_version,
     sha256_bytes,
     sha256_file,
     validate_safe_relpath,
@@ -114,7 +115,8 @@ def _create_synthetic_delta(
 
 def test_version_constants_and_mirror_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
     assert APP_NAME == "SuperVita"
-    assert APP_VERSION == "2.0.0"
+    assert parse_version(APP_VERSION)[0][:2] == (2, 0)
+    assert compare_versions(APP_VERSION, MIN_RUNTIME_VERSION) >= 0
     assert MIN_RUNTIME_VERSION == "2.0.0"
     assert len(DEFAULT_UPDATE_MIRRORS) == 2
     assert "github.com/Yukikumo10/StellaSoraAutoTower/releases/latest/download/{filename}" in DEFAULT_UPDATE_MIRRORS[0]
