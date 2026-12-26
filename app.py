@@ -3,7 +3,7 @@
 Supports interactive desktop launch as well as CLI preview and automated
 offscreen visual verification:
 - ``--theme light|dark``
-- ``--page launch|live|sim|records``
+- ``--page launch|live|records``
 - ``--screenshot-dir <dir>`` (renders full 1280×720 screenshots across themes/pages and exits 0)
 """
 
@@ -107,9 +107,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--page",
-        choices=("launch", "live", "sim", "records"),
+        choices=("launch", "live", "records"),
         default=None,
-        help="Initial page to display (launch | live | sim | records).",
+        help="Initial page to display (launch | live | records).",
     )
     parser.add_argument(
         "--screenshot-dir",
@@ -134,7 +134,7 @@ def _capture_screenshots(
     window.show()
 
     themes = [requested_theme] if requested_theme else ["light", "dark"]
-    pages = [requested_page] if requested_page else ["launch", "live", "sim", "records"]
+    pages = [requested_page] if requested_page else ["launch", "live", "records"]
 
     saved: list[Path] = []
     for theme_name in themes:

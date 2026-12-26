@@ -48,7 +48,14 @@ from gui.pages.live_page import LivePage
 from gui.settings_store import SettingsStore
 from gui.theme.dwm import apply_window_titlebar_theme
 from gui.theme.stylesheet import build_stylesheet
-from runtime.maa_engine import RunConfig, StandaloneMaaEngine, UNITY_16_9_LAUNCH_ARGS
+from runtime.maa_engine import (
+    RunConfig,
+    StandaloneMaaEngine,
+    UNITY_16_9_LAUNCH_ARGS,
+    is_running_as_admin,
+    is_win32_controller,
+    relaunch_as_admin,
+)
 from runtime.state_bridge import StateBridge
 
 
@@ -647,13 +654,75 @@ class AspectRatioWarningDialog(QDialog):
         self.copy_btn.setText("已复制")
 
 
+class AdminElevationDialog(QDialog):
+    """On-demand UAC elevation prompt shown only when starting a Win32 run without admin privileges."""
+
+    def __init__(
+        self,
+        *,
+        tokens: ThemeTokens = LIGHT_TOKENS,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._tokens = tokens
+        self.setWindowTitle("需要管理员权限")
+        self.setModal(True)
+        self.setMinimumWidth(470)
+
+        root_lay = QVBoxLayout(self)
+        root_lay.setContentsMargins(20, 18, 20, 18)
+        root_lay.setSpacing(12)
+
+        title_lbl = QLabel("PC 桌面端需要管理员权限才能操控游戏窗口", self)
+        title_lbl.setObjectName("CardTitle")
+        root_lay.addWidget(title_lbl)
+
+        body_lbl = QLabel(
+            "星塔 PC 客户端通常会以管理员权限运行，Windows 权限隔离会拦截普通权限程序发送的后台点击和按键。\n\n"
+            "点击下方按钮即可自动申请管理员权限并重启 SuperVita（预设码与本地配置会自动保留）。",
+            self,
+        )
+        body_lbl.setWordWrap(True)
+        body_lbl.setObjectName("MutedLabel")
+        root_lay.addWidget(body_lbl)
+
+        hint_lbl = QLabel(
+            "提示：如果改用安卓模拟器（ADB），可在「连接与策略」中切换连接模式，无需管理员权限。",
+            self,
+        )
+        hint_lbl.setWordWrap(True)
+        hint_lbl.setObjectName("SmallMutedLabel")
+        root_lay.addWidget(hint_lbl)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+        btn_row.addStretch(1)
+
+        self.cancel_btn = QPushButton("取消", self)
+        self.cancel_btn.setObjectName("GhostButton")
+        self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cancel_btn.clicked.connect(self.reject)
+        btn_row.addWidget(self.cancel_btn)
+
+        self.elevate_btn = QPushButton("以管理员身份重启", self)
+        self.elevate_btn.setObjectName("PrimaryButton")
+        self.elevate_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.elevate_btn.setDefault(True)
+        self.elevate_btn.setAutoDefault(True)
+        self.elevate_btn.clicked.connect(self.accept)
+        btn_row.addWidget(self.elevate_btn)
+
+        root_lay.addLayout(btn_row)
+        self.elevate_btn.setFocus()
+        apply_window_titlebar_theme(self, tokens)
+
+
 class MainWindow(QMainWindow):
     """Standalone desktop main window for SuperVita."""
 
     PAGE_ORDER: tuple[tuple[str, str], ...] = (
         ("launch", "出征台"),
         ("live", "实时监控"),
-        ("sim", "离线模拟"),
         ("records", "纪录与更新"),
     )
 
@@ -666,6 +735,8 @@ class MainWindow(QMainWindow):
         initial_theme: str | None = None,
         initial_page: str = "launch",
         persist_theme_override: bool = True,
+        is_admin_fn: Any = None,
+        relaunch_admin_fn: Any = None,
     ) -> None:
         super().__init__()
         self.settings_store = settings_store or SettingsStore()
@@ -675,6 +746,8 @@ class MainWindow(QMainWindow):
             state_bridge=self.state_bridge,
         )
         self._persist_theme_override = persist_theme_override
+        self._is_admin_fn = is_admin_fn if callable(is_admin_fn) else is_running_as_admin
+        self._relaunch_admin_fn = relaunch_admin_fn if callable(relaunch_admin_fn) else relaunch_as_admin
         self._app_version = _get_app_version()
         self._maafw_ver = _get_maafw_short_version()
 
@@ -694,14 +767,6 @@ class MainWindow(QMainWindow):
         self.set_wallpaper(self.settings_store.resolved_wallpaper_path())
         self.apply_theme(self._tokens, save=False)
         self.switch_page(initial_page if initial_page in self._page_indices else "launch")
-
-        # Sync initial preset to simulator cleanly
-        team = self.launch_page.current_team_spec()
-        if team is not None and hasattr(self.sim_page, "set_preset"):
-            try:
-                self.sim_page.set_preset(team.code, self.settings_store.forbidden_tuple(), self.settings_store.lang)
-            except Exception:
-                pass
 
         # Periodic status sync for sidebar badge & LaunchPage running indicator
         self._status_timer = QTimer(self)
@@ -805,6 +870,7 @@ class MainWindow(QMainWindow):
             engine=self.engine,
             tokens=self._tokens,
             parent=self._stack,
+            is_admin_fn=self._is_admin_fn,
         )
         self.live_page = LivePage(
             state_bridge=self.state_bridge,
@@ -812,34 +878,14 @@ class MainWindow(QMainWindow):
             tokens=self._tokens,
             parent=self._stack,
         )
-        self.sim_page = self._instantiate_sim_page()
         self.records_page = self._instantiate_records_page()
 
         self._page_indices["launch"] = self._stack.addWidget(self.launch_page)
         self._page_indices["live"] = self._stack.addWidget(self.live_page)
-        self._page_indices["sim"] = self._stack.addWidget(self.sim_page)
         self._page_indices["records"] = self._stack.addWidget(self.records_page)
 
         rc_lay.addWidget(self._stack, 1)
         outer.addWidget(right_col, 1)
-
-    def _instantiate_sim_page(self) -> QWidget:
-        try:
-            from gui.pages.sim_page import SimPage
-
-            try:
-                return SimPage(settings_store=self.settings_store, tokens=self._tokens, parent=self._stack)
-            except TypeError:
-                try:
-                    return SimPage(self.settings_store, self._tokens)
-                except TypeError:
-                    return SimPage()
-        except Exception:
-            return _PlaceholderPage(
-                "离线模拟",
-                "正在加载模拟页面...",
-                self._stack,
-            )
 
     def _instantiate_records_page(self) -> QWidget:
         try:
@@ -867,15 +913,8 @@ class MainWindow(QMainWindow):
     def _wire_signals(self) -> None:
         self.launch_page.start_run_requested.connect(self._on_start_run)
         self.launch_page.resume_run_requested.connect(self._on_start_run)
-        self.launch_page.open_simulator_requested.connect(self._on_open_simulator)
-        self.launch_page.preset_changed.connect(self._on_preset_changed)
         self.launch_page.engine_windows_refreshed.connect(self._on_windows_refreshed)
-
-        if hasattr(self.sim_page, "summary_updated"):
-            try:
-                self.sim_page.summary_updated.connect(self.launch_page.update_sim_summary)  # type: ignore[attr-defined]
-            except Exception:
-                pass
+        self.launch_page.elevate_requested.connect(self._on_elevate_requested)
 
         if hasattr(self.records_page, "theme_changed"):
             try:
@@ -962,7 +1001,7 @@ class MainWindow(QMainWindow):
             btn.apply_theme(tokens)
         self._status_dot.set_color(tokens.success)
 
-        for page in (self.launch_page, self.live_page, self.sim_page, self.records_page):
+        for page in (self.launch_page, self.live_page, self.records_page):
             if hasattr(page, "apply_theme"):
                 try:
                     page.apply_theme(tokens)  # type: ignore[attr-defined]
@@ -988,9 +1027,32 @@ class MainWindow(QMainWindow):
         dlg = AspectRatioWarningDialog(aspect_info, tokens=self._tokens, parent=self)
         dlg.exec()
 
+    def _prompt_admin_elevation(self) -> bool:
+        dlg = AdminElevationDialog(tokens=self._tokens, parent=self)
+        return dlg.exec() == int(QDialog.DialogCode.Accepted)
+
+    def _trigger_admin_relaunch(self) -> bool:
+        ok, err = self._relaunch_admin_fn(self.settings_store.project_root)
+        if ok:
+            self.close()
+            return True
+        if err:
+            QMessageBox.information(self, "未能切换管理员权限", err)
+        return False
+
+    def _on_elevate_requested(self) -> None:
+        if bool(self._is_admin_fn()):
+            self.launch_page.refresh_admin_badge()
+            return
+        self._trigger_admin_relaunch()
+
     def _on_start_run(self, config: RunConfig) -> None:
         if self.engine.status.get("running"):
             self.switch_page("live")
+            return
+        if is_win32_controller(config.controller_type) and not bool(self._is_admin_fn()):
+            if self._prompt_admin_elevation():
+                self._trigger_admin_relaunch()
             return
         aspect_info = self.engine.inspect_target_window(config)
         if aspect_info is not None and not aspect_info.get("ok", True):
@@ -1012,21 +1074,6 @@ class MainWindow(QMainWindow):
             return
         self.launch_page.set_running_state(True)
         self.switch_page("live")
-
-    def _on_open_simulator(self, code: str, forbidden: tuple[str, ...], lang: str) -> None:
-        if hasattr(self.sim_page, "set_preset"):
-            try:
-                self.sim_page.set_preset(code, forbidden, lang)  # type: ignore[attr-defined]
-            except Exception:
-                pass
-        self.switch_page("sim")
-
-    def _on_preset_changed(self, code: str, forbidden: tuple[str, ...], lang: str) -> None:
-        if hasattr(self.sim_page, "set_preset"):
-            try:
-                self.sim_page.set_preset(code, forbidden, lang)  # type: ignore[attr-defined]
-            except Exception:
-                pass
 
     def _on_windows_refreshed(self, count: int) -> None:
         self._window_detected_count = int(count)
@@ -1055,11 +1102,6 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # type: ignore[override]
         self._status_timer.stop()
         self.live_page.stop_polling()
-        if hasattr(self.sim_page, "cancel_simulation"):
-            try:
-                self.sim_page.cancel_simulation()  # type: ignore[attr-defined]
-            except Exception:
-                pass
         if hasattr(self.records_page, "wait_for_updater"):
             try:
                 self.records_page.wait_for_updater(1500)  # type: ignore[attr-defined]

@@ -58,11 +58,27 @@ DELTA_INCLUDE_DIRS: tuple[str, ...] = (
     "resources",
 )
 
-# Runtime simulator files included in the delta pack (excludes dev-only calibration parsers/reports).
+# Runtime ShareCode decoding & bootstrap files needed by LaunchPage / LivePage.
+# Offline Monte Carlo simulator modules remain in the repository for CLI dev
+# benchmarking, but are excluded from user-facing release packs.
 DELTA_SIM_FILES: tuple[str, ...] = (
     "sim/__init__.py",
     "sim/data_loader.py",
     "sim/adapter.py",
+)
+
+# Relative POSIX paths excluded from release packages (removed from desktop UI).
+EXCLUDED_RELPATHS: frozenset[str] = frozenset(
+    {
+        "gui/pages/sim_page.py",
+        "gui/widgets/sim_worker.py",
+    }
+)
+
+# Legacy desktop simulator files cleaned up automatically on delta update from v2.0.x.
+DEFAULT_REMOVED_FILES: tuple[str, ...] = (
+    "gui/pages/sim_page.py",
+    "gui/widgets/sim_worker.py",
     "sim/world_model.py",
     "sim/benchmark.py",
     "sim/calibration_profile.json",
@@ -241,6 +257,8 @@ shell.Run cmd, 0, False
 
 
 def _is_forbidden_relpath(rel_posix: str) -> str | None:
+    if rel_posix in EXCLUDED_RELPATHS:
+        return f"excluded release file {rel_posix!r}"
     lower = rel_posix.lower()
     parts = rel_posix.split("/")
     for part in parts:
@@ -420,13 +438,14 @@ def build_delta_pack(
                 f"Delta ZIP size {zip_size / (1024 * 1024):.2f} MB exceeds limit {max_delta_mb:.2f} MB"
             )
 
+        effective_removed = list(DEFAULT_REMOVED_FILES) if removed_files is None else list(removed_files)
         manifest = build_manifest(
             version=version,
             delta_filename=delta_filename,
             delta_zip_path=zip_path,
             files=file_hashes,
             min_runtime_version=min_runtime_version,
-            removed_files=removed_files or (),
+            removed_files=effective_removed,
             release_notes=release_notes or f"{APP_NAME} v{version} 增量热更新包",
         )
         manifest_path.write_text(manifest.to_json(indent=2), encoding="utf-8")

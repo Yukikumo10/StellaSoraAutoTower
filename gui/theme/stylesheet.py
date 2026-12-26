@@ -460,6 +460,22 @@ QPushButton#AddChipButton:hover {{
     border: 1px dashed {t.primary};
 }}
 
+QPushButton#AdminWarnPill {{
+    background-color: {t.danger_bg};
+    color: {t.danger};
+    border: 1px solid {t.danger};
+    border-radius: 9px;
+    padding: 3px 10px;
+    min-height: 20px;
+    font-size: 11.5px;
+    font-weight: 600;
+}}
+
+QPushButton#AdminWarnPill:hover {{
+    background-color: {t.danger};
+    color: #FFFFFF;
+}}
+
 QMenu {{
     background-color: {combo_drop_bg};
     color: {t.text};

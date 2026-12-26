@@ -37,7 +37,12 @@ from gui.contracts import LIGHT_TOKENS, ThemeTokens
 from gui.settings_store import SettingsStore
 from gui.theme.dwm import apply_window_titlebar_theme
 from gui.theme.stylesheet import apply_card_shadow
-from runtime.maa_engine import RunConfig, StandaloneMaaEngine
+from runtime.maa_engine import (
+    RunConfig,
+    StandaloneMaaEngine,
+    is_running_as_admin,
+    is_win32_controller,
+)
 from sim.data_loader import SimTeamSpec, SimTrekkerSpec, load_team_from_share_code
 
 
@@ -495,20 +500,20 @@ class TrekkerCard(QFrame):
             kind = "t0" if (has_tier_split and nm in t0_set) else "lv6"
             chip = PotentialChip(nm, kind, self._tokens, level_hint=6, parent=self._chip_host)
             chip.setToolTip(
-                f"{nm} — {'♥ T0 最高优先级核心 Lv.6' if kind == 't0' else '核心潜能目标 Lv.6'}"
+                f"{nm} — {'♥ 核心潜能 Lv.6（同档与改档补级优先）' if kind == 't0' else '核心潜能目标 Lv.6'}"
             )
             self._chip_flow.addWidget(chip)
             self._chips.append(chip)
 
         for nm in spec.lv1_must_have:
             chip = PotentialChip(nm, "lv1_must", self._tokens, level_hint=1, parent=self._chip_host)
-            chip.setToolTip(f"{nm} — Lv.1+♥ 必开机制潜能")
+            chip.setToolTip(f"{nm} — Lv.1+♥ 必开 1 级机制卡（需要时可作改档供体）")
             self._chip_flow.addWidget(chip)
             self._chips.append(chip)
 
         for nm, lv in spec.optionals:
             chip = PotentialChip(nm, "optional", self._tokens, level_hint=lv, parent=self._chip_host)
-            chip.setToolTip(f"{nm} — 可选替补潜能 (预设目标 Lv.{lv})")
+            chip.setToolTip(f"{nm} — 次选潜能 / 改档供体 (预设 Lv.{lv})")
             self._chip_flow.addWidget(chip)
             self._chips.append(chip)
 
@@ -745,9 +750,9 @@ class LaunchPage(QWidget):
 
     start_run_requested = Signal(object)  # RunConfig
     resume_run_requested = Signal(object)  # RunConfig
-    open_simulator_requested = Signal(str, tuple, str)  # code, forbidden_tuple, lang
     preset_changed = Signal(str, tuple, str)  # code, forbidden_tuple, lang
     engine_windows_refreshed = Signal(int)
+    elevate_requested = Signal()
 
     def __init__(
         self,
@@ -755,16 +760,18 @@ class LaunchPage(QWidget):
         engine: StandaloneMaaEngine | None = None,
         tokens: ThemeTokens = LIGHT_TOKENS,
         parent: QWidget | None = None,
+        *,
+        is_admin_fn: Any = None,
     ) -> None:
         super().__init__(parent)
         self._store = settings_store
         self._engine = engine
         self._tokens = tokens
+        self._is_admin_fn = is_admin_fn if callable(is_admin_fn) else is_running_as_admin
         self._team: SimTeamSpec | None = None
         self._is_running = False
         self._has_valid_checkpoint = False
         self._checkpoint_floor_label = ""
-        self._sim_summary_live = False
         self._discovered_targets: list[dict[str, Any]] = []
         self._preset_buttons: dict[str, QPushButton] = {}
         self._active_preset_id: str | None = None
@@ -901,6 +908,17 @@ class LaunchPage(QWidget):
 
         row2.addStretch(1)
 
+        self._admin_hint_btn = QPushButton("需管理员权限", action_card)
+        self._admin_hint_btn.setObjectName("AdminWarnPill")
+        self._admin_hint_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._admin_hint_btn.setToolTip(
+            "PC 桌面端（Win32）需要管理员权限才能稳定向游戏窗口发送点击。\n"
+            "点击即可一键以管理员身份重启 SuperVita（已保存配置不会丢失）。"
+        )
+        self._admin_hint_btn.clicked.connect(self.elevate_requested.emit)
+        self._admin_hint_btn.setVisible(False)
+        row2.addWidget(self._admin_hint_btn)
+
         self._win_status_lbl = QLabel("未检测窗口", action_card)
         self._win_status_lbl.setObjectName("BadgeMuted")
         row2.addWidget(self._win_status_lbl)
@@ -1027,64 +1045,62 @@ class LaunchPage(QWidget):
         bottom_row.addWidget(notes_card, 1)
 
         # Bottom Right: 离线模拟快览
-        sim_card = QFrame(self)
-        sim_card.setObjectName("Card")
-        self._shadow_cards.append(sim_card)
-        sc_lay = QVBoxLayout(sim_card)
-        sc_lay.setContentsMargins(18, 15, 18, 15)
-        sc_lay.setSpacing(12)
+        # Right Card: Preset Marking Rules Guide ("预设标法说明")
+        guide_card = QFrame(self)
+        guide_card.setObjectName("Card")
+        self._shadow_cards.append(guide_card)
+        gc_lay = QVBoxLayout(guide_card)
+        gc_lay.setContentsMargins(18, 15, 18, 15)
+        gc_lay.setSpacing(10)
 
-        sc_hdr = QHBoxLayout()
-        sc_title = QLabel("模拟概览", sim_card)
-        sc_title.setObjectName("CardTitle")
-        sc_hdr.addWidget(sc_title)
-        sc_hdr.addStretch(1)
-        self._sim_badge = QLabel("参考值", sim_card)
-        self._sim_badge.setObjectName("BadgeMuted")
-        sc_hdr.addWidget(self._sim_badge)
-        sc_lay.addLayout(sc_hdr)
+        gc_hdr = QHBoxLayout()
+        self._guide_title_lbl = QLabel("预设标法说明", guide_card)
+        self._guide_title_lbl.setObjectName("CardTitle")
+        gc_hdr.addWidget(self._guide_title_lbl)
+        gc_hdr.addStretch(1)
+        guide_badge = QLabel("游戏内导出", guide_card)
+        guide_badge.setObjectName("BadgeMuted")
+        gc_hdr.addWidget(guide_badge)
+        gc_lay.addLayout(gc_hdr)
 
-        kpi_row = QHBoxLayout()
-        kpi_row.setSpacing(10)
-        self._kpi_rainbow_val = self._create_kpi_tile(sim_card, "彩评率", "74.8%", kpi_row)
-        self._kpi_grad_val = self._create_kpi_tile(sim_card, "核心毕业率", "41.5%", kpi_row)
-        self._kpi_hour_val = self._create_kpi_tile(sim_card, "每小时", "2.84 档", kpi_row)
-        sc_lay.addLayout(kpi_row, 1)
+        rules_spec: tuple[tuple[str, str, str], ...] = (
+            ("Lv.6", "BadgeGold", "必满核心；所有 Lv.6 平级，♥ 仅用于同档与改档补级优先。"),
+            ("Lv.1 ♥", "BadgeAccent", "必开 1 级机制卡；优先开卡，仅作零损耗供体时才拿高。"),
+            ("Lv.1～5", "BadgeMuted", "无心标视为次选潜能与改档供体，配合 5 点改档上限权衡。"),
+            ("含秘纹码", "BadgeSuccess", "推荐导出带秘纹的新版码；旧码入塔会自动识别 3 张主秘纹。"),
+        )
+        rules_box = QVBoxLayout()
+        rules_box.setContentsMargins(0, 2, 0, 2)
+        rules_box.setSpacing(8)
+        for tag_text, badge_obj, desc_text in rules_spec:
+            row_w = QWidget(guide_card)
+            row_w.setObjectName("TransparentContainer")
+            r_lay = QHBoxLayout(row_w)
+            r_lay.setContentsMargins(0, 0, 0, 0)
+            r_lay.setSpacing(10)
 
-        sc_foot = QHBoxLayout()
-        self._sim_foot_hint = QLabel("按当前预设与策略估算", sim_card)
+            pill = QLabel(tag_text, row_w)
+            pill.setObjectName(badge_obj)
+            pill.setFixedWidth(72)
+            pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            r_lay.addWidget(pill, 0, Qt.AlignmentFlag.AlignTop)
+
+            desc = QLabel(desc_text, row_w)
+            desc.setObjectName("SmallMutedLabel")
+            desc.setWordWrap(True)
+            r_lay.addWidget(desc, 1, Qt.AlignmentFlag.AlignVCenter)
+            rules_box.addWidget(row_w)
+        gc_lay.addLayout(rules_box)
+        gc_lay.addStretch(1)
+
+        gc_foot = QHBoxLayout()
+        self._sim_foot_hint = QLabel("粘贴预设码后自动解析队伍与协奏目标", guide_card)
         self._sim_foot_hint.setObjectName("SmallMutedLabel")
-        sc_foot.addWidget(self._sim_foot_hint)
-        sc_foot.addStretch(1)
+        gc_foot.addWidget(self._sim_foot_hint, 1)
+        gc_lay.addLayout(gc_foot)
 
-        self._open_sim_btn = QPushButton("进入模拟 →", sim_card)
-        self._open_sim_btn.setObjectName("SecondaryButton")
-        self._open_sim_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._open_sim_btn.clicked.connect(self._on_open_simulator)
-        sc_foot.addWidget(self._open_sim_btn)
-        sc_lay.addLayout(sc_foot)
-
-        bottom_row.addWidget(sim_card, 1)
+        bottom_row.addWidget(guide_card, 1)
         root.addLayout(bottom_row, 4)
-
-    def _create_kpi_tile(self, parent: QWidget, title: str, initial_val: str, row: QHBoxLayout) -> QLabel:
-        tile = QFrame(parent)
-        tile.setObjectName("SubTile")
-        t_lay = QVBoxLayout(tile)
-        t_lay.setContentsMargins(14, 12, 14, 12)
-        t_lay.setSpacing(4)
-
-        lbl = QLabel(title, tile)
-        lbl.setObjectName("KpiLabel")
-        t_lay.addWidget(lbl)
-
-        val = QLabel(initial_val, tile)
-        val.setObjectName("KpiValueCompact")
-        t_lay.addWidget(val)
-        t_lay.addStretch(1)
-
-        row.addWidget(tile, 1)
-        return val
 
     @staticmethod
     def _connect_toggle(widget: QWidget, slot) -> None:
@@ -1138,6 +1154,13 @@ class LaunchPage(QWidget):
 
         self._rebuild_preset_bar()
         self._validate_and_render_preset(emit_signal=False)
+        self.refresh_admin_badge()
+
+    def refresh_admin_badge(self) -> None:
+        """Show the clickable non-admin elevation pill only when Win32 mode is active without admin."""
+        ctype = str(self._controller_combo.currentData() or self._store.get("controller_type", "win32_bg"))
+        need_admin = is_win32_controller(ctype) and not bool(self._is_admin_fn())
+        self._admin_hint_btn.setVisible(need_admin)
 
     def _suggest_preset_name(self) -> str:
         if self._team is not None:
@@ -1505,7 +1528,7 @@ class LaunchPage(QWidget):
         # Render 6 Concerto Harmony Notes
         self._render_harmony_notes(team)
 
-        # Update quick simulator footer context
+        # Update preset summary footer context
         if team.has_explicit_discs:
             disc_hint = f"{len(team.main_disc_names)} 张主秘纹"
         else:
@@ -1513,8 +1536,6 @@ class LaunchPage(QWidget):
         self._sim_foot_hint.setText(
             f"{team.element}队 {shape_str} ({team.total_lv6_targets} 核) · {disc_hint}"
         )
-        if not self._sim_summary_live:
-            self._update_default_preview_kpis(team)
 
         self.refresh_checkpoint_badge()
         if emit_signal:
@@ -1571,7 +1592,7 @@ class LaunchPage(QWidget):
 
             desc_lbl = QLabel(
                 "启动后会在编队界面自动识别装备的 3 张主秘纹并计算协奏目标。\n"
-                "如需提前查看音符目标或做精确模拟，请导入含秘纹的完整预设码。",
+                "如需提前查看音符目标，请导入含秘纹的完整预设码。",
                 info_box,
             )
             desc_lbl.setObjectName("SmallMutedLabel")
@@ -1627,51 +1648,6 @@ class LaunchPage(QWidget):
             self._note_bars.append((name_lbl, bar, cnt_lbl, mid))
 
         self._notes_rows_layout.addStretch(1)
-
-    def _update_default_preview_kpis(self, team: SimTeamSpec) -> None:
-        # Honest preset-calibrated reference values until SimPage runs & emits summary_updated
-        if team.shape == (7, 2, 1):
-            rb, gr, hr = "74.8%", "41.5%", "2.84 档"
-        elif team.shape == (5, 5, 3):
-            rb, gr, hr = "78.2%", "38.6%", "2.62 档"
-        elif len(team.core_note_ids) >= 5:
-            rb, gr, hr = "71.4%", "36.2%", "2.48 档"
-        else:
-            rb, gr, hr = "76.0%", "40.0%", "2.70 档"
-        self._kpi_rainbow_val.setText(rb)
-        self._kpi_grad_val.setText(gr)
-        self._kpi_hour_val.setText(hr)
-        self._sim_badge.setObjectName("BadgeMuted")
-        self._sim_badge.setText("参考值")
-        self._repolish(self._sim_badge)
-
-    def update_sim_summary(self, summary: dict[str, Any]) -> None:
-        """Slot connected to ``SimPage.summary_updated`` to live-refresh quick KPIs."""
-        if not isinstance(summary, dict):
-            return
-        self._sim_summary_live = True
-
-        def _fmt_pct(val: Any) -> str:
-            if val is None:
-                return "--"
-            f = float(val)
-            if f <= 1.0:
-                f *= 100.0
-            return f"{f:.1f}%"
-
-        rb = summary.get("rainbow_rate")
-        gr = summary.get("core_grad_rate")
-        hr = summary.get("grad_per_hour")
-        if rb is not None:
-            self._kpi_rainbow_val.setText(_fmt_pct(rb))
-        if gr is not None:
-            self._kpi_grad_val.setText(_fmt_pct(gr))
-        if hr is not None:
-            self._kpi_hour_val.setText(f"{float(hr):.2f} 档")
-
-        self._sim_badge.setObjectName("BadgeSuccess")
-        self._sim_badge.setText("已更新")
-        self._repolish(self._sim_badge)
 
     def refresh_checkpoint_badge(self) -> None:
         """Auto-detect an active in-progress checkpoint file and update the Resume CTA."""
@@ -1827,6 +1803,7 @@ class LaunchPage(QWidget):
     def _on_controller_changed(self) -> None:
         ctype = str(self._controller_combo.currentData() or "win32_bg")
         self._store.set("controller_type", ctype, auto_save=True)
+        self.refresh_admin_badge()
 
     def _on_target_changed(self, text: str) -> None:
         idx = self._target_combo.currentIndex()
@@ -1860,12 +1837,6 @@ class LaunchPage(QWidget):
         if self._team is None:
             return
         self.resume_run_requested.emit(self.build_run_config(resume=True))
-
-    def _on_open_simulator(self) -> None:
-        code = self._team.code if self._team is not None else self._code_edit.text().strip()
-        lang = str(self._region_combo.currentData() or "cn")
-        forb = self._parse_forbidden_tuple()
-        self.open_simulator_requested.emit(code, forb, lang)
 
     def apply_theme(self, tokens: ThemeTokens) -> None:
         self._tokens = tokens

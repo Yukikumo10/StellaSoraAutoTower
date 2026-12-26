@@ -630,3 +630,36 @@ def test_inspect_game_aspect_ratio_classification():
     assert mini["ok"] is False
     assert mini["issue"] == "minimized"
     assert mini["ratio_label"] == "已最小化"
+
+
+def test_admin_elevation_launch_spec_and_controller_helper(tmp_path: Path):
+    """Win32 controller check & UAC elevation launch spec prefer SuperVita.exe and strip screenshot-dir."""
+    from runtime.maa_engine import build_elevation_launch_spec, is_win32_controller
+
+    assert is_win32_controller("win32_bg") is True
+    assert is_win32_controller("win32_fg") is True
+    assert is_win32_controller("adb") is False
+    assert is_win32_controller("playcover") is False
+
+    (tmp_path / "app.py").write_text("# stub\n", encoding="utf-8")
+
+    # Source checkout without SuperVita.exe -> launches python/pythonw with app.py
+    exe_src, params_src, cwd_src = build_elevation_launch_spec(
+        tmp_path, argv=["--theme", "dark", "--screenshot-dir", "C:/tmp/shots"]
+    )
+    assert Path(cwd_src) == tmp_path.resolve()
+    assert Path(exe_src).name.lower().startswith("python")
+    assert "app.py" in params_src
+    assert "--theme dark" in params_src
+    assert "--screenshot-dir" not in params_src
+
+    # Portable build with SuperVita.exe -> launches SuperVita.exe directly
+    fake_exe = tmp_path / "SuperVita.exe"
+    fake_exe.write_bytes(b"MZ")
+    exe_bin, params_bin, cwd_bin = build_elevation_launch_spec(
+        tmp_path, argv=["--page", "launch", "--screenshot-dir=C:/tmp/shots"]
+    )
+    assert Path(exe_bin) == fake_exe.resolve()
+    assert Path(cwd_bin) == tmp_path.resolve()
+    assert "--page launch" in params_bin
+    assert "--screenshot-dir" not in params_bin

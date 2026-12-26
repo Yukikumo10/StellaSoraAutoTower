@@ -14,6 +14,7 @@ import importlib
 import json
 import math
 import re
+import subprocess
 import sys
 import threading
 from dataclasses import asdict, dataclass
@@ -77,6 +78,91 @@ class _Win32Rect(ctypes.Structure):
         ("right", ctypes.c_long),
         ("bottom", ctypes.c_long),
     ]
+
+
+def is_win32_controller(controller_type: str | None) -> bool:
+    """Return ``True`` when the configured controller targets a Windows desktop game window."""
+    return str(controller_type or "win32_bg").strip().lower() in ("win32_bg", "win32_fg")
+
+
+def is_running_as_admin() -> bool:
+    """Return ``True`` if the current process already holds Windows Administrator privileges."""
+    if sys.platform != "win32":
+        return True
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def build_elevation_launch_spec(
+    project_root: Path,
+    argv: list[str] | None = None,
+) -> tuple[str, str, str]:
+    """Build ``(executable, parameters, working_dir)`` for elevated UAC relaunch.
+
+    Prefers ``SuperVita.exe`` in ``project_root`` when present (covering portable
+    releases and local launcher builds cleanly without console flicker), and
+    falls back to ``pythonw.exe`` / ``sys.executable`` + ``app.py`` in source checkouts.
+    """
+    root = Path(project_root).resolve()
+    raw_args = list(argv) if argv is not None else list(sys.argv[1:])
+
+    forwarded: list[str] = []
+    skip_next = False
+    for tok in raw_args:
+        if skip_next:
+            skip_next = False
+            continue
+        low = str(tok).strip().lower()
+        if low == "--screenshot-dir":
+            skip_next = True
+            continue
+        if low.startswith("--screenshot-dir="):
+            continue
+        forwarded.append(str(tok))
+
+    launcher_exe = root / "SuperVita.exe"
+    if launcher_exe.is_file():
+        return str(launcher_exe), subprocess.list2cmdline(forwarded), str(root)
+
+    py_exe = Path(sys.executable)
+    if sys.platform == "win32" and py_exe.name.lower() == "python.exe":
+        sibling_pyw = py_exe.with_name("pythonw.exe")
+        if sibling_pyw.is_file():
+            py_exe = sibling_pyw
+
+    app_py = root / "app.py"
+    cmd_args = [str(app_py), *forwarded]
+    return str(py_exe), subprocess.list2cmdline(cmd_args), str(root)
+
+
+def relaunch_as_admin(
+    project_root: Path,
+    argv: list[str] | None = None,
+) -> tuple[bool, str]:
+    """Invoke Windows UAC (``ShellExecuteW`` with ``runas``) to launch an elevated SuperVita instance."""
+    if sys.platform != "win32":
+        return False, "当前系统不支持 Windows 管理员提权。"
+    exe, params, cwd = build_elevation_launch_spec(project_root, argv=argv)
+    try:
+        ret = int(
+            ctypes.windll.shell32.ShellExecuteW(
+                None,
+                "runas",
+                exe,
+                params or None,
+                cwd,
+                1,  # SW_SHOWNORMAL
+            )
+        )
+    except Exception as exc:
+        return False, f"请求管理员权限失败：{exc}"
+    if ret > 32:
+        return True, ""
+    if ret == 5:
+        return False, "已取消管理员授权，当前继续以普通权限运行。"
+    return False, f"未能拉起管理员进程（Windows 返回码 {ret}）。"
 
 
 def get_win32_client_size(hwnd: int) -> tuple[int, int] | None:

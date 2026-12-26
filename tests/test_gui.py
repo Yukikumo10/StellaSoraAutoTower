@@ -528,7 +528,7 @@ def test_scan_local_records_finds_default_auto_tower_ex_log_path(
 
 
 # ---------------------------------------------------------------------------
-# 4. Full MainWindow Smoke Test (All 4 Pages × Both Themes)
+# 4. Full MainWindow Smoke Test (All 3 Pages × Both Themes)
 # ---------------------------------------------------------------------------
 
 
@@ -545,13 +545,15 @@ def test_main_window_full_smoke_all_pages_both_themes(qapp: QApplication, tmp_pa
     try:
         assert win.windowTitle() == "SuperVita"
         assert win._header_title.text().startswith("SuperVita · v")
-        # Verify real SimPage and RecordsPage (not placeholders) are mounted
-        assert isinstance(win.sim_page, SimPage)
+        # Offline Simulator tab is intentionally removed from desktop UI; LaunchPage shows preset guide card
+        assert not hasattr(win, "sim_page")
+        assert "sim" not in win._page_indices
+        assert win.launch_page._guide_title_lbl.text() == "预设标法说明"
         assert isinstance(win.records_page, RecordsPage)
 
         for theme_name in ("light", "dark"):
             win.set_theme(theme_name)
-            for page_key in ("launch", "live", "sim", "records"):
+            for page_key in ("launch", "live", "records"):
                 win.switch_page(page_key)
                 qapp.processEvents()
                 assert win.current_page_key() == page_key
@@ -601,7 +603,7 @@ def test_launch_page_custom_adb_target_persists_after_refresh(
 def test_main_window_close_event_cancels_sim_and_joins_updater(
     qapp: QApplication, tmp_path: Path
 ) -> None:
-    """Regression for BUG-P2-4: MainWindow.closeEvent cancels SimPage QProcess & joins RecordsPage QThread."""
+    """Regression for BUG-P2-4: MainWindow.closeEvent joins RecordsPage QThread cleanly."""
     import time
 
     from gui.main_window import MainWindow
@@ -619,15 +621,13 @@ def test_main_window_close_event_cancels_sim_and_joins_updater(
     win = MainWindow(
         settings_store=store,
         initial_theme="dark",
-        initial_page="sim",
+        initial_page="records",
         persist_theme_override=False,
     )
     slow_mgr = _SlowCheckManager()
     win.records_page._update_manager = slow_mgr
 
     try:
-        assert win.sim_page.start_simulation(n_runs=5000, seed=11, workers=1) is True
-        assert win.sim_page.is_running() is True
         assert win.records_page.check_for_updates() is True
         upd_thread = win.records_page._updater_thread
         assert upd_thread is not None
@@ -635,14 +635,12 @@ def test_main_window_close_event_cancels_sim_and_joins_updater(
         win.close()
         qapp.processEvents()
 
-        assert win.sim_page.is_running() is False
         assert slow_mgr.finished_flag is True
         try:
             assert upd_thread.isRunning() is False
         except RuntimeError:
             pass  # Already deleted via deleteLater after finishing cleanly
     finally:
-        win.sim_page.cancel_simulation()
         win.records_page.wait_for_updater(1500)
         qapp.processEvents()
 
@@ -971,7 +969,12 @@ def test_aspect_ratio_badge_warning_dialog_and_hard_block(
     # 2. LaunchPage badge & MainWindow hard block on 16:10, allow on 16:9
     store = SettingsStore(project_root=tmp_path)
     stub = _StubEngine(asp_16_10)
-    win = MainWindow(settings_store=store, engine=stub, initial_theme="dark")  # type: ignore[arg-type]
+    win = MainWindow(
+        settings_store=store,
+        engine=stub,  # type: ignore[arg-type]
+        initial_theme="dark",
+        is_admin_fn=lambda: True,
+    )
     warned: list[dict[str, Any]] = []
     win._show_non_16_9_warning = lambda info: warned.append(info)  # type: ignore[method-assign]
     try:
@@ -993,6 +996,98 @@ def test_aspect_ratio_badge_warning_dialog_and_hard_block(
         assert "1280×720" in win.launch_page._win_status_lbl.text()
 
         win._on_start_run(cfg)
+        assert len(stub.started_configs) == 1
+    finally:
+        win.close()
+
+
+def test_on_demand_admin_elevation_for_win32_and_adb_bypass(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """Win32 prompts on-demand UAC elevation when non-admin; ADB bypasses elevation completely."""
+    from gui.main_window import AdminElevationDialog, MainWindow
+    from runtime.maa_engine import inspect_game_aspect_ratio
+
+    class _StubEngine:
+        def __init__(self) -> None:
+            self.started_configs: list[Any] = []
+            self.status: dict[str, Any] = {
+                "running": False,
+                "stopping": False,
+                "phase": "idle",
+                "current_node": "",
+                "floor": "",
+                "last_error": "",
+            }
+            from runtime.state_bridge import StateBridge
+
+            self.state_bridge = StateBridge()
+
+        def discover_windows(self) -> list[dict[str, Any]]:
+            return []
+
+        def discover_adb_devices(self) -> list[dict[str, Any]]:
+            return []
+
+        def inspect_target_window(self, config: Any) -> dict[str, Any] | None:
+            if config.controller_type in ("win32_bg", "win32_fg"):
+                return {**inspect_game_aspect_ratio(1280, 720), "hwnd": 0x1234, "window_name": "xtlr"}
+            return None
+
+        def start(self, config: Any) -> bool:
+            self.started_configs.append(config)
+            return True
+
+        def stop(self, wait_timeout: float = 1.5) -> bool:
+            return True
+
+    # 1. Dialog widgets exist with crisp Chinese copy
+    dlg = AdminElevationDialog(tokens=DARK_TOKENS)
+    try:
+        assert dlg.elevate_btn.text() == "以管理员身份重启"
+        assert dlg.cancel_btn.text() == "取消"
+    finally:
+        dlg.close()
+
+    # 2. Non-admin + Win32 -> pill visible, start blocked & prompts elevation; ADB hides pill & starts directly
+    store = SettingsStore(project_root=tmp_path)
+    stub = _StubEngine()
+    relaunch_calls: list[Path] = []
+    win = MainWindow(
+        settings_store=store,
+        engine=stub,  # type: ignore[arg-type]
+        initial_theme="dark",
+        is_admin_fn=lambda: False,
+        relaunch_admin_fn=lambda root: (relaunch_calls.append(root) or True, ""),
+    )
+    prompted = {"count": 0, "accept": False}
+    win._prompt_admin_elevation = lambda: (prompted.__setitem__("count", prompted["count"] + 1) or prompted["accept"])  # type: ignore[method-assign]
+    try:
+        assert win.launch_page._admin_hint_btn.isHidden() is False
+
+        # Cancel elevation -> never starts Win32, does not relaunch
+        cfg_win32 = win.launch_page.build_run_config(resume=False)
+        win._on_start_run(cfg_win32)
+        assert prompted["count"] == 1
+        assert stub.started_configs == []
+        assert relaunch_calls == []
+
+        # Switch to ADB -> non-admin pill hides, start runs directly without UAC prompt
+        adb_idx = win.launch_page._controller_combo.findData("adb")
+        win.launch_page._controller_combo.setCurrentIndex(adb_idx)
+        qapp.processEvents()
+        assert win.launch_page._admin_hint_btn.isHidden() is True
+
+        cfg_adb = win.launch_page.build_run_config(resume=False)
+        win._on_start_run(cfg_adb)
+        assert prompted["count"] == 1
+        assert len(stub.started_configs) == 1
+
+        # Accept elevation on Win32 -> triggers relaunch_admin_fn and never starts un-elevated
+        prompted["accept"] = True
+        win._on_start_run(cfg_win32)
+        assert prompted["count"] == 2
+        assert len(relaunch_calls) == 1
         assert len(stub.started_configs) == 1
     finally:
         win.close()

@@ -115,7 +115,7 @@ def _create_synthetic_delta(
 
 def test_version_constants_and_mirror_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
     assert APP_NAME == "SuperVita"
-    assert parse_version(APP_VERSION)[0][:2] == (2, 0)
+    assert parse_version(APP_VERSION)[0][0] == 2
     assert compare_versions(APP_VERSION, MIN_RUNTIME_VERSION) >= 0
     assert MIN_RUNTIME_VERSION == "2.0.0"
     assert len(DEFAULT_UPDATE_MIRRORS) == 2
@@ -729,3 +729,21 @@ def test_release_proxy_snippet_allowlist_rules() -> None:
     assert not latest_re.match("/releases/latest/download/evil.exe")
     assert not latest_re.match("/releases/latest/download/../../secrets")
     assert not latest_re.match("/other/repo/releases/latest/download/manifest.json")
+
+
+def test_release_packager_excludes_offline_simulator_files() -> None:
+    """User-facing release packs omit offline simulator UI/engine files while keeping ShareCode loader."""
+    from tools.build_standalone import DEFAULT_REMOVED_FILES, collect_delta_files
+
+    rels = {rel for rel, _ in collect_delta_files(PROJECT_ROOT)}
+    assert "sim/data_loader.py" in rels
+    assert "sim/adapter.py" in rels
+    for excluded in (
+        "gui/pages/sim_page.py",
+        "gui/widgets/sim_worker.py",
+        "sim/world_model.py",
+        "sim/benchmark.py",
+        "sim/calibration_profile.json",
+    ):
+        assert excluded not in rels
+        assert excluded in DEFAULT_REMOVED_FILES
