@@ -195,9 +195,16 @@ class Universal650State:
 
     completed_runs: int = 0
     aborted_runs: int = 0
+    decomposed_runs: int = 0
     opened_target_runs: int = 0
     graduated_runs: int = 0
     retained_optional_runs: list[int] = [0, 0, 0]
+    enable_auto_decompose: bool = False
+    keep_top_k: int = 5
+    enable_auto_favorite: bool = False
+    enable_auto_unlock_ordinary: bool = False
+    session_kept_utilities: list[float] = []
+    session_best_utility: float | None = None
     enable_harmony_floor: bool = False
     harmony_floor_lv2_groups: int = 3
     enable_donor_stop_loss: bool = False
@@ -238,6 +245,10 @@ class Universal650State:
         enable_9k_note_cap: bool = True,
         enable_ceiling_core: bool = True,
         harmony_overrides: Any = None,
+        enable_auto_decompose: bool = False,
+        keep_top_k: int = 5,
+        enable_auto_favorite: bool = False,
+        enable_auto_unlock_ordinary: bool = False,
     ) -> None:
         from .discs import _build_harmonies_spec_from_disc_ids, parse_harmony_overrides
         from .progress import _compute_base_note_tier, _compute_hypercarry_mode
@@ -334,8 +345,19 @@ class Universal650State:
         cls.f12_min_progress_ratio = max(0.0, float(f12_min_progress_ratio))
         cls.f19_refresh_min_net_coins = int(f19_refresh_min_net_coins)
         cls.f19_max_refreshes = int(f19_max_refreshes)
+        cls.enable_auto_decompose = bool(enable_auto_decompose)
+        try:
+            k_val = int(keep_top_k)
+        except (TypeError, ValueError):
+            k_val = 5
+        cls.keep_top_k = max(2, min(15, k_val))
+        cls.enable_auto_favorite = bool(enable_auto_favorite)
+        cls.enable_auto_unlock_ordinary = bool(enable_auto_unlock_ordinary)
+        cls.session_kept_utilities = []
+        cls.session_best_utility = None
         cls.completed_runs = 0
         cls.aborted_runs = 0
+        cls.decomposed_runs = 0
         cls.opened_target_runs = 0
         cls.graduated_runs = 0
         cls.retained_optional_runs = [0, 0, 0]
@@ -347,6 +369,88 @@ class Universal650State:
         ) = _compute_hypercarry_mode()
         cls.base_note_tier = _compute_base_note_tier()
         cls.reset_run()
+
+    @classmethod
+    def decide_settlement_action(cls, quality: dict[str, Any]) -> dict[str, Any]:
+        """Evaluate post-F20 record disposition against the session Top-K sliding arena.
+
+        Does not mutate ``session_kept_utilities`` / ``session_best_utility`` directly;
+        call :meth:`commit_kept_settlement` once the record is confirmed kept on-screen.
+        """
+        reliable = bool(quality.get("reliable_for_cull", False))
+        missing_pinks = int(quality.get("missing_pinks", 0) or 0)
+        u = float(quality.get("post_edit_utility", 0.0) or 0.0)
+        k_cap = max(2, min(15, int(cls.keep_top_k or 5)))
+        n_kept = len(cls.session_kept_utilities)
+        kth_floor = cls.session_kept_utilities[k_cap - 1] if n_kept >= k_cap else None
+
+        if not reliable or missing_pinks > 0:
+            reason = (
+                f"潜能追踪疑似漏记粉核({missing_pinks}张)，保守原样留存"
+                if missing_pinks > 0
+                else "识别数据未完全校验，保守原样留存"
+            )
+            return {
+                "action": "keep",
+                "should_favorite": False,
+                "should_unlock": False,
+                "is_new_best": False,
+                "qualifies_top_k": True,
+                "kth_floor": kth_floor,
+                "reason": reason,
+            }
+
+        qualifies_top_k = (n_kept < k_cap) or (kth_floor is not None and u > kth_floor + 1e-6)
+        prev_best = cls.session_best_utility
+        is_new_best = (prev_best is None) or (u > prev_best + 1e-6)
+
+        if not qualifies_top_k and cls.enable_auto_decompose:
+            floor_txt = f"{kth_floor:.2f}" if kth_floor is not None else "--"
+            return {
+                "action": "decompose",
+                "should_favorite": False,
+                "should_unlock": False,
+                "is_new_best": False,
+                "qualifies_top_k": False,
+                "kth_floor": kth_floor,
+                "reason": f"未进本轮前{k_cap}水线({u:.2f} <= #{k_cap} {floor_txt})",
+            }
+
+        if is_new_best and prev_best is None:
+            reason = "本轮首张基准档(#1)"
+        elif is_new_best:
+            reason = f"刷新本轮最佳(#1, {u:.2f} > 原{prev_best:.2f})"
+        elif n_kept < k_cap:
+            reason = f"本轮前{k_cap}保底留存(第{n_kept + 1}/{k_cap}张)"
+        elif qualifies_top_k and kth_floor is not None:
+            reason = f"晋级本轮前{k_cap}({u:.2f} > 原#{k_cap} {kth_floor:.2f})"
+        else:
+            floor_txt = f"{kth_floor:.2f}" if kth_floor is not None else "--"
+            reason = f"低于本轮前{k_cap}水线({u:.2f} <= #{k_cap} {floor_txt}，未开启自动销毁)"
+
+        return {
+            "action": "keep",
+            "should_favorite": bool(cls.enable_auto_favorite and is_new_best),
+            "should_unlock": bool(cls.enable_auto_unlock_ordinary and not is_new_best),
+            "is_new_best": is_new_best,
+            "qualifies_top_k": qualifies_top_k,
+            "kth_floor": kth_floor,
+            "reason": reason,
+        }
+
+    @classmethod
+    def commit_kept_settlement(cls, quality: dict[str, Any]) -> None:
+        """Update session Top-K watermark after a reliable full-pink record is kept."""
+        if not bool(quality.get("reliable_for_cull", False)):
+            return
+        if int(quality.get("missing_pinks", 0) or 0) > 0:
+            return
+        u = float(quality.get("post_edit_utility", 0.0) or 0.0)
+        k_cap = max(2, min(15, int(cls.keep_top_k or 5)))
+        merged = sorted((*cls.session_kept_utilities, u), reverse=True)
+        cls.session_kept_utilities = merged[:k_cap]
+        if cls.session_best_utility is None or u > cls.session_best_utility:
+            cls.session_best_utility = u
 
     @classmethod
     def experiment_settings_text(cls) -> str:

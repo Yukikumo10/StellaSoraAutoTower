@@ -1338,3 +1338,213 @@ def test_launch_page_74b_share_code_with_note_targets_renders_lv1_must_and_t0_ch
         assert tiliya_chips["绝妙接力"] == "lv6"
     finally:
         lp.close()
+
+
+def test_launch_page_settlement_toggles_default_off_and_persistence(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """All 3 settlement toggles default OFF, keep_top_k defaults to 5, and changes persist to RunConfig."""
+    from gui.pages.launch_page import LaunchPage
+    from gui.pages.live_page import LivePage
+    from runtime.state_bridge import StateBridge
+
+    store = SettingsStore(project_root=tmp_path)
+    assert store.enable_auto_decompose is False
+    assert store.keep_top_k == 5
+    assert store.enable_auto_favorite is False
+    assert store.enable_auto_unlock_ordinary is False
+
+    lp = LaunchPage(settings_store=store, tokens=LIGHT_TOKENS)
+    try:
+        assert lp._sw_auto_decompose.isChecked() is False
+        assert lp._keep_top_k_spin.value() == 5
+        assert lp._sw_auto_favorite.isChecked() is False
+        assert lp._sw_auto_unlock.isChecked() is False
+
+        cfg0 = lp.build_run_config(resume=False)
+        assert cfg0.enable_auto_decompose is False
+        assert cfg0.keep_top_k == 5
+        assert cfg0.enable_auto_favorite is False
+        assert cfg0.enable_auto_unlock_ordinary is False
+
+        lp._sw_auto_decompose.setChecked(True)
+        lp._keep_top_k_spin.setValue(3)
+        lp._sw_auto_favorite.setChecked(True)
+        lp._sw_auto_unlock.setChecked(True)
+        qapp.processEvents()
+
+        cfg1 = lp.build_run_config(resume=False)
+        assert cfg1.enable_auto_decompose is True
+        assert cfg1.keep_top_k == 3
+        assert cfg1.enable_auto_favorite is True
+        assert cfg1.enable_auto_unlock_ordinary is True
+    finally:
+        lp.close()
+
+    reloaded = SettingsStore(project_root=tmp_path)
+    assert reloaded.enable_auto_decompose is True
+    assert reloaded.keep_top_k == 3
+    assert reloaded.enable_auto_favorite is True
+    assert reloaded.enable_auto_unlock_ordinary is True
+    reloaded.set("keep_top_k", 99)
+    assert reloaded.keep_top_k == 15
+    reloaded.set("keep_top_k", 0)
+    assert reloaded.keep_top_k == 2
+
+    live = LivePage(state_bridge=StateBridge(), tokens=DARK_TOKENS)
+    try:
+        live.stop_polling()
+        live.apply_snapshot({"counters": {"completed_runs": 7, "decomposed_runs": 4, "aborted_runs": 2}})
+        assert live._kpi_gate_sub.text() == "本次：完成 7 · 销毁 4 · 早退 2"
+    finally:
+        live.close()
+
+
+def test_records_page_power_ranking_and_grab_split_fingerprint(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """RecordsPage extracts 3-trekker grab split (new & legacy logs) and ranks live records by post-edit power."""
+    rec_dir = tmp_path / "logs" / "auto_tower_ex"
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    mixed_text = """========================================================================
+[2026-12-26 10:00:00] 第 1 条完整纪录 (早退 1 次) | 队伍: 尘沙源初+火垂+缇莉娅 (光) | Lv.34 | 10120分 | 总抓 86 (34/26/26) | ★偏好
+【主秘纹】指引前路的启明星 / 波光漫游 / 星之所向
+【潜能】
+  尘沙源初 (34抓): 核心(星轨充能, 破晓残响) | 秘法增幅 Lv.6
+【冲顶评估】战力指数 114.60 | 改档后核心缺 0 级 | 保留次选 6 级 | 预估改档后 Lv.35 (10360分) | 结算处理：已留存并点亮★偏好（刷新本轮最佳）
+========================================================================
+[2026-12-26 10:15:00] 第 2 条完整纪录 (早退 1 次) | 队伍: 尘沙源初+火垂+缇莉娅 (光) | Lv.31 | 9080分 | 总抓 78 (28/25/25) | 已解锁
+【主秘纹】指引前路的启明星 / 波光漫游 / 星之所向
+【冲顶评估】战力指数 102.30 | 改档后核心缺 0 级 | 保留次选 1 级 | 预估改档后 Lv.31 (9200分) | 结算处理：已留存并自动解锁（本轮前3保底留存）
+========================================================================
+[2026-12-26 10:30:00] 第 3 条完整纪录 (早退 1 次) | 队伍: 尘沙源初+火垂+缇莉娅 (光) | Lv.33 | 9800分 | 总抓 83 (31/26/26) | 已自动销毁
+【主秘纹】指引前路的启明星 / 波光漫游 / 星之所向
+【冲顶评估】战力指数 109.50 | 改档后核心缺 0 级 | 保留次选 3 级 | 预估改档后 Lv.34 (10040分) | 结算处理：已自动销毁（未进本轮前3水线）
+========================================================================
+[2026-12-25 09:00:00] 第 4 条完整纪录 (早退 0 次) | 队伍: 艾蕾+薇洛盛夏+多娜 (水) | Lv.32 | 9410分 | 总抓 81
+【潜能】
+  艾蕾 (31抓): 核心(海潮之核) | 激流 Lv.6
+  薇洛盛夏 (26抓): 核心(激流覆岸) | 海风低徊 Lv.6
+  多娜 (24抓): 核心(飞矢) | 箭雨 Lv.6
+【潜能改档估算】目标缺2级，已确认供体可转2级，转后仍缺0级 | 未开卡：无
+========================================================================
+"""
+    (rec_dir / "爬塔纪录日志.txt").write_text(mixed_text, encoding="utf-8")
+
+    page = RecordsPage(settings_store=None, tokens=LIGHT_TOKENS, project_root=tmp_path)
+    assert page.record_list.count() == 4
+    # Default chronological sort: newest (10:30 decomposed 9800) is first
+    assert page._filtered_records[0].score == 9800
+    assert page._filtered_records[0].settlement_action == "decomposed"
+    assert "[已销毁]" in page._filtered_records[0].title
+
+    # Legacy record without header split automatically reconstructs 31/26/24 from 【潜能】 lines!
+    legacy_entry = next(e for e in page._all_records if e.score == 9410)
+    assert legacy_entry.grab_split == "31/26/24"
+    assert "81抓(31/26/24)" in legacy_entry.title
+    assert legacy_entry.core_gap_after_edit == 0
+
+    # Enable sort_by_power_btn -> kept god-roll (114.60, ★偏好) floats to #0; decomposed moves to bottom!
+    page.sort_by_power_btn.setChecked(True)
+    qapp.processEvents()
+    assert page._filtered_records[0].score == 10120
+    assert page._filtered_records[0].grab_split == "34/26/26"
+    assert "86抓(34/26/26)" in page._filtered_records[0].title
+    assert "★偏好" in page._filtered_records[0].title
+    assert page._filtered_records[-1].settlement_action == "decomposed"
+
+    summary = page.copy_selected_summary()
+    assert "【冲顶评估】战力指数 114.60" in summary
+
+    # Fix #6: KR variant trekker with ASCII parentheses e.g. '윌로(여름) (26抓):' reconstructs all 3 grabs
+    kr_legacy = """========================================================================
+[2026-12-25 08:00:00] 第 1 条完整纪录 (早退 0 次) | 队伍: 에일레+윌로(여름)+도나 (水) | Lv.31 | 9150分 | 总抓 82
+【潜能】
+  에일레 (32抓): 核心(A) | B Lv.6
+  윌로(여름) (26抓): 核心(C) | D Lv.6
+  도나 (24抓): 核心(E) | F Lv.6
+========================================================================
+"""
+    (rec_dir / "kr_legacy.txt").write_text(kr_legacy, encoding="utf-8")
+    page.sort_by_power_btn.setChecked(False)
+    page.refresh_records()
+    kr_entry = next(e for e in page._all_records if e.score == 9150)
+    assert kr_entry.grab_split == "32/26/24"
+    assert "82抓(32/26/24)" in kr_entry.title
+
+    # Fix #7: apply_theme immediately updates foreground color of decomposed & rainbow list rows
+    page.sort_by_power_btn.setChecked(True)
+    qapp.processEvents()
+    page.apply_theme(DARK_TOKENS)
+    assert page.record_list.item(0).foreground().color().name().lower() == DARK_TOKENS.gold.lower()
+    assert page.record_list.item(page.record_list.count() - 1).foreground().color().name().lower() == DARK_TOKENS.text_muted.lower()
+    page.apply_theme(LIGHT_TOKENS)
+    assert page.record_list.item(0).foreground().color().name().lower() == LIGHT_TOKENS.gold.lower()
+    assert page.record_list.item(page.record_list.count() - 1).foreground().color().name().lower() == LIGHT_TOKENS.text_muted.lower()
+
+
+def test_launch_page_expanded_drawer_never_squashes_at_default_or_min_window(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """Expanded LaunchPage drawer rows must never vertically crush or overlap at default or minimum MainWindow size."""
+    from gui.main_window import MainWindow
+
+    store = SettingsStore(project_root=tmp_path)
+    win = MainWindow(
+        settings_store=store,
+        initial_theme="light",
+        initial_page="launch",
+        persist_theme_override=False,
+    )
+    try:
+        lp = win.launch_page
+        # Load a full 59B 6-concerto preset so notes_card & trekker_cards are maximally populated
+        lp._code_edit.setText(
+            "AAAAfQAAAKAAAABrMDAYGYBdhsAABsGGGGAAtwADRAoAA0QnAANELgADRCgAA0QFAANEDwMAAV+bLQABX6AtAAFfoi3FJUyAQAA="
+        )
+        win.show()
+        lp._drawer_toggle_btn.setChecked(True)
+        qapp.processEvents()
+
+        for theme in ("light", "dark"):
+            win.set_theme(theme)
+            for size in ((1280, 720), (1040, 640)):
+                win.resize(*size)
+                qapp.processEvents()
+
+                assert lp._drawer.isVisible() is True
+                assert lp._controller_combo.height() >= 24
+                assert lp._target_combo.height() >= 24
+                assert lp._forbidden_edit.height() >= 24
+                assert lp._harmony_override_edit.height() >= 24
+                assert 22 <= lp._keep_top_k_spin.height() <= 28
+
+                r1_bottom = max(
+                    lp._controller_combo.geometry().bottom(),
+                    lp._target_combo.geometry().bottom(),
+                )
+                r2_top = min(
+                    lp._sw_650.geometry().top(),
+                    lp._forbidden_edit.geometry().top(),
+                    lp._harmony_override_edit.geometry().top(),
+                )
+                r2_bottom = max(
+                    lp._sw_650.geometry().bottom(),
+                    lp._forbidden_edit.geometry().bottom(),
+                    lp._harmony_override_edit.geometry().bottom(),
+                )
+                r3_top = min(
+                    lp._sw_auto_decompose.geometry().top(),
+                    lp._keep_top_k_spin.geometry().top(),
+                )
+                assert r2_top > r1_bottom, f"Row 1/2 overlap at {size} ({theme}): {r1_bottom} vs {r2_top}"
+                assert r3_top > r2_bottom, f"Row 2/3 overlap at {size} ({theme}): {r2_bottom} vs {r3_top}"
+
+                assert lp._trekker_cards[0].height() >= 140
+                assert lp._notes_card.height() >= 170
+                assert lp._guide_card.height() >= 170
+    finally:
+        win.close()
+
+
+

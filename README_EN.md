@@ -11,7 +11,7 @@ Standalone Windows desktop application for automated *Stella Sora* Ascension / S
 
 ## Quick Start (Zero Prerequisites)
 
-1. Download the latest portable archive **`SuperVita-win-x64-v2.2.2.zip`** (or latest `SuperVita-win-x64-*.zip`) from [Releases](https://github.com/Yukikumo10/StellaSoraAutoTower/releases).
+1. Download the latest portable archive **`SuperVita-win-x64-v2.3.0.zip`** (or latest `SuperVita-win-x64-*.zip`) from [Releases](https://github.com/Yukikumo10/StellaSoraAutoTower/releases).
 2. Extract the **entire archive** into a normal folder (do not copy `SuperVita.exe` out by itself).
 3. Double-click **`SuperVita.exe`**.
 4. Configure your run on the **Launch** (`出征台`) page:
@@ -28,10 +28,10 @@ Standalone Windows desktop application for automated *Stella Sora* Ascension / S
 ## Highlights
 
 ### Three-Page Desktop Workbench
-- **Launch (`出征台`)**: Live ShareCode decoding (team roles, Main Discs, and concerto note requirements), 3-tier manual concerto priority override (`Default` / `★ Boost` / `↓ Lv.1-Only`, persisted per preset), built-in preset marking rules guide, saved preset strip, 16:9 window check, run count and abort toggles, one-click start/resume.
+- **Launch (`出征台`)**: Live ShareCode decoding (team roles, Main Discs, and concerto note requirements), 3-tier manual concerto priority override (`Default` / `★ Boost` / `↓ Lv.1-Only`, persisted per preset), opt-in settlement record triage toggles (sliding Top-K auto-decompose, session `#1` auto-favorite, ordinary kept auto-unlock—all OFF by default with strict anti-false-delete safety checks), built-in preset marking rules guide, saved preset strip, 16:9 window check, run count and abort toggles, one-click start/resume.
 - **Live Monitor (`实时监控`)**: Real-time floor progress, coins, owned potentials, note counts, and structured run logs.
 - **Records & Updates (`纪录与更新`)**:
-  - Searchable run log viewer with Rainbow-only filter and non-destructive UI clear (underlying `logs/auto_tower_ex/爬塔纪录日志.txt` stays intact);
+  - Searchable run log viewer with **post-edit power ranking**, 3-trekker grab split fingerprints (e.g. `86抓(34/26/26)`), settlement disposition tags, Rainbow-only filter, and non-destructive UI clear (underlying `logs/auto_tower_ex/爬塔纪录日志.txt` stays intact);
   - **One-Click 5-Language Catalog Sync**: Pulls newly released trekkers, potentials, and discs directly from `Hiro420/StellaSoraData`;
   - **Delta Auto-Updater**: `< 1 MB` incremental updates with full SHA-256 verification and automatic rollback while preserving `user_data/` and `logs/`;
   - Light/dark themes and optional translucent background wallpaper.

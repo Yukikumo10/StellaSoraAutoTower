@@ -437,8 +437,8 @@ class TrekkerCard(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(16, 18, 16, 14)
-        outer.setSpacing(8)
+        outer.setContentsMargins(16, 15, 16, 12)
+        outer.setSpacing(6)
 
         # Header row: Name · Role · Element  +  N 核 pill
         hdr = QHBoxLayout()
@@ -800,17 +800,33 @@ class LaunchPage(QWidget):
         self.refresh_checkpoint_badge()
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(24, 6, 24, 20)
-        root.setSpacing(14)
+        page_outer = QVBoxLayout(self)
+        page_outer.setContentsMargins(0, 0, 0, 0)
+        page_outer.setSpacing(0)
+
+        self._page_scroll = QScrollArea(self)
+        self._page_scroll.setWidgetResizable(True)
+        self._page_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._page_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        page_outer.addWidget(self._page_scroll)
+
+        viewport = QWidget()
+        viewport.setObjectName("TransparentContainer")
+        self._page_scroll.setWidget(viewport)
+
+        root = QVBoxLayout(viewport)
+        root.setContentsMargins(24, 6, 24, 14)
+        root.setSpacing(12)
 
         # ==================== 1. Top Action Bar Card ====================
-        action_card = QFrame(self)
+        action_card = QFrame(viewport)
         action_card.setObjectName("Card")
+        action_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._action_card = action_card
         self._shadow_cards.append(action_card)
         ac_lay = QVBoxLayout(action_card)
-        ac_lay.setContentsMargins(16, 14, 16, 10)
-        ac_lay.setSpacing(10)
+        ac_lay.setContentsMargins(16, 12, 16, 10)
+        ac_lay.setSpacing(8)
 
         # Row 1: ShareCode pill + Region + Party + Primary CTA + Resume CTA
         row1 = QHBoxLayout()
@@ -956,46 +972,55 @@ class LaunchPage(QWidget):
         # Row 3: Collapsible Window Connection & Strategy Drawer (hidden by default)
         self._drawer = QFrame(action_card)
         self._drawer.setObjectName("CardAlt")
+        self._drawer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._drawer.setVisible(False)
         dr_lay = QVBoxLayout(self._drawer)
-        dr_lay.setContentsMargins(12, 10, 12, 10)
-        dr_lay.setSpacing(8)
+        dr_lay.setContentsMargins(12, 8, 12, 8)
+        dr_lay.setSpacing(6)
 
         dr_row1 = QHBoxLayout()
-        dr_row1.setSpacing(10)
+        dr_row1.setSpacing(8)
 
         ctrl_lbl = QLabel("连接模式", self._drawer)
         ctrl_lbl.setObjectName("SmallMutedLabel")
-        dr_row1.addWidget(ctrl_lbl)
+        dr_row1.addWidget(ctrl_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._controller_combo = QComboBox(self._drawer)
+        self._controller_combo.setObjectName("CompactCombo")
         self._controller_combo.setFixedWidth(122)
+        self._controller_combo.setFixedHeight(28)
         for ckey, clabel in CONTROLLER_OPTIONS:
             self._controller_combo.addItem(clabel, ckey)
         self._controller_combo.currentIndexChanged.connect(self._on_controller_changed)
-        dr_row1.addWidget(self._controller_combo)
+        dr_row1.addWidget(self._controller_combo, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        dr_row1.addSpacing(4)
 
         target_lbl = QLabel("目标窗口 / 设备", self._drawer)
         target_lbl.setObjectName("SmallMutedLabel")
-        dr_row1.addWidget(target_lbl)
+        dr_row1.addWidget(target_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._target_combo = QComboBox(self._drawer)
+        self._target_combo.setObjectName("CompactCombo")
         self._target_combo.setEditable(True)
         self._target_combo.setMinimumWidth(190)
+        self._target_combo.setFixedHeight(28)
         self._target_combo.currentTextChanged.connect(self._on_target_changed)
-        dr_row1.addWidget(self._target_combo, 1)
+        dr_row1.addWidget(self._target_combo, 1, Qt.AlignmentFlag.AlignVCenter)
 
         dr_lay.addLayout(dr_row1)
 
         dr_row2 = QHBoxLayout()
-        dr_row2.setSpacing(14)
+        dr_row2.setSpacing(8)
 
         self._sw_650 = _create_toggle_switch(True, self._drawer)
         self._connect_toggle(self._sw_650, self._on_650_toggled)
         lbl_650 = QLabel("650 赌空秒退", self._drawer)
         lbl_650.setObjectName("MutedLabel")
-        dr_row2.addWidget(self._sw_650)
-        dr_row2.addWidget(lbl_650)
+        dr_row2.addWidget(self._sw_650, 0, Qt.AlignmentFlag.AlignVCenter)
+        dr_row2.addWidget(lbl_650, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        dr_row2.addSpacing(6)
 
         self._sw_12f = _create_toggle_switch(True, self._drawer)
         self._connect_toggle(self._sw_12f, self._on_12f_toggled)
@@ -1003,17 +1028,23 @@ class LaunchPage(QWidget):
         lbl_12f = QLabel("12F 体检早退", self._drawer)
         lbl_12f.setObjectName("MutedLabel")
         lbl_12f.setToolTip("12 层商店按核心进度、改档缺口与星币综合评估，进度过低时提前重开")
-        dr_row2.addWidget(self._sw_12f)
-        dr_row2.addWidget(lbl_12f)
+        dr_row2.addWidget(self._sw_12f, 0, Qt.AlignmentFlag.AlignVCenter)
+        dr_row2.addWidget(lbl_12f, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        dr_row2.addSpacing(6)
 
         forb_lbl = QLabel("禁用潜能", self._drawer)
         forb_lbl.setObjectName("SmallMutedLabel")
-        dr_row2.addWidget(forb_lbl)
+        dr_row2.addWidget(forb_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._forbidden_edit = QLineEdit(self._drawer)
+        self._forbidden_edit.setObjectName("CompactDrawerInput")
+        self._forbidden_edit.setFixedHeight(28)
         self._forbidden_edit.setPlaceholderText("逗号分隔，如：拼刃横扫")
         self._forbidden_edit.textChanged.connect(self._on_code_or_options_changed)
-        dr_row2.addWidget(self._forbidden_edit, 1)
+        dr_row2.addWidget(self._forbidden_edit, 1, Qt.AlignmentFlag.AlignVCenter)
+
+        dr_row2.addSpacing(4)
 
         harm_lbl = QLabel("协奏调权", self._drawer)
         harm_lbl.setObjectName("SmallMutedLabel")
@@ -1023,15 +1054,96 @@ class LaunchPage(QWidget):
             "• -名称：↓ 只开 1 级（切除独享边缘音符，保留共享主音符拉力，20 层改档让路）\n"
             "支持填协奏技能名或主秘纹名；59B 预设也可直接点击下方协奏标签切换。"
         )
-        dr_row2.addWidget(harm_lbl)
+        dr_row2.addWidget(harm_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._harmony_override_edit = QLineEdit(self._drawer)
+        self._harmony_override_edit.setObjectName("CompactDrawerInput")
+        self._harmony_override_edit.setFixedHeight(28)
         self._harmony_override_edit.setPlaceholderText("+提权, -只开1级（如：+红枫漫舞, -鬼魅香氛）")
         self._harmony_override_edit.setToolTip(harm_lbl.toolTip())
         self._harmony_override_edit.textChanged.connect(self._on_drawer_harmony_text_changed)
-        dr_row2.addWidget(self._harmony_override_edit, 1)
+        dr_row2.addWidget(self._harmony_override_edit, 1, Qt.AlignmentFlag.AlignVCenter)
 
         dr_lay.addLayout(dr_row2)
+
+        dr_div = QFrame(self._drawer)
+        dr_div.setObjectName("HairlineDivider")
+        dr_lay.addWidget(dr_div)
+
+        dr_row3 = QHBoxLayout()
+        dr_row3.setSpacing(8)
+
+        settle_lbl = QLabel("结算留档", self._drawer)
+        settle_lbl.setObjectName("SmallMutedLabel")
+        dr_row3.addWidget(settle_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        decomp_tip = (
+            "默认关闭。开启后：本轮前 K 把通关 100% 保底全留；\n"
+            "第 K+1 把起若改档后综合战力低于当前第 K 名，则在结算页自动解锁并销毁，防止 100 张上限爆仓。\n"
+            "内置防误删安全阀：但凡潜能追踪（含粉核完整性）或结算 OCR 有一项存疑，一律保守留存绝不销毁。"
+        )
+        self._sw_auto_decompose = _create_toggle_switch(False, self._drawer)
+        self._connect_toggle(self._sw_auto_decompose, self._on_auto_decompose_toggled)
+        self._sw_auto_decompose.setToolTip(decomp_tip)
+        lbl_decomp = QLabel("自动销毁淘汰档", self._drawer)
+        lbl_decomp.setObjectName("MutedLabel")
+        lbl_decomp.setToolTip(decomp_tip)
+        dr_row3.addWidget(self._sw_auto_decompose, 0, Qt.AlignmentFlag.AlignVCenter)
+        dr_row3.addWidget(lbl_decomp, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        dr_row3.addSpacing(4)
+
+        topk_wrap = QHBoxLayout()
+        topk_wrap.setContentsMargins(0, 0, 0, 0)
+        topk_wrap.setSpacing(5)
+        lbl_topk = QLabel("保底前", self._drawer)
+        lbl_topk.setObjectName("SmallMutedLabel")
+        lbl_topk.setToolTip("本轮滑动擂台名额（2～15）：前 K 把保底全留，后续仅淘汰进不了当前前 K 名的纪录")
+        topk_wrap.addWidget(lbl_topk, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._keep_top_k_spin = QSpinBox(self._drawer)
+        self._keep_top_k_spin.setObjectName("CompactSpinBox")
+        self._keep_top_k_spin.setRange(2, 15)
+        self._keep_top_k_spin.setValue(5)
+        self._keep_top_k_spin.setSuffix(" 名")
+        self._keep_top_k_spin.setFixedSize(68, 24)
+        self._keep_top_k_spin.setToolTip(lbl_topk.toolTip())
+        self._keep_top_k_spin.valueChanged.connect(self._on_keep_top_k_changed)
+        topk_wrap.addWidget(self._keep_top_k_spin, 0, Qt.AlignmentFlag.AlignVCenter)
+        dr_row3.addLayout(topk_wrap)
+
+        dr_row3.addSpacing(6)
+
+        fav_tip = (
+            "默认关闭。开启后：每当新通关纪录刷新本轮改档后战力第 1 名时，\n"
+            "在结算页自动点亮左下角「偏好」，回游戏仓库按偏好筛选置顶的那张即为本轮最强档。"
+        )
+        self._sw_auto_favorite = _create_toggle_switch(False, self._drawer)
+        self._connect_toggle(self._sw_auto_favorite, self._on_auto_favorite_toggled)
+        self._sw_auto_favorite.setToolTip(fav_tip)
+        lbl_fav = QLabel("破纪录自动点偏好", self._drawer)
+        lbl_fav.setObjectName("MutedLabel")
+        lbl_fav.setToolTip(fav_tip)
+        dr_row3.addWidget(self._sw_auto_favorite, 0, Qt.AlignmentFlag.AlignVCenter)
+        dr_row3.addWidget(lbl_fav, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        dr_row3.addSpacing(6)
+
+        unlock_tip = (
+            "默认关闭。开启后：留存但未刷新本轮第 1 名的普通候选档，\n"
+            "在结算保存前自动单次解除 5800+ 系统锁，方便后续在游戏仓库内一键勾选批量分解。"
+        )
+        self._sw_auto_unlock = _create_toggle_switch(False, self._drawer)
+        self._connect_toggle(self._sw_auto_unlock, self._on_auto_unlock_toggled)
+        self._sw_auto_unlock.setToolTip(unlock_tip)
+        lbl_unlock = QLabel("普通留存档自动解锁", self._drawer)
+        lbl_unlock.setObjectName("MutedLabel")
+        lbl_unlock.setToolTip(unlock_tip)
+        dr_row3.addWidget(self._sw_auto_unlock, 0, Qt.AlignmentFlag.AlignVCenter)
+        dr_row3.addWidget(lbl_unlock, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        dr_row3.addStretch(1)
+        dr_lay.addLayout(dr_row3)
         ac_lay.addWidget(self._drawer)
 
         root.addWidget(action_card)
@@ -1041,7 +1153,7 @@ class LaunchPage(QWidget):
         trekker_row.setSpacing(14)
         self._trekker_cards: list[TrekkerCard] = []
         for _ in range(3):
-            card = TrekkerCard(self._tokens, self)
+            card = TrekkerCard(self._tokens, viewport)
             trekker_row.addWidget(card, 1)
             self._trekker_cards.append(card)
         root.addLayout(trekker_row, 5)
@@ -1051,7 +1163,7 @@ class LaunchPage(QWidget):
         bottom_row.setSpacing(14)
 
         # Bottom Left: 6 组协奏音符目标
-        notes_card = QFrame(self)
+        notes_card = QFrame(viewport)
         notes_card.setObjectName("Card")
         self._notes_card = notes_card
         self._shadow_cards.append(notes_card)
@@ -1084,14 +1196,14 @@ class LaunchPage(QWidget):
 
         bottom_row.addWidget(notes_card, 1)
 
-        # Bottom Right: 离线模拟快览
         # Right Card: Preset Marking Rules Guide ("预设标法说明")
-        guide_card = QFrame(self)
+        guide_card = QFrame(viewport)
         guide_card.setObjectName("Card")
+        self._guide_card = guide_card
         self._shadow_cards.append(guide_card)
         gc_lay = QVBoxLayout(guide_card)
-        gc_lay.setContentsMargins(18, 15, 18, 15)
-        gc_lay.setSpacing(10)
+        gc_lay.setContentsMargins(18, 13, 18, 12)
+        gc_lay.setSpacing(8)
 
         gc_hdr = QHBoxLayout()
         self._guide_title_lbl = QLabel("预设标法说明", guide_card)
@@ -1111,7 +1223,7 @@ class LaunchPage(QWidget):
         )
         rules_box = QVBoxLayout()
         rules_box.setContentsMargins(0, 2, 0, 2)
-        rules_box.setSpacing(8)
+        rules_box.setSpacing(6)
         for tag_text, badge_obj, desc_text in rules_spec:
             row_w = QWidget(guide_card)
             row_w.setObjectName("TransparentContainer")
@@ -1165,6 +1277,7 @@ class LaunchPage(QWidget):
         self._controller_combo.blockSignals(True)
         self._target_combo.blockSignals(True)
         self._loop_spin.blockSignals(True)
+        self._keep_top_k_spin.blockSignals(True)
         self._forbidden_edit.blockSignals(True)
         self._harmony_override_edit.blockSignals(True)
         try:
@@ -1181,10 +1294,14 @@ class LaunchPage(QWidget):
             else:
                 self._target_combo.setCurrentText("自动匹配游戏窗口")
             self._loop_spin.setValue(int(self._store.get("loop_count", 1)))
+            self._keep_top_k_spin.setValue(int(self._store.get("keep_top_k", 5)))
             self._forbidden_edit.setText(self._store.forbidden_list)
             self._harmony_override_edit.setText(format_harmony_overrides(self._store.harmony_overrides))
             self._set_toggle_checked(self._sw_650, bool(self._store.get("enable_650_abort", True)))
             self._set_toggle_checked(self._sw_12f, bool(self._store.get("enable_12f_abort", True)))
+            self._set_toggle_checked(self._sw_auto_decompose, bool(self._store.get("enable_auto_decompose", False)))
+            self._set_toggle_checked(self._sw_auto_favorite, bool(self._store.get("enable_auto_favorite", False)))
+            self._set_toggle_checked(self._sw_auto_unlock, bool(self._store.get("enable_auto_unlock_ordinary", False)))
         finally:
             self._code_edit.blockSignals(False)
             self._region_combo.blockSignals(False)
@@ -1192,6 +1309,7 @@ class LaunchPage(QWidget):
             self._controller_combo.blockSignals(False)
             self._target_combo.blockSignals(False)
             self._loop_spin.blockSignals(False)
+            self._keep_top_k_spin.blockSignals(False)
             self._forbidden_edit.blockSignals(False)
             self._harmony_override_edit.blockSignals(False)
 
@@ -2281,6 +2399,18 @@ class LaunchPage(QWidget):
     def _on_12f_toggled(self, checked: bool) -> None:
         self._store.set("enable_12f_abort", bool(checked), auto_save=True)
 
+    def _on_auto_decompose_toggled(self, checked: bool) -> None:
+        self._store.set("enable_auto_decompose", bool(checked), auto_save=True)
+
+    def _on_keep_top_k_changed(self, val: int) -> None:
+        self._store.set("keep_top_k", int(val), auto_save=True)
+
+    def _on_auto_favorite_toggled(self, checked: bool) -> None:
+        self._store.set("enable_auto_favorite", bool(checked), auto_save=True)
+
+    def _on_auto_unlock_toggled(self, checked: bool) -> None:
+        self._store.set("enable_auto_unlock_ordinary", bool(checked), auto_save=True)
+
     def _on_drawer_toggled(self, expanded: bool) -> None:
         self._drawer.setVisible(expanded)
         self._drawer_toggle_btn.setText("收起设置 ▴" if expanded else "连接与策略 ▾")
@@ -2301,7 +2431,13 @@ class LaunchPage(QWidget):
             apply_card_shadow(card, tokens, subtle=True)
         for tcard in self._trekker_cards:
             tcard.apply_theme(tokens)
-        for sw in (self._sw_650, self._sw_12f):
+        for sw in (
+            self._sw_650,
+            self._sw_12f,
+            self._sw_auto_decompose,
+            self._sw_auto_favorite,
+            self._sw_auto_unlock,
+        ):
             if hasattr(sw, "apply_theme"):
                 sw.apply_theme(tokens)  # type: ignore[attr-defined]
         if self._team is not None:

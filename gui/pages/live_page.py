@@ -573,8 +573,10 @@ class LivePage(QWidget):
             self._kpi_12f_badge.setToolTip("")
 
         counters = snap.get("counters") or {}
+        decomp_cnt = int(counters.get("decomposed_runs", 0) or 0)
+        decomp_tail = f" · 销毁 {decomp_cnt}" if decomp_cnt > 0 else ""
         self._kpi_gate_sub.setText(
-            f"本次：完成 {int(counters.get('completed_runs', 0))} · 早退 {int(counters.get('aborted_runs', 0))}"
+            f"本次：完成 {int(counters.get('completed_runs', 0))}{decomp_tail} · 早退 {int(counters.get('aborted_runs', 0))}"
         )
 
         # KPI 3: Core Progress & +3 Quota

@@ -302,6 +302,7 @@ class StateBridge:
         counters: dict[str, Any] = {
             "completed_runs": 0,
             "aborted_runs": 0,
+            "decomposed_runs": 0,
             "opened_target_runs": 0,
             "graduated_runs": 0,
         }
@@ -472,6 +473,7 @@ class StateBridge:
                 counters = {
                     "completed_runs": int(getattr(u650, "completed_runs", 0) or 0),
                     "aborted_runs": int(getattr(u650, "aborted_runs", 0) or 0),
+                    "decomposed_runs": int(getattr(u650, "decomposed_runs", 0) or 0),
                     "opened_target_runs": int(getattr(u650, "opened_target_runs", 0) or 0),
                     "graduated_runs": int(getattr(u650, "graduated_runs", 0) or 0),
                 }

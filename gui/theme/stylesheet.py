@@ -605,6 +605,14 @@ QLineEdit#CompactSearchInput {{
     font-size: 12px;
 }}
 
+QLineEdit#CompactDrawerInput {{
+    border-radius: 8px;
+    padding: 2px 9px;
+    font-size: 12px;
+    min-height: 20px;
+    max-height: 28px;
+}}
+
 QComboBox {{
     background-color: {input_bg};
     color: {t.text};
@@ -614,6 +622,15 @@ QComboBox {{
     font-size: 13px;
     font-weight: 500;
     min-height: 22px;
+}}
+
+QComboBox#CompactCombo {{
+    border-radius: 8px;
+    padding: 2px 18px 2px 9px;
+    font-size: 12px;
+    font-weight: 500;
+    min-height: 20px;
+    max-height: 28px;
 }}
 
 QComboBox:hover {{
@@ -699,6 +716,29 @@ QSpinBox::up-arrow {{
 
 QSpinBox::down-arrow {{
     {spin_down_rule}
+}}
+
+QSpinBox#CompactSpinBox {{
+    border-radius: 7px;
+    padding: 0px 2px 0px 7px;
+    font-size: 12px;
+    font-weight: 500;
+    min-height: 22px;
+    max-height: 24px;
+}}
+
+QSpinBox#CompactSpinBox::up-button {{
+    width: 18px;
+    border-top-right-radius: 6px;
+    margin-top: 1px;
+    margin-right: 1px;
+}}
+
+QSpinBox#CompactSpinBox::down-button {{
+    width: 18px;
+    border-bottom-right-radius: 6px;
+    margin-bottom: 1px;
+    margin-right: 1px;
 }}
 
 QPlainTextEdit#LogViewer, QTextBrowser#LogViewer {{

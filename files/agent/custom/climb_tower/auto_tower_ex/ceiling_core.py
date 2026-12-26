@@ -3025,3 +3025,410 @@ def build_screen_offers(
         )
     return offers
 
+
+def evaluate_completed_record_quality(
+    *,
+    decoded_preset: dict[str, Any],
+    forbidden_names: set[str] | frozenset[str],
+    harmonies_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]],
+    harmony_weights: list[int] | tuple[int, ...],
+    base_harmony_weights: list[int] | tuple[int, ...] | None = None,
+    master_note: str = "",
+    core_note_ids: list[str] | tuple[str, ...] = (),
+    core_note_freq: dict[str, int] | None = None,
+    owned_potentials: list[Any] | tuple[Any, ...] | Any = (),
+    note_counts: dict[str, int] | None = None,
+    panel_score: int | None = None,
+    rec_level: int = -1,
+    potentials_reliable: bool = True,
+    resumed_without_checkpoint: bool = False,
+    settlement_notes_read: bool = False,
+    settlement_notes_complete: bool | None = None,
+    donor_inventory_reliable: bool = True,
+) -> dict[str, Any]:
+    """Evaluate a completed F20 record's universal post-edit %DPS utility and culling reliability.
+
+    Uses zero character-specific hardcoding: simulates optimal 5-pt potential transfer
+    (``臻藏之酿``) + exact 15-note DP transfer (``万籁之音``) + ``StarTowerBuildRank``
+    white-ATK cliffs + 3-tier concerto weights onto one continuous ``post_edit_utility`` scale.
+    """
+    try:
+        from custom.climb_tower.climb_tower_potential.handler_json import AssistantPriorityHandler
+
+        match_pot_name = AssistantPriorityHandler._match_potential_name
+    except Exception:
+        match_pot_name = lambda a, b: a == b
+
+    forb_set = {str(x).strip() for x in (forbidden_names or ()) if str(x).strip()}
+    notes = {
+        str(k): min(NOTE_COUNT_LIMIT, max(0, int(v)))
+        for k, v in (note_counts or {}).items()
+        if v is not None and int(v) >= 0
+    }
+    raw_trekkers = list(decoded_preset.get("trekkers") or [])
+    trekker_names = [str(t.get("name") or "") for t in raw_trekkers]
+    trekker_set = set(trekker_names)
+    normals_by_tk = {str(t.get("name") or ""): tuple(t.get("all_normals") or ()) for t in raw_trekkers}
+    pinks_by_tk = {str(t.get("name") or ""): tuple(t.get("pink_cores") or ()) for t in raw_trekkers}
+    normals_set_by_tk = {tn: set(vals) for tn, vals in normals_by_tk.items()}
+    pinks_set_by_tk = {tn: set(vals) for tn, vals in pinks_by_tk.items()}
+
+    owned_pinks_by_role: dict[str, set[str]] = {tn: set() for tn in trekker_names}
+    owned_levels: dict[tuple[str, str], int] = {}
+    unassigned_grabs = 0
+    unassigned_pink_cnt = 0
+    all_assigned = True
+    raw_pot_list = list(owned_potentials or ())
+
+    for p in raw_pot_list:
+        raw_name = str(getattr(p, "name", "") or "").strip()
+        lv = int(getattr(p, "level", 0) or 0)
+        is_pink = bool(getattr(p, "core", False))
+        if not raw_name or lv <= 0:
+            continue
+        tk_obj = getattr(p, "trekker", None)
+        tk_name = str(getattr(tk_obj, "name", "") or "").strip() if tk_obj is not None else ""
+
+        pool_set_map = pinks_set_by_tk if is_pink else normals_set_by_tk
+        pool_seq_map = pinks_by_tk if is_pink else normals_by_tk
+        resolved_role = ""
+        canon_name = ""
+
+        # 1) Exact match on hinted trekker, else unique exact match across all 3 trekkers
+        if tk_name in trekker_set and raw_name in pool_set_map.get(tk_name, set()):
+            resolved_role = tk_name
+            canon_name = raw_name
+        else:
+            exact_matches = [tn for tn in trekker_names if raw_name in pool_set_map.get(tn, set())]
+            if len(exact_matches) == 1:
+                resolved_role = exact_matches[0]
+                canon_name = raw_name
+            else:
+                # 2) Unique fuzzy catalog normalization (handles minor OCR drops cleanly;
+                # require >=2 non-punctuation chars so 1-char noise never falsely matches a card)
+                if len(re.sub(r"\W", "", raw_name)) >= 2:
+                    scoped_roles = [tk_name] if tk_name in trekker_set else trekker_names
+                    fuzzy_matches = [
+                        (tn, cand)
+                        for tn in scoped_roles
+                        for cand in pool_seq_map.get(tn, ())
+                        if match_pot_name(raw_name, cand)
+                    ]
+                    if not fuzzy_matches and tk_name in trekker_set:
+                        fuzzy_matches = [
+                            (tn, cand)
+                            for tn in trekker_names
+                            for cand in pool_seq_map.get(tn, ())
+                            if match_pot_name(raw_name, cand)
+                        ]
+                    if len(fuzzy_matches) == 1:
+                        resolved_role, canon_name = fuzzy_matches[0]
+
+        if resolved_role and canon_name:
+            if is_pink:
+                owned_pinks_by_role.setdefault(resolved_role, set()).add(canon_name)
+            else:
+                key = (resolved_role, canon_name)
+                owned_levels[key] = max(owned_levels.get(key, 0), min(6, lv))
+        else:
+            # Unrecognized card name or ambiguous owner -> mark unreliable so auto-cull never misclassifies it as junk
+            all_assigned = False
+            if is_pink:
+                unassigned_pink_cnt += 1
+                unassigned_grabs += 1
+            else:
+                unassigned_grabs += min(6, max(1, lv))
+
+    # Compute deduplicated per-trekker grabs & pink counts after normalization
+    per_tk_grabs_map: dict[str, int] = {tn: len(owned_pinks_by_role.get(tn, set())) for tn in trekker_names}
+    for (r_nm, _c_nm), lv_val in owned_levels.items():
+        per_tk_grabs_map[r_nm] = per_tk_grabs_map.get(r_nm, 0) + lv_val
+    total_pink_cnt = sum(len(s) for s in owned_pinks_by_role.values()) + unassigned_pink_cnt
+    per_trekker_grabs = [per_tk_grabs_map.get(tn, 0) for tn in trekker_names]
+    total_grabs = sum(per_trekker_grabs) + unassigned_grabs
+
+    ledger = CeilingLedger(
+        decoded_preset=decoded_preset,
+        forbidden_names=forb_set,
+        harmonies_spec=list(harmonies_spec or []),
+        harmony_weights=list(harmony_weights or []),
+        base_harmony_weights=list(base_harmony_weights) if base_harmony_weights is not None else None,
+        master_note=master_note,
+        core_note_ids=list(core_note_ids or ()),
+        core_note_freq=dict(core_note_freq or {}),
+        owned_levels=owned_levels,
+        pink_core_count=total_pink_cnt,
+        note_counts=notes,
+        coins=0,
+        shop_visits=4,
+        in_shop=False,
+        shop_type="final",
+        shop_refresh_remaining=0,
+        plus3_used=10,
+        plus3_reliable=True,
+        enhance_plus2_used=5,
+        enhance_streak_f=0,
+        obs_p=False,
+        obs_q=False,
+        potentials_reliable=potentials_reliable,
+        bag_notes_verified=settlement_notes_read,
+    )
+
+    missing_pink_names: list[str] = []
+    req_pink_total = 0
+    for r in ledger.roles:
+        have_pinks = owned_pinks_by_role.get(r.name, set())
+        for p_nm in r.pink_cores:
+            req_pink_total += 1
+            if p_nm not in have_pinks:
+                missing_pink_names.append(p_nm)
+    missing_pinks = len(missing_pink_names)
+
+    can_edit = (
+        (rec_level >= 21)
+        or (panel_score is not None and panel_score >= 5800)
+        or (rec_level < 0 and panel_score is None)
+    )
+
+    # Optimal 5-pt potential transfer simulation across owned regular cards (levels clamped to 1..6;
+    # preset Lv.6 core targets only receive and never cannibalize other Lv.6 core targets).
+    edited_by_role: list[dict[str, int]] = [dict(d) for d in ledger.owned_by_role]
+    edit_cards: list[list[Any]] = []  # [slot, name, cur_lv, step_val, can_receive, can_donate]
+    for r in ledger.roles:
+        for nm, cur_lv in edited_by_role[r.slot].items():
+            if cur_lv <= 0:
+                continue
+            is_forb = any(bad in nm for bad in ledger.forbidden)
+            _, kind = ledger.classify_card(r.name, nm)
+            if is_forb:
+                step_v = -0.50
+                can_recv = False
+                can_donate = True
+            elif kind == "lv6":
+                step_v = 1.34 * r.core_weights.get(nm, r.role_factor)
+                can_recv = True
+                can_donate = False
+            elif kind == "opt":
+                step_v = 0.80 * r.opt_weights.get(nm, 0.45)
+                can_recv = True
+                can_donate = True
+            elif kind == "must1":
+                step_v = 0.04
+                can_recv = False
+                can_donate = True
+            else:
+                step_v = 0.03
+                can_recv = False
+                can_donate = True
+            edit_cards.append([r.slot, nm, int(cur_lv), float(step_v), can_recv, can_donate])
+
+    pot_edit_moved = 0
+    if can_edit and edit_cards:
+        for _ in range(5):
+            recips = [c for c in edit_cards if c[4] and c[2] < 6]
+            donors = [c for c in edit_cards if c[5] and c[2] > 1]
+            if not recips or not donors:
+                break
+            best_recip = max(recips, key=lambda c: (c[3], -c[0], c[1]))
+            best_donor = min(donors, key=lambda c: (c[3], c[0], c[1]))
+            if best_recip is best_donor or best_recip[3] <= best_donor[3] + 1e-6:
+                break
+            best_donor[2] -= 1
+            best_recip[2] += 1
+            pot_edit_moved += 1
+        for slot_i, nm, final_lv, _, _, _ in edit_cards:
+            edited_by_role[slot_i][nm] = int(final_lv)
+
+    unopened_lv6_names: list[str] = []
+    unopened_must1_names: list[str] = []
+    post_edit_core_gap = 0
+    retained_opt_levels = 0
+    core_delta = 0.0
+    opt_delta = 0.0
+
+    for r in ledger.roles:
+        ed_r = edited_by_role[r.slot]
+        for nm in r.lv6_cores:
+            w = r.core_weights.get(nm, r.role_factor)
+            lv = ed_r.get(nm, 0)
+            if lv <= 0:
+                unopened_lv6_names.append(nm)
+                post_edit_core_gap += 6
+                core_delta -= (2.40 + 6.0 * 1.34) * w
+            elif lv < 6:
+                gap = 6 - lv
+                post_edit_core_gap += gap
+                core_delta -= float(gap) * (1.34 * w)
+        for nm in r.lv1_must:
+            w = r.core_weights.get(nm, r.role_factor)
+            lv = ed_r.get(nm, 0)
+            if lv <= 0:
+                unopened_must1_names.append(nm)
+                post_edit_core_gap += 1
+                core_delta -= 4.20 * w
+
+        lv6_set = set(r.lv6_cores)
+        must_set = set(r.lv1_must)
+        for nm, lv in ed_r.items():
+            if lv <= 0:
+                continue
+            if any(bad in nm for bad in ledger.forbidden):
+                opt_delta -= 12.0 + float(lv) * 0.50
+            elif nm in lv6_set or nm in must_set:
+                continue
+            elif nm in r.optionals:
+                retained_opt_levels += lv
+                ow = r.opt_weights.get(nm, 0.45)
+                opt_delta += 0.45 * ow + float(lv) * 0.80 * ow
+            else:
+                opt_delta += float(lv) * 0.03
+
+    raw_reg_lvs = sum(sum(d.values()) for d in ledger.owned_by_role)
+    base_score_no_h = (
+        sum(min(NOTE_COUNT_LIMIT, max(0, v)) for v in notes.values()) * 15
+        + raw_reg_lvs * 60
+        + max(6, total_pink_cnt) * 180
+    )
+    raw_h_pairs = (
+        _compute_harmonies_from_notes(notes, ledger.harmonies_spec)
+        if (notes and ledger.harmonies_spec)
+        else []
+    )
+    raw_h_levels = tuple(int(lv) for _, lv in raw_h_pairs)
+    raw_h_sum = sum(raw_h_levels)
+    calc_raw_score = base_score_no_h + raw_h_sum * 120
+
+    # Validate panel_score against official rec_level score bounds AND exact live BuildScore checksum
+    panel_score_valid = True
+    if panel_score is not None:
+        ps_i = int(panel_score)
+        if 1 <= rec_level <= len(BUILD_RANK_TABLE):
+            lo_b = BUILD_RANK_TABLE[rec_level - 1][1]
+            hi_b = (BUILD_RANK_TABLE[rec_level][1] - 1) if rec_level < len(BUILD_RANK_TABLE) else None
+            if ps_i < lo_b or (hi_b is not None and ps_i > hi_b):
+                panel_score_valid = False
+        if (
+            panel_score_valid
+            and settlement_notes_complete is True
+            and ledger.harmonies_spec
+            and all_assigned
+            and missing_pinks == 0
+            and abs(ps_i - calc_raw_score) >= 60
+        ):
+            panel_score_valid = False
+
+    dp_base_score_no_h = (
+        max(0, int(panel_score) - raw_h_sum * 120)
+        if (panel_score is not None and panel_score > 0 and panel_score_valid and settlement_notes_read)
+        else base_score_no_h
+    )
+
+    edited_notes = dict(notes)
+    if can_edit and ledger.harmonies_spec and notes:
+        note_plan, _, edited_h_levels = EconomyEngine.plan_ceiling_note_edit(
+            notes,
+            ledger.harmonies_spec,
+            ledger.harmony_weights,
+            base_score_no_h=dp_base_score_no_h,
+        )
+        for mk, delta in note_plan.changes.items():
+            edited_notes[mk] = max(0, min(NOTE_COUNT_LIMIT, edited_notes.get(mk, 0) + int(delta)))
+    else:
+        note_plan = HarmonyPlan(raw_h_sum, 0, {})
+        edited_h_levels = raw_h_levels
+
+    edited_h_sum = sum(edited_h_levels)
+    h_util = (
+        EconomyEngine.harmony_utility(edited_h_levels, ledger.harmony_weights)
+        if ledger.harmonies_spec
+        else 6.0
+    )
+    harm_delta = h_util - 6.0
+
+    calc_ed_score = base_score_no_h + edited_h_sum * 120
+    if panel_score is not None and panel_score > 0 and panel_score_valid:
+        h_delta_pts = (
+            (edited_h_sum - raw_h_sum) * 120
+            if (can_edit and settlement_notes_read and ledger.harmonies_spec)
+            else 0
+        )
+        edited_score = max(0, int(panel_score) + h_delta_pts)
+    elif notes and settlement_notes_read:
+        edited_score = int(calc_ed_score)
+    elif 1 <= rec_level <= len(BUILD_RANK_TABLE):
+        edited_score = int(BUILD_RANK_TABLE[rec_level - 1][1])
+    else:
+        edited_score = 0
+
+    idx_rank = bisect_right(_RANK_MIN_SCORES, edited_score) - 1
+    rank_row = BUILD_RANK_TABLE[idx_rank if idx_rank >= 0 else 0]
+    edited_rank_lv = int(rank_row[0])
+    atk_ed = float(rank_row[2])
+    white_dps_delta = (
+        ((atk_ed - 3136.0) / (16500.0 + 3136.0)) * 100.0
+        + max(0.0, float(edited_score) - 9000.0) * 0.00015
+    )
+
+    eff_core_notes = ledger.core_note_ids or ((ledger.master_note,) if ledger.master_note else ())
+    core_note_sum = sum(edited_notes.get(m, 0) for m in eff_core_notes)
+    note_delta = (float(core_note_sum) - 160.0) * 0.012 if eff_core_notes else 0.0
+    pink_delta = -50.0 * float(missing_pinks) + (
+        min(0.0, (float(total_pink_cnt) - 6.0) * 3.0) if req_pink_total == 0 else 0.0
+    )
+    post_edit_utility = round(
+        100.0 + pink_delta + core_delta + opt_delta + harm_delta + white_dps_delta + note_delta,
+        2,
+    )
+
+    # Anti-false-delete reliability guard: EVERY tracking, disc, note & score check must hold.
+    # - Tower 8 has 6 deterministic CORE nodes and only 4 pink cores (2 branches) per trekker,
+    #   so missing a required preset pink core at F20 settlement indicates an OCR / state-tracking drop.
+    # - Empty harmonies_spec means disc discovery failed on a discless ShareCode -> cannot evaluate concertos.
+    # - settlement_notes_complete=False means at least one note slot (incl. junk donors) failed OCR on the bar.
+    score_or_lv_valid = panel_score_valid and (
+        (rec_level > 0) or (panel_score is not None and panel_score >= 1000)
+    )
+    bar_core_notes = [
+        mid
+        for mid in ledger.core_note_ids
+        if mid == ledger.master_note or mid not in ELEMENT_MELODIES
+    ]
+    notes_valid = bool(
+        ledger.harmonies_spec
+        and settlement_notes_read
+        and (settlement_notes_complete is not False)
+        and all(mid in notes for mid in bar_core_notes)
+    )
+    reliable_for_cull = bool(
+        potentials_reliable
+        and not resumed_without_checkpoint
+        and donor_inventory_reliable
+        and bool(owned_levels)
+        and all_assigned
+        and missing_pinks == 0
+        and score_or_lv_valid
+        and notes_valid
+    )
+
+    return {
+        "reliable_for_cull": reliable_for_cull,
+        "can_edit": can_edit,
+        "missing_pinks": missing_pinks,
+        "missing_pink_names": tuple(missing_pink_names),
+        "unopened_lv6_names": tuple(unopened_lv6_names),
+        "unopened_must1_names": tuple(unopened_must1_names),
+        "unopened_mandatory_cnt": len(unopened_lv6_names) + len(unopened_must1_names),
+        "post_edit_core_gap": post_edit_core_gap,
+        "pot_edit_moved": pot_edit_moved,
+        "retained_opt_levels": retained_opt_levels,
+        "raw_harmony_levels": raw_h_levels,
+        "edited_harmony_levels": edited_h_levels,
+        "note_edit_moved": note_plan.moved,
+        "edited_score": edited_score,
+        "edited_rank_lv": edited_rank_lv,
+        "post_edit_utility": post_edit_utility,
+        "per_trekker_grabs": per_trekker_grabs,
+        "total_grabs": total_grabs,
+    }
+
+

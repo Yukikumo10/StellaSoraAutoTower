@@ -23,9 +23,10 @@ from custom.climb_tower.climb_tower_record_scan import (
 )
 
 from . import facade_attr, get_u650_logger
+from .ceiling_core import NON_ELEMENT_MELODIES, evaluate_completed_record_quality
 from .harmony import NOTE_COUNT_LIMIT
 from .preset import ALL_MELODY_CN_NAMES, MELODY_ID_TO_CN
-from .progress import _core_progress, _donor_inventory_reliable
+from .progress import _core_progress, _donor_inventory_reliable, _normalize_owned_potentials
 from .screen import _ocr_region, capture, click_box_center
 from .state import (
     Universal650State,
@@ -35,6 +36,9 @@ from .state import (
 )
 
 logger = get_u650_logger()
+
+SETTLEMENT_READ_NODE = "星塔_记录界面_读取数值_agent"
+SETTLEMENT_SAVE_NODE = "星塔_保存记录_agent"
 
 # 官方 CN StarTowerBuildRank.json: 纪录等级 -> (最小评分, 最大评分; Lv.40 无上限)
 BUILD_RANK_SCORE_BOUNDS: dict[int, tuple[int, int | None]] = {
@@ -134,10 +138,15 @@ def _validate_and_correct_panel_score(panel_score: int | None, rec_level: int) -
 class Universal650RecordLogAction(CustomAction):
     """完整通关结算页读取评级、潜能、全部音符与 6 协奏并追加写入文字日志."""
 
+    _last_read_notes_complete: bool | None = None
+
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         image = capture(context)
         if context.tasker.stopping:
             return False
+
+        # 默认恢复「读取数值 -> 保存记录」标准链路；仅当自动销毁确认退回塔外时改跳循环节点
+        context.override_pipeline({SETTLEMENT_READ_NODE: {"next": [SETTLEMENT_SAVE_NODE]}})
 
         # 1) 兼容原生爬塔目标判断
         rec_level = RecordScanAction._read_record_level(context, image, LEVEL_NODE)
@@ -152,6 +161,7 @@ class Universal650RecordLogAction(CustomAction):
             context.override_pipeline({LOOP_NODE: {"attach": attach}})
 
         # 2) 切换结算页右侧到「秘纹技能」标签后读取全量音符与协奏
+        Universal650RecordLogAction._last_read_notes_complete = None
         tab_hits = _ocr_region(
             context,
             image,
@@ -171,13 +181,15 @@ class Universal650RecordLogAction(CustomAction):
                 context, image, rec_level=rec_level
             )
 
+        settlement_notes_complete = Universal650RecordLogAction._last_read_notes_complete
         settlement_notes_read = bool(note_counts)
         if not note_counts and Universal650State.note_counts:
             note_counts = dict(Universal650State.note_counts)
 
         Universal650State.completed_runs += 1
 
-        # 3) 按预设码的 3 旅人顺序分组输出潜能
+        # 3) 先归一化去重已持有潜能，再按预设码的 3 旅人顺序分组输出潜能
+        _normalize_owned_potentials()
         grouped: dict[str, list] = {}
         for p in State.owned_potentials:
             tn = getattr(p.trekker, "name", "") if p.trekker is not None else ""
@@ -212,10 +224,11 @@ class Universal650RecordLogAction(CustomAction):
             conc_lines.append("  (未读取到协奏技能)")
 
         can_edit = (rec_level != UNKNOWN and rec_level >= 21) or panel_score is None or panel_score >= 5800
+        donor_reliable = _donor_inventory_reliable()
         progress = _core_progress(suggest=True)
         retained = None
         targets_open = None
-        if _donor_inventory_reliable() and progress.missing >= 0:
+        if donor_reliable and progress.missing >= 0:
             required_pinks = {(t["name"], name) for t in Universal650State.decoded_preset.get("trekkers", ())
                               for name in t["pink_cores"]
                               if not any(bad in name for bad in Universal650State.forbidden_names)}
@@ -241,7 +254,11 @@ class Universal650RecordLogAction(CustomAction):
         if (
             can_edit and settlement_notes_read and len(calc_h) == len(Universal650State.harmonies_spec)
             and len(calc_h) >= 3
-            and all(mid in note_counts for mid in Universal650State.core_note_ids)
+            and all(
+                mid in note_counts
+                for mid in Universal650State.core_note_ids
+                if mid == Universal650State.master_note or mid in NON_ELEMENT_MELODIES
+            )
         ):
             cur_reg = sum(min(6, int(p.level)) for p in State.owned_potentials if not p.core and p.level > 0)
             pink_cnt = sum(1 for p in State.owned_potentials if p.core and p.level > 0)
@@ -266,6 +283,101 @@ class Universal650RecordLogAction(CustomAction):
                 f"搬运{plan.moved}/15枚 | {changes or '无需调整'}（{mode_note}）"
             )
 
+        # 4) 改档后综合战力评估 + 自选结算处理（销毁淘汰档 / 破纪录点偏好 / 普通留存档解锁）
+        quality = evaluate_completed_record_quality(
+            decoded_preset=Universal650State.decoded_preset,
+            forbidden_names=Universal650State.forbidden_names,
+            harmonies_spec=Universal650State.harmonies_spec,
+            harmony_weights=Universal650State.harmony_weights,
+            base_harmony_weights=Universal650State.base_harmony_weights,
+            master_note=Universal650State.master_note,
+            core_note_ids=Universal650State.core_note_ids,
+            core_note_freq=Universal650State.core_note_freq,
+            owned_potentials=State.owned_potentials,
+            note_counts=note_counts,
+            panel_score=panel_score,
+            rec_level=rec_level,
+            potentials_reliable=Universal650State.potentials_reliable,
+            resumed_without_checkpoint=Universal650State.resumed_without_checkpoint,
+            settlement_notes_read=settlement_notes_read,
+            settlement_notes_complete=settlement_notes_complete,
+            donor_inventory_reliable=donor_reliable,
+        )
+        decision = Universal650State.decide_settlement_action(quality)
+        settlement_tag = ""
+        status_desc = f"已留存（{decision['reason']}）"
+
+        if decision["action"] == "decompose":
+            from .abort import decompose_settlement_record
+
+            logger.info(f"[通用650] 触发结算自动销毁：{decision['reason']}，开始解锁并分解纪录")
+            decomposed_ok = decompose_settlement_record(context)
+            if context.tasker.stopping:
+                return False
+            if decomposed_ok:
+                Universal650State.decomposed_runs += 1
+                settlement_tag = "decomposed"
+                status_desc = f"已自动销毁（{decision['reason']}）"
+                if RecordScanAction._is_options_active(context, LOOP_NODE):
+                    loop_att = dict((context.get_node_data(LOOP_NODE) or {}).get("attach", {}))
+                    loop_att["record_level"] = 0
+                    loop_att["potential_count"] = 0
+                    context.override_pipeline({LOOP_NODE: {"attach": loop_att}})
+                context.override_pipeline({SETTLEMENT_READ_NODE: {"next": [LOOP_NODE]}})
+            else:
+                check_img = capture(context)
+                save_still_hit = context.run_recognition(SETTLEMENT_SAVE_NODE, check_img)
+                if save_still_hit and save_still_hit.hit:
+                    logger.warning("[通用650] 结算页自动销毁未完成且仍停留在保存界面，安全回退为正常保存纪录")
+                    Universal650State.commit_kept_settlement(quality)
+                    status_desc = f"销毁未成功已回退留存（{decision['reason']}）"
+                else:
+                    logger.warning("[通用650] 结算页已离开保存界面，按已销毁处理并交由循环节点接管后续界面")
+                    Universal650State.decomposed_runs += 1
+                    settlement_tag = "decomposed"
+                    status_desc = f"已自动销毁（{decision['reason']}）"
+                    if RecordScanAction._is_options_active(context, LOOP_NODE):
+                        loop_att = dict((context.get_node_data(LOOP_NODE) or {}).get("attach", {}))
+                        loop_att["record_level"] = 0
+                        loop_att["potential_count"] = 0
+                        context.override_pipeline({LOOP_NODE: {"attach": loop_att}})
+                    context.override_pipeline({SETTLEMENT_READ_NODE: {"next": [LOOP_NODE]}})
+        else:
+            Universal650State.commit_kept_settlement(quality)
+            if decision["should_favorite"]:
+                if self._click_settlement_favorite_once(context):
+                    settlement_tag = "favorite"
+                    status_desc = f"已留存并点亮★偏好（{decision['reason']}）"
+            elif decision["should_unlock"]:
+                if self._click_settlement_unlock_once(context):
+                    settlement_tag = "unlocked"
+                    status_desc = f"已留存并自动解锁（{decision['reason']}）"
+
+        per_tk_grabs = quality.get("per_trekker_grabs") or []
+        if quality.get("total_grabs"):
+            total_grabs = int(quality["total_grabs"])
+        grab_hdr = (
+            f"总抓 {total_grabs} ({'/'.join(str(x) for x in per_tk_grabs)})"
+            if per_tk_grabs
+            else f"总抓 {total_grabs}"
+        )
+        tag_hdr = (
+            " | ★偏好"
+            if settlement_tag == "favorite"
+            else (
+                " | 已解锁"
+                if settlement_tag == "unlocked"
+                else (" | 已自动销毁" if settlement_tag == "decomposed" else "")
+            )
+        )
+        eval_line = (
+            f"【冲顶评估】战力指数 {quality['post_edit_utility']:.2f} | "
+            f"改档后核心缺 {quality['post_edit_core_gap']} 级 | "
+            f"保留次选 {quality['retained_opt_levels']} 级 | "
+            f"预估改档后 Lv.{quality['edited_rank_lv']} ({quality['edited_score']}分) | "
+            f"结算处理：{status_desc}"
+        )
+
         ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         lv_str = f"Lv.{rec_level}" if rec_level != UNKNOWN else "Lv.?"
         score_str = f"{panel_score}分" if panel_score is not None else "分数未知"
@@ -273,7 +385,7 @@ class Universal650RecordLogAction(CustomAction):
         entry = "\n".join([
             "=" * 72,
             f"[{ts}] 第 {Universal650State.completed_runs} 条完整纪录 (早退 {Universal650State.aborted_runs} 次) | "
-            f"队伍: {'+'.join(Universal650State.trekker_order)} ({Universal650State.element}) | {lv_str} | {score_str} | 总抓 {total_grabs}",
+            f"队伍: {'+'.join(Universal650State.trekker_order)} ({Universal650State.element}) | {lv_str} | {score_str} | {grab_hdr}{tag_hdr}",
             f"【主秘纹】{discs_str}",
             "【潜能】",
             *pot_lines,
@@ -281,6 +393,7 @@ class Universal650RecordLogAction(CustomAction):
             "  " + (" | ".join(note_parts) if note_parts else "(未读取)"),
             "【协奏】",
             *conc_lines,
+            eval_line,
             f"【策略诊断】{Universal650State.plus3_summary_text()} | {Universal650State.experiment_settings_text()}",
             "=" * 72,
             "",
@@ -302,6 +415,10 @@ class Universal650RecordLogAction(CustomAction):
                 "record_level": None if rec_level == UNKNOWN else int(rec_level),
                 "panel_score": panel_score,
                 "total_grabs": total_grabs,
+                "per_trekker_grabs": list(per_tk_grabs),
+                "post_edit_utility": quality["post_edit_utility"],
+                "post_edit_core_gap": quality["post_edit_core_gap"],
+                "settlement_action": settlement_tag or "kept",
                 "targets_open": targets_open,
                 "graduation_optional_levels": retained,
                 "potentials": pot_summary,
@@ -310,6 +427,47 @@ class Universal650RecordLogAction(CustomAction):
                 "concertos_ocr": {nm: lv for nm, lv in concertos_ocr},
             },
         )
+        return True
+
+    @staticmethod
+    def _click_settlement_favorite_once(context: Context) -> bool:
+        """在结算页点击一次左下角「偏好」按钮（仅在确认仍处于保存记录页面时触发）."""
+        img = capture(context)
+        save_btn = context.run_recognition(SETTLEMENT_SAVE_NODE, img)
+        if not (save_btn and save_btn.hit):
+            return False
+        pref_hits = _ocr_region(
+            context,
+            img,
+            roi=[190, 615, 185, 75],
+            expected=_lang_ocr("favorite"),
+            threshold=0.52,
+        )
+        target_box = list(pref_hits[0].box) if pref_hits else [250, 637, 76, 32]
+        logger.info(f"[通用650] 本局刷新本轮最佳纪录(#1)，自动点亮结算页「偏好」 {target_box}")
+        click_box_center(context, target_box)
+        time.sleep(0.28)
+        return True
+
+    @staticmethod
+    def _click_settlement_unlock_once(context: Context) -> bool:
+        """在结算页单次解除 5800+ 系统自动锁（严格匹配 locked_active，绝不盲点避免把未锁档误锁）."""
+        img = capture(context)
+        save_btn = context.run_recognition(SETTLEMENT_SAVE_NODE, img)
+        if not (save_btn and save_btn.hit):
+            return False
+        locked_hits = _ocr_region(
+            context,
+            img,
+            roi=[30, 615, 190, 75],
+            expected=_lang_ocr("locked_active"),
+            threshold=0.52,
+        )
+        if not locked_hits:
+            return False
+        logger.info(f"[通用650] 普通留存档检测到系统自动锁「{locked_hits[0].text}」，单次点击解锁便于后续批量清理")
+        click_box_center(context, locked_hits[0].box)
+        time.sleep(0.28)
         return True
 
     @staticmethod
@@ -325,6 +483,7 @@ class Universal650RecordLogAction(CustomAction):
 
             norm_img = image if image.shape[:2] == (720, 1280) else normalize_image(image)
             inv = read_inventory(context, norm_img, "settlement")
+            Universal650RecordLogAction._last_read_notes_complete = bool(inv.get("complete", False))
             for k, v in (inv.get("counts") or {}).items():
                 if v is not None and 0 <= int(v) <= NOTE_COUNT_LIMIT:
                     note_counts[k] = int(v)
@@ -365,5 +524,6 @@ class Universal650RecordLogAction(CustomAction):
                 nm = (row.get("name") or f"协奏#{row.get('slot', '?')}").strip()
                 concertos_ocr.append((nm, row.get("level")))
         except Exception as exc:
+            Universal650RecordLogAction._last_read_notes_complete = False
             logger.warning(f"[通用650] 结算页音符/协奏读取异常 (将保留已读部分): {exc}")
         return note_counts, concertos_ocr, panel_score

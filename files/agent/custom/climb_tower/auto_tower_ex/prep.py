@@ -99,6 +99,13 @@ class Universal650PreparationAction(CustomAction):
         enable_telemetry_upload = bool(attach.get("enable_telemetry_upload", False))
         telemetry_endpoint = attach.get("telemetry_endpoint")
         log_path = str(attach.get("record_log_path", U650_DEFAULT_LOG_PATH) or U650_DEFAULT_LOG_PATH)
+        enable_auto_decompose = bool(attach.get("enable_auto_decompose", False))
+        try:
+            keep_top_k = max(2, min(15, int(attach.get("keep_top_k", 5))))
+        except (TypeError, ValueError):
+            keep_top_k = 5
+        enable_auto_favorite = bool(attach.get("enable_auto_favorite", False))
+        enable_auto_unlock_ordinary = bool(attach.get("enable_auto_unlock_ordinary", False))
 
         Universal650State.reset_session(
             decoded_preset=decoded,
@@ -129,6 +136,10 @@ class Universal650PreparationAction(CustomAction):
             donor_effective_cap=True,
             enable_ceiling_core=bool(attach.get("enable_ceiling_core", True)),
             harmony_overrides=attach.get("harmony_overrides"),
+            enable_auto_decompose=enable_auto_decompose,
+            keep_top_k=keep_top_k,
+            enable_auto_favorite=enable_auto_favorite,
+            enable_auto_unlock_ordinary=enable_auto_unlock_ordinary,
         )
 
         Universal650State.generated_priority_list = list(priority_list)
@@ -153,6 +164,7 @@ class Universal650PreparationAction(CustomAction):
         # 绝不能用 overrides.update(FAST_POTENTIAL_PIPELINE_OVERRIDES) 浅覆盖把 priority_list 冲掉！
         overrides: dict[str, Any] = {k: dict(v) for k, v in FAST_POTENTIAL_PIPELINE_OVERRIDES.items()}
         overrides[U650_SHOP_ABORT_NODE] = {"enabled": False}
+        overrides["星塔_记录界面_读取数值_agent"] = {"next": ["星塔_保存记录_agent"]}
         pot_node_override = dict(overrides.get("星塔_节点_选择潜能_agent") or {})
         pot_node_override["attach"] = {
             "priority_list": priority_list,

@@ -99,6 +99,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "playcover_uuid": "",
     "enable_650_abort": True,
     "enable_12f_abort": True,
+    "enable_auto_decompose": False,
+    "keep_top_k": 5,
+    "enable_auto_favorite": False,
+    "enable_auto_unlock_ordinary": False,
     "enable_telemetry": False,
     "auto_check_update": True,
     "auto_install_update": False,
@@ -220,6 +224,14 @@ class SettingsStore:
         data["optional_wallpaper_path"] = str(data.get("optional_wallpaper_path") or "").strip()
         data["enable_650_abort"] = bool(data.get("enable_650_abort", True))
         data["enable_12f_abort"] = bool(data.get("enable_12f_abort", True))
+        data["enable_auto_decompose"] = bool(data.get("enable_auto_decompose", False))
+        try:
+            top_k = int(data.get("keep_top_k", 5))
+        except (TypeError, ValueError):
+            top_k = 5
+        data["keep_top_k"] = max(2, min(15, top_k))
+        data["enable_auto_favorite"] = bool(data.get("enable_auto_favorite", False))
+        data["enable_auto_unlock_ordinary"] = bool(data.get("enable_auto_unlock_ordinary", False))
         data["enable_telemetry"] = bool(data.get("enable_telemetry", False))
         data["auto_check_update"] = bool(data.get("auto_check_update", True))
         data["auto_install_update"] = bool(data.get("auto_install_update", False))
@@ -327,6 +339,38 @@ class SettingsStore:
     @enable_telemetry.setter
     def enable_telemetry(self, value: bool) -> None:
         self.set("enable_telemetry", bool(value))
+
+    @property
+    def enable_auto_decompose(self) -> bool:
+        return bool(self._data.get("enable_auto_decompose", False))
+
+    @enable_auto_decompose.setter
+    def enable_auto_decompose(self, value: bool) -> None:
+        self.set("enable_auto_decompose", bool(value))
+
+    @property
+    def keep_top_k(self) -> int:
+        return int(self._data.get("keep_top_k", 5))
+
+    @keep_top_k.setter
+    def keep_top_k(self, value: int) -> None:
+        self.set("keep_top_k", int(value))
+
+    @property
+    def enable_auto_favorite(self) -> bool:
+        return bool(self._data.get("enable_auto_favorite", False))
+
+    @enable_auto_favorite.setter
+    def enable_auto_favorite(self, value: bool) -> None:
+        self.set("enable_auto_favorite", bool(value))
+
+    @property
+    def enable_auto_unlock_ordinary(self) -> bool:
+        return bool(self._data.get("enable_auto_unlock_ordinary", False))
+
+    @enable_auto_unlock_ordinary.setter
+    def enable_auto_unlock_ordinary(self, value: bool) -> None:
+        self.set("enable_auto_unlock_ordinary", bool(value))
 
     @property
     def auto_check_update(self) -> bool:
@@ -512,4 +556,8 @@ class SettingsStore:
             god_roll_mode=bool(self._data["god_roll_mode"]),
             forbidden_list=str(self._data["forbidden_list"]),
             harmony_overrides=dict(self._data.get("harmony_overrides") or {}),
+            enable_auto_decompose=bool(self._data.get("enable_auto_decompose", False)),
+            keep_top_k=int(self._data.get("keep_top_k", 5)),
+            enable_auto_favorite=bool(self._data.get("enable_auto_favorite", False)),
+            enable_auto_unlock_ordinary=bool(self._data.get("enable_auto_unlock_ordinary", False)),
         )

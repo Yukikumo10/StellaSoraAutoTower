@@ -210,78 +210,9 @@ class Universal650AbortAndDecomposeAction(CustomAction):
 
         # 阶段 B: 结算页高分自动解锁 + 销毁/分解纪录
         if not exited_tower:
-            trash_clicks = 0
-            for _ in range(25):
-                if context.tasker.stopping:
-                    return False
-                img = capture(context)
-
-                if self._is_outside_tower(context, img):
-                    logger.info("[通用650] 已退出并完成纪录分解，准备重开下一局")
-                    break
-
-                if self._dismiss_reward_popup(context, img):
-                    time.sleep(0.25)
-                    continue
-
-                if self._click_confirm_if_present(context, img):
-                    trash_clicks = 0
-                    time.sleep(0.35)
-                    continue
-
-                save_btn = context.run_recognition("星塔_保存记录_agent", img)
-                if save_btn and save_btn.hit:
-                    locked_hits = _ocr_region(
-                        context,
-                        img,
-                        roi=[30, 615, 190, 75],
-                        expected=_lang_ocr("locked"),
-                        threshold=0.5,
-                    )
-                    if locked_hits:
-                        logger.info(f"[通用650] 检测到高分纪录自动「{locked_hits[0].text}」，先点击解锁再销毁")
-                        click_box_center(context, locked_hits[0].box)
-                        trash_clicks = 0
-                        time.sleep(0.3)
-                        continue
-                    if trash_clicks >= 2:
-                        click_box_center(context, [60, 638, 110, 34])
-                        trash_clicks = 0
-                        time.sleep(0.3)
-                        continue
-
-                    pref_hits = _ocr_region(
-                        context,
-                        img,
-                        roi=[200, 620, 160, 70],
-                        expected=_lang_ocr("favorite"),
-                        threshold=0.55,
-                    )
-                    if pref_hits:
-                        px, py, _, _ = pref_hits[0].box
-                        trash_box = [max(400, int(px + 174)), max(620, int(py - 11)), 36, 36]
-                    else:
-                        trash_box = [432, 637, 30, 33]
-                    logger.info(f"[通用650] 点击结算页销毁纪录垃圾桶图标 {trash_box}")
-                    click_box_center(context, trash_box)
-                    trash_clicks += 1
-                    time.sleep(0.4)
-                    continue
-
-                decomp = _ocr_region(
-                    context,
-                    img,
-                    roi=[0, 500, 1020, 220],
-                    expected=_lang_ocr("decomp"),
-                    threshold=0.5,
-                )
-                if decomp:
-                    logger.info(f"[通用650] 点击分解/放弃纪录按钮: {decomp[0].text}")
-                    click_box_center(context, decomp[0].box)
-                    time.sleep(0.35)
-                    continue
-
-                time.sleep(0.25)
+            decompose_settlement_record(context, max_steps=25)
+            if context.tasker.stopping:
+                return False
 
         Universal650State.aborted_this_run = True
         Universal650State.aborted_runs += 1
@@ -378,7 +309,14 @@ class Universal650AbortAndDecomposeAction(CustomAction):
 
     @staticmethod
     def _is_outside_tower(context: Context, image) -> bool:
-        for node in ("星塔_快速战斗按钮_agent", "星塔_进入星塔按钮_agent", "星塔_星塔探索按钮_agent", "通用_主页标记"):
+        for node in (
+            "星塔_快速战斗按钮_agent",
+            "星塔_进入星塔按钮_agent",
+            "星塔_属性塔选择_agent",
+            "星塔_星塔探索按钮_agent",
+            "星塔_出发_agent",
+            "通用_主页标记",
+        ):
             res = context.run_recognition(node, image)
             if res and res.hit:
                 return True
@@ -442,6 +380,92 @@ class Universal650AbortAndDecomposeAction(CustomAction):
         if detail and detail.hit and detail.best_result:
             return list(detail.best_result.box)
         return None
+
+
+def decompose_settlement_record(context: Context, *, max_steps: int = 25) -> bool:
+    """在结算页自动解锁高分系统锁并点击垃圾桶/分解按钮销毁当前纪录，确认退回塔外后返回 ``True``。
+
+    早退分解与 20 层淘汰档自动销毁共用此流程；不修改 ``Universal650State.aborted_this_run``。
+    """
+    act_cls = Universal650AbortAndDecomposeAction
+    trash_clicks = 0
+    for _ in range(max(5, int(max_steps))):
+        if context.tasker.stopping:
+            return False
+        img = capture(context)
+
+        if act_cls._is_outside_tower(context, img):
+            logger.info("[通用650] 已退出结算页并完成纪录分解")
+            return True
+
+        if act_cls._dismiss_reward_popup(context, img):
+            time.sleep(0.25)
+            continue
+
+        if act_cls._click_confirm_if_present(context, img):
+            trash_clicks = 0
+            time.sleep(0.35)
+            continue
+
+        save_btn = context.run_recognition("星塔_保存记录_agent", img)
+        if save_btn and save_btn.hit:
+            locked_hits = _ocr_region(
+                context,
+                img,
+                roi=[30, 615, 190, 75],
+                expected=_lang_ocr("locked_active"),
+                threshold=0.5,
+            )
+            if locked_hits:
+                logger.info(f"[通用650] 检测到高分纪录自动「{locked_hits[0].text}」，先点击解锁再销毁")
+                click_box_center(context, locked_hits[0].box)
+                trash_clicks = 0
+                time.sleep(0.3)
+                continue
+            if trash_clicks >= 2:
+                click_box_center(context, [60, 638, 110, 34])
+                trash_clicks = 0
+                time.sleep(0.3)
+                continue
+
+            pref_hits = _ocr_region(
+                context,
+                img,
+                roi=[190, 615, 185, 75],
+                expected=_lang_ocr("favorite"),
+                threshold=0.55,
+            )
+            if pref_hits:
+                px, py, _, _ = pref_hits[0].box
+                trash_box = [max(400, int(px + 174)), max(620, int(py - 11)), 36, 36]
+            else:
+                trash_box = [432, 637, 30, 33]
+            logger.info(f"[通用650] 点击结算页销毁纪录垃圾桶图标 {trash_box}")
+            click_box_center(context, trash_box)
+            trash_clicks += 1
+            time.sleep(0.4)
+            continue
+
+        decomp = _ocr_region(
+            context,
+            img,
+            roi=[0, 500, 1020, 220],
+            expected=_lang_ocr("decomp"),
+            threshold=0.5,
+        )
+        if decomp:
+            logger.info(f"[通用650] 点击分解/放弃纪录按钮: {decomp[0].text}")
+            click_box_center(context, decomp[0].box)
+            time.sleep(0.35)
+            continue
+
+        time.sleep(0.25)
+
+    final_img = capture(context)
+    if act_cls._is_outside_tower(context, final_img):
+        logger.info("[通用650] 已退出结算页并完成纪录分解")
+        return True
+    return False
 
 
 @AgentServer.custom_action("u650_loop")

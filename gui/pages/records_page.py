@@ -59,7 +59,13 @@ _HEADER_LINE_RE = re.compile(
 _TEAM_RE = re.compile(r"队伍[:：]\s*(?P<team>[^|]+?)(?:\s*\((?P<elem>[^)]+)\))?\s*(?:\||$)")
 _LV_RE = re.compile(r"Lv\.?\s*(?P<lv>\d+)", re.IGNORECASE)
 _SCORE_RE = re.compile(r"(?P<score>\d{3,5})\s*分")
-_GRABS_RE = re.compile(r"总抓\s*(?P<grabs>\d+)")
+_GRABS_RE = re.compile(r"总抓\s*(?P<grabs>\d+)(?:\s*\((?P<split>\d+(?:/\d+)+)\))?")
+_TREKKER_GRAB_RE = re.compile(r"^\s*(?!【)[^\n]{1,40}?\((?P<g>\d+)抓\)\s*[:：]", re.MULTILINE)
+_POWER_RE = re.compile(r"战力指数\s*(?P<power>-?\d+(?:\.\d+)?)")
+_POST_GAP_RE = re.compile(r"(?:改档后核心缺\s*|转后仍缺)(?P<gap>\d+)\s*级")
+_UNOPENED_RE = re.compile(r"未开卡[:：]\s*(?P<unop>[^\n|]+)")
+_CONC_EDIT_RE = re.compile(r"协奏总级数\s*(?P<before>\d+)\s*[→\-]+>?\s*(?P<after>\d+)")
+_CONC_CALC_RE = re.compile(r"(?:底表核对|实测)\((?P<sum>\d+)级\)")
 _SEPARATOR_RE = re.compile(r"^\s*={20,}\s*$", re.MULTILINE)
 _MAX_SCAN_BYTES = 5 * 1024 * 1024  # 5 MiB guard per file
 
@@ -81,6 +87,10 @@ class RunRecordEntry:
     full_text: str
     source_path: str
     sort_key: float
+    grab_split: str = ""
+    power_score: float = 0.0
+    core_gap_after_edit: int | None = None
+    settlement_action: str = ""
 
 
 def _parse_record_block(block: str, source: Path, idx: int, mtime: float) -> RunRecordEntry | None:
@@ -140,12 +150,76 @@ def _parse_record_block(block: str, source: Path, idx: int, mtime: float) -> Run
             score = None
 
     grabs: int | None = None
+    grab_split = ""
     m_gr = _GRABS_RE.search(header_line) or _GRABS_RE.search(cleaned)
     if m_gr:
         try:
             grabs = int(m_gr.group("grabs"))
         except ValueError:
             grabs = None
+        grab_split = (m_gr.group("split") or "").strip()
+
+    if not grab_split:
+        tk_grabs = [m.group("g") for m in _TREKKER_GRAB_RE.finditer(cleaned)]
+        if len(tk_grabs) >= 2:
+            grab_split = "/".join(tk_grabs[:3])
+
+    core_gap_after_edit: int | None = None
+    m_gap = _POST_GAP_RE.search(cleaned)
+    if m_gap:
+        try:
+            core_gap_after_edit = int(m_gap.group("gap"))
+        except ValueError:
+            core_gap_after_edit = None
+
+    settlement_action = ""
+    if "已自动销毁" in cleaned:
+        settlement_action = "decomposed"
+    elif "★偏好" in cleaned:
+        settlement_action = "favorite"
+    elif "自动解锁" in cleaned or "| 已解锁" in header_line:
+        settlement_action = "unlocked"
+
+    power_score = 0.0
+    m_pow = _POWER_RE.search(cleaned)
+    if m_pow:
+        try:
+            power_score = round(float(m_pow.group("power")), 2)
+        except ValueError:
+            power_score = 0.0
+    else:
+        # Backwards-compatible post-edit power estimate for historical logs
+        est = 100.0
+        if core_gap_after_edit is not None:
+            est -= float(core_gap_after_edit) * 1.65
+        m_unop = _UNOPENED_RE.search(cleaned)
+        if m_unop:
+            unop_raw = m_unop.group("unop").strip()
+            if unop_raw and unop_raw != "无":
+                unop_cnt = len([x for x in re.split(r"[、,，/]+", unop_raw) if x.strip()])
+                est -= float(unop_cnt) * 6.50
+        h_before = 0
+        h_after = 0
+        m_ce = _CONC_EDIT_RE.search(cleaned)
+        if m_ce:
+            h_before = int(m_ce.group("before"))
+            h_after = int(m_ce.group("after"))
+        else:
+            m_cc = _CONC_CALC_RE.search(cleaned)
+            if m_cc:
+                h_before = h_after = int(m_cc.group("sum"))
+        if h_after > 0:
+            est += (float(h_after) - 15.0) * 0.65
+        ed_sc = (score or 0) + max(0, h_after - h_before) * 120
+        if ed_sc >= 9000:
+            est += (float(ed_sc - 9000) / 1000.0) * 0.45
+        elif ed_sc >= 7080:
+            est -= 3.05
+        elif ed_sc > 0:
+            est -= 8.30
+        if grabs is not None and core_gap_after_edit == 0:
+            est += max(0.0, float(grabs - 75)) * 0.15
+        power_score = round(est, 2)
 
     is_rainbow = bool((level is not None and level >= 31) or (score is not None and score >= 9000))
 
@@ -159,13 +233,30 @@ def _parse_record_block(block: str, source: Path, idx: int, mtime: float) -> Run
 
     lv_txt = f"Lv.{level}" if level is not None else "Lv.?"
     sc_txt = f"{score}分" if score is not None else "分数未知"
+    grab_txt = (
+        f"{grabs}抓({grab_split})"
+        if (grabs is not None and grab_split)
+        else (f"{grabs}抓" if grabs is not None else "")
+    )
+    head_metrics = " · ".join([p for p in (lv_txt, sc_txt, grab_txt) if p])
     star_prefix = "✦ " if is_rainbow else ""
-    title = f"{star_prefix}{lv_txt} · {sc_txt} | {team}"
+    act_suffix = (
+        " ★偏好"
+        if settlement_action == "favorite"
+        else (
+            " [已销毁]"
+            if settlement_action == "decomposed"
+            else (" · 已解锁" if settlement_action == "unlocked" else "")
+        )
+    )
+    title = f"{star_prefix}{head_metrics} | {team}{act_suffix}"
     meta_parts = [ts_str[:16]]
     if element:
         meta_parts.append(f"{element}队")
-    if grabs is not None:
-        meta_parts.append(f"{grabs}抓")
+    if core_gap_after_edit is not None:
+        meta_parts.append("满核" if core_gap_after_edit == 0 else f"缺{core_gap_after_edit}核")
+    if power_score > 0.0:
+        meta_parts.append(f"战力 {power_score:.1f}")
     meta_parts.append(source.name)
     summary_line = " · ".join(meta_parts)
 
@@ -183,6 +274,10 @@ def _parse_record_block(block: str, source: Path, idx: int, mtime: float) -> Run
         full_text=cleaned,
         source_path=str(source),
         sort_key=sort_key,
+        grab_split=grab_split,
+        power_score=power_score,
+        core_gap_after_edit=core_gap_after_edit,
+        settlement_action=settlement_action,
     )
 
 
@@ -620,9 +715,18 @@ class RecordsPage(QWidget):
         self.search_input.setObjectName("CompactSearchInput")
         self.search_input.setPlaceholderText("搜索角色、元素、秘纹或分数...")
         self.search_input.setClearButtonEnabled(True)
-        self.search_input.setFixedSize(210, 30)
+        self.search_input.setFixedSize(190, 30)
         self.search_input.textChanged.connect(self._apply_record_filters)
         arc_head.addWidget(self.search_input, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.sort_by_power_btn = QPushButton("按战力排", self.archive_card)
+        self.sort_by_power_btn.setToolTip("按改档后预估综合战力从高到低排序（留存档优先排在已销毁档之前）")
+        self.sort_by_power_btn.setObjectName("ChipButton")
+        self.sort_by_power_btn.setCheckable(True)
+        self.sort_by_power_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sort_by_power_btn.setFixedHeight(30)
+        self.sort_by_power_btn.toggled.connect(self._apply_record_filters)
+        arc_head.addWidget(self.sort_by_power_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.rainbow_only_btn = QPushButton("仅看彩评", self.archive_card)
         self.rainbow_only_btn.setToolTip("仅显示 Lv.31 / 9000 分以上纪录")
@@ -747,6 +851,19 @@ class RecordsPage(QWidget):
             f"  border: 1px solid {tokens.primary};"
             f"}}"
         )
+        self._refresh_record_list_colors()
+
+    def _refresh_record_list_colors(self) -> None:
+        for idx, entry in enumerate(self._filtered_records):
+            item = self.record_list.item(idx)
+            if item is None:
+                continue
+            if entry.settlement_action == "decomposed":
+                item.setForeground(QColor(self._tokens.text_muted))
+            elif entry.is_rainbow:
+                item.setForeground(QColor(self._tokens.gold))
+            else:
+                item.setForeground(QColor(self._tokens.text))
 
     def _current_version_str(self) -> str:
         mgr = self._get_update_manager(create=False)
@@ -1188,6 +1305,7 @@ class RecordsPage(QWidget):
     def _apply_record_filters(self, *_args) -> None:
         query = self.search_input.text().strip().lower()
         rainbow_only = self.rainbow_only_btn.isChecked()
+        sort_by_power = self.sort_by_power_btn.isChecked()
 
         filtered: list[RunRecordEntry] = []
         for entry in self._all_records:
@@ -1199,13 +1317,26 @@ class RecordsPage(QWidget):
                     continue
             filtered.append(entry)
 
+        if sort_by_power:
+            filtered.sort(
+                key=lambda e: (
+                    e.settlement_action != "decomposed",
+                    e.power_score,
+                    e.score or 0,
+                    e.sort_key,
+                ),
+                reverse=True,
+            )
+
         self._filtered_records = filtered
         self.record_list.blockSignals(True)
         try:
             self.record_list.clear()
             for entry in filtered:
                 item = QListWidgetItem(f"{entry.title}\n{entry.summary_line}")
-                if entry.is_rainbow:
+                if entry.settlement_action == "decomposed":
+                    item.setForeground(QColor(self._tokens.text_muted))
+                elif entry.is_rainbow:
                     item.setForeground(QColor(self._tokens.gold))
                 self.record_list.addItem(item)
         finally:
@@ -1256,7 +1387,9 @@ class RecordsPage(QWidget):
         highlights = [
             ln
             for ln in lines
-            if ln.startswith(("[", "【主秘纹】", "【毕业统计】", "【潜能改档估算】", "【音符改档估算】"))
+            if ln.startswith(
+                ("[", "【主秘纹】", "【毕业统计】", "【潜能改档估算】", "【音符改档估算】", "【冲顶评估】")
+            )
         ]
         if highlights:
             return "\n".join(highlights)

@@ -1042,3 +1042,639 @@ def test_share_code_with_concerto_note_targets_preserves_heart_marks():
     dec_syn = decode_share_code(syn_79b, lang="cn")
     assert dec_syn["trekkers"][0]["lv1_must_have"] == ["晶霜结界"]
     assert dec_syn["preset_note_targets"]["melody_of_luck"] == 30
+
+
+def test_settlement_quality_topk_arena_and_safety_valve():
+    """Verify universal post-edit quality scorer, JP locked_active safety, Top-K arena, and anti-false-delete valve."""
+    setup_standalone_paths(PROJECT_ROOT)
+    import numpy as np
+
+    from custom.climb_tower.auto_tower_ex.ceiling_core import evaluate_completed_record_quality
+    from custom.climb_tower.auto_tower_ex.preset import decode_share_code, lang_ocr
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
+    from custom.climb_tower.climb_tower_potential.context import Trekker
+    from custom.climb_tower.climb_tower_potential.state import OwnedPotential
+    from runtime.maa_engine import RunConfig, build_pipeline_override
+    from sim.data_loader import BENCHMARK_PRESETS
+
+    # 1. All 3 switches default OFF in RunConfig & propagate through build_pipeline_override
+    cfg_default = RunConfig(preset_code=str(BENCHMARK_PRESETS["balanced_444"]["code"]))
+    assert cfg_default.enable_auto_decompose is False
+    assert cfg_default.keep_top_k == 5
+    assert cfg_default.enable_auto_favorite is False
+    assert cfg_default.enable_auto_unlock_ordinary is False
+    ov_default = build_pipeline_override(cfg_default, PROJECT_ROOT)
+    att_default = ov_default["星塔_入口_agent"]["attach"]
+    assert att_default["enable_auto_decompose"] is False
+    assert att_default["keep_top_k"] == 5
+    assert att_default["enable_auto_favorite"] is False
+    assert att_default["enable_auto_unlock_ordinary"] is False
+
+    # 2. 5-language strict locked_active regex: JP matches ロック済 only, NEVER unlocked ロック
+    import re
+
+    jp_pats = lang_ocr("locked_active", "jp")
+    assert any(re.search(p, "ロック済") for p in jp_pats)
+    assert not any(re.search(p, "ロック") for p in jp_pats)
+    for lg, sample in (("cn", "已锁定"), ("tw", "已鎖定"), ("en", "Locked"), ("kr", "잠김")):
+        assert any(re.search(p, sample) for p in lang_ocr("locked_active", lg))
+
+    # 3. Evaluate completed record hierarchy on 74B 3-note-target preset (has T0, Lv.1+♥, optional, 3 discs)
+    real_74b = "AAAAfQAAAKAAAABrMDAYGYBdhsAABsGGGGAAtwADRAoAA0QnAANELgADRCgAA0QFAANEDwMAAV+bLQABX6AtAAFfoi3FJUyAQAA="
+    dec = decode_share_code(real_74b, lang="cn")
+    Universal650State.reset_session(
+        decoded_preset=dec,
+        forbidden_names=set(),
+        enable_auto_decompose=True,
+        keep_top_k=3,
+        enable_auto_favorite=True,
+        enable_auto_unlock_ordinary=True,
+    )
+
+    def _make_pots(*, core_lv: int = 6, opt_lv: int = 0, drop_pink: bool = False, drop_lv6_card: bool = False):
+        pots = []
+        for idx, t in enumerate(dec["trekkers"]):
+            tk = Trekker(index=idx, image=np.array([]), name=t["name"], is_main=(idx == 0))
+            pinks = list(t["pink_cores"])
+            if drop_pink and idx == 0 and pinks:
+                pinks = pinks[1:]
+            for p_nm in pinks:
+                pots.append(OwnedPotential(name=p_nm, level=1, recommended_level=-1, trekker=tk, rarity="core"))
+            for c_i, c_nm in enumerate(t["lv6_cores"]):
+                if drop_lv6_card and idx == 2 and c_i == 0:
+                    continue
+                pots.append(OwnedPotential(name=c_nm, level=core_lv, recommended_level=6, trekker=tk, rarity="common"))
+            for m_nm in t["lv1_must_have"]:
+                pots.append(OwnedPotential(name=m_nm, level=1, recommended_level=1, trekker=tk, rarity="common"))
+            for o_nm, o_mark in t["optionals"]:
+                if opt_lv > 0:
+                    pots.append(OwnedPotential(name=o_nm, level=opt_lv, recommended_level=o_mark, trekker=tk, rarity="common"))
+        return pots
+
+    base_notes = {m: 45 for m in Universal650State.core_note_ids}
+    base_notes["melody_of_stamina"] = 15
+
+    q_god = evaluate_completed_record_quality(
+        decoded_preset=dec,
+        forbidden_names=set(),
+        harmonies_spec=Universal650State.harmonies_spec,
+        harmony_weights=Universal650State.harmony_weights,
+        base_harmony_weights=Universal650State.base_harmony_weights,
+        master_note=Universal650State.master_note,
+        core_note_ids=Universal650State.core_note_ids,
+        core_note_freq=Universal650State.core_note_freq,
+        owned_potentials=_make_pots(core_lv=6, opt_lv=5),
+        note_counts={m: 65 for m in Universal650State.core_note_ids},
+        panel_score=9820,
+        rec_level=33,
+        potentials_reliable=True,
+        resumed_without_checkpoint=False,
+        settlement_notes_read=True,
+    )
+    q_std = evaluate_completed_record_quality(
+        decoded_preset=dec,
+        forbidden_names=set(),
+        harmonies_spec=Universal650State.harmonies_spec,
+        harmony_weights=Universal650State.harmony_weights,
+        base_harmony_weights=Universal650State.base_harmony_weights,
+        master_note=Universal650State.master_note,
+        core_note_ids=Universal650State.core_note_ids,
+        core_note_freq=Universal650State.core_note_freq,
+        owned_potentials=_make_pots(core_lv=6, opt_lv=0),
+        note_counts=base_notes,
+        panel_score=9120,
+        rec_level=31,
+        potentials_reliable=True,
+        resumed_without_checkpoint=False,
+        settlement_notes_read=True,
+    )
+    q_low_spec = evaluate_completed_record_quality(
+        decoded_preset=dec,
+        forbidden_names=set(),
+        harmonies_spec=Universal650State.harmonies_spec,
+        harmony_weights=Universal650State.harmony_weights,
+        base_harmony_weights=Universal650State.base_harmony_weights,
+        master_note=Universal650State.master_note,
+        core_note_ids=Universal650State.core_note_ids,
+        core_note_freq=Universal650State.core_note_freq,
+        owned_potentials=_make_pots(core_lv=5, opt_lv=3),  # 12 cores at Lv.5 (-12) + 2 movable donor pts -> post-edit gap 10
+        note_counts={m: 32 for m in Universal650State.core_note_ids},
+        panel_score=8420,
+        rec_level=29,
+        potentials_reliable=True,
+        resumed_without_checkpoint=False,
+        settlement_notes_read=True,
+    )
+    q_unopened = evaluate_completed_record_quality(
+        decoded_preset=dec,
+        forbidden_names=set(),
+        harmonies_spec=Universal650State.harmonies_spec,
+        harmony_weights=Universal650State.harmony_weights,
+        base_harmony_weights=Universal650State.base_harmony_weights,
+        master_note=Universal650State.master_note,
+        core_note_ids=Universal650State.core_note_ids,
+        core_note_freq=Universal650State.core_note_freq,
+        owned_potentials=_make_pots(core_lv=5, opt_lv=0, drop_lv6_card=True),
+        note_counts={m: 32 for m in Universal650State.core_note_ids},
+        panel_score=8420,
+        rec_level=29,
+        potentials_reliable=True,
+        resumed_without_checkpoint=False,
+        settlement_notes_read=True,
+    )
+    q_missing_pink = evaluate_completed_record_quality(
+        decoded_preset=dec,
+        forbidden_names=set(),
+        harmonies_spec=Universal650State.harmonies_spec,
+        harmony_weights=Universal650State.harmony_weights,
+        base_harmony_weights=Universal650State.base_harmony_weights,
+        master_note=Universal650State.master_note,
+        core_note_ids=Universal650State.core_note_ids,
+        core_note_freq=Universal650State.core_note_freq,
+        owned_potentials=_make_pots(core_lv=6, opt_lv=0, drop_pink=True),
+        note_counts=base_notes,
+        panel_score=9050,
+        rec_level=31,
+        potentials_reliable=True,
+        resumed_without_checkpoint=False,
+        settlement_notes_read=True,
+    )
+
+    assert q_god["reliable_for_cull"] is True
+    assert len(q_god["per_trekker_grabs"]) == 3
+    assert sum(q_god["per_trekker_grabs"]) == q_god["total_grabs"]
+    assert q_god["post_edit_core_gap"] == 0 and q_god["retained_opt_levels"] == 5
+    assert q_low_spec["pot_edit_moved"] == 2 and q_low_spec["post_edit_core_gap"] == 10
+    assert q_missing_pink["missing_pinks"] == 1
+    assert (
+        q_god["post_edit_utility"]
+        > q_std["post_edit_utility"]
+        > q_low_spec["post_edit_utility"]
+        > q_unopened["post_edit_utility"]
+        > q_missing_pink["post_edit_utility"]
+    )
+
+    # 4. Anti-false-delete reliability checks
+    q_unreliable_ocr = evaluate_completed_record_quality(
+        decoded_preset=dec,
+        forbidden_names=set(),
+        harmonies_spec=Universal650State.harmonies_spec,
+        harmony_weights=Universal650State.harmony_weights,
+        master_note=Universal650State.master_note,
+        core_note_ids=Universal650State.core_note_ids,
+        owned_potentials=_make_pots(core_lv=5, opt_lv=0, drop_lv6_card=True),
+        note_counts=base_notes,
+        panel_score=None,
+        rec_level=-1,
+        potentials_reliable=True,
+        settlement_notes_read=True,
+    )
+    assert q_unreliable_ocr["reliable_for_cull"] is False
+    d_unrel = Universal650State.decide_settlement_action(q_unreliable_ocr)
+    assert d_unrel["action"] == "keep"
+    assert d_unrel["should_favorite"] is False
+    assert d_unrel["should_unlock"] is False
+    Universal650State.commit_kept_settlement(q_unreliable_ocr)
+    assert Universal650State.session_kept_utilities == []
+
+    # 5. Sliding Top-K=3 Arena across low-spec -> mid -> god-roll progression
+    # Run 1 (low-spec): unconditionally kept as #1 & favorited!
+    d1 = Universal650State.decide_settlement_action(q_low_spec)
+    assert d1["action"] == "keep" and d1["is_new_best"] is True
+    assert d1["should_favorite"] is True and d1["should_unlock"] is False
+    Universal650State.commit_kept_settlement(q_low_spec)
+
+    # Run 2 (even weaker unopened-core run): STILL kept because n_kept=1 < K=3! Unlocked as non-#1!
+    d2 = Universal650State.decide_settlement_action(q_unopened)
+    assert d2["action"] == "keep" and d2["is_new_best"] is False
+    assert d2["should_favorite"] is False and d2["should_unlock"] is True
+    Universal650State.commit_kept_settlement(q_unopened)
+
+    # Missing-pink run: physically impossible in a clean 20F run -> treated as tracking/OCR anomaly,
+    # NEVER auto-decomposed, NEVER auto-unlocked, and NEVER inserted into Top-K arena!
+    assert q_missing_pink["reliable_for_cull"] is False
+    d_pink = Universal650State.decide_settlement_action(q_missing_pink)
+    assert d_pink["action"] == "keep"
+    assert d_pink["should_favorite"] is False
+    assert d_pink["should_unlock"] is False
+    assert "漏记粉核" in d_pink["reason"]
+    Universal650State.commit_kept_settlement(q_missing_pink)
+    assert len(Universal650State.session_kept_utilities) == 2
+
+    # Run 3 (god-roll): kept as new #1 & favorited! Arena now has 3 items [god, low_spec, unopened]
+    d3 = Universal650State.decide_settlement_action(q_god)
+    assert d3["action"] == "keep" and d3["is_new_best"] is True
+    assert d3["should_favorite"] is True and d3["should_unlock"] is False
+    Universal650State.commit_kept_settlement(q_god)
+    assert len(Universal650State.session_kept_utilities) == 3
+
+    # Run 4 (ties or loses to 3rd-place unopened): decomposed!
+    d4 = Universal650State.decide_settlement_action(q_unopened)
+    assert d4["action"] == "decompose"
+
+    # Run 5 (standard full-core: beats 3rd-place unopened, below #1 god-roll): kept & unlocked, raises floor!
+    d5 = Universal650State.decide_settlement_action(q_std)
+    assert d5["action"] == "keep" and d5["is_new_best"] is False
+    assert d5["should_favorite"] is False and d5["should_unlock"] is True
+    Universal650State.commit_kept_settlement(q_std)
+    assert Universal650State.session_kept_utilities[-1] == q_low_spec["post_edit_utility"]
+
+
+def test_settlement_auto_decompose_skips_save_node_and_decrements_loop_count(
+    tmp_path: Path, monkeypatch
+):
+    """Auto-decomposed F20 run must route directly to u650_loop and decrement loop_count normally."""
+    setup_standalone_paths(PROJECT_ROOT)
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from custom.climb_tower.auto_tower_ex import abort as abort_mod
+    from custom.climb_tower.auto_tower_ex import settlement as settle_mod
+    from custom.climb_tower.auto_tower_ex.abort import Universal650LoopAction
+    from custom.climb_tower.auto_tower_ex.preset import decode_share_code
+    from custom.climb_tower.auto_tower_ex.settlement import Universal650RecordLogAction
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
+    from custom.climb_tower.climb_tower_potential.context import Trekker
+    from custom.climb_tower.climb_tower_potential.state import OwnedPotential, State
+    from sim.data_loader import BENCHMARK_PRESETS
+
+    fire_code = str(BENCHMARK_PRESETS["balanced_444"]["code"])
+    dec = decode_share_code(fire_code, lang="cn")
+    log_file = tmp_path / "records.txt"
+
+    State.reset()
+    Universal650State.reset_session(
+        decoded_preset=dec,
+        forbidden_names=set(),
+        log_file_path=str(log_file),
+        enable_auto_decompose=True,
+        keep_top_k=2,
+        enable_auto_favorite=True,
+        enable_auto_unlock_ordinary=True,
+    )
+    # Pre-seed Top-2 arena with higher utilities so this run triggers auto-decompose
+    Universal650State.session_kept_utilities = [115.0, 112.0]
+    Universal650State.session_best_utility = 115.0
+
+    for idx, t in enumerate(dec["trekkers"]):
+        tk = Trekker(index=idx, image=np.array([]), name=t["name"], is_main=(idx == 0))
+        for p_nm in t["pink_cores"]:
+            State.owned_potentials.potentials.append(
+                OwnedPotential(name=p_nm, level=1, recommended_level=-1, trekker=tk, rarity="core")
+            )
+        for c_nm in t["lv6_cores"]:
+            State.owned_potentials.potentials.append(
+                OwnedPotential(name=c_nm, level=5, recommended_level=6, trekker=tk, rarity="common")
+            )
+
+    class _FakeContext:
+        def __init__(self) -> None:
+            self.tasker = SimpleNamespace(stopping=False)
+            self.nodes: dict[str, dict] = {
+                "星塔_循环用节点_agent": {
+                    "attach": {
+                        "loop_count": 3,
+                        "min_record_level": 0,
+                        "min_potential_count": 0,
+                        "record_level": 0,
+                        "potential_count": 0,
+                    }
+                }
+            }
+            self.overrides: list[dict] = []
+
+        def get_node_data(self, name: str) -> dict:
+            return self.nodes.get(name, {})
+
+        def override_pipeline(self, data: dict) -> None:
+            self.overrides.append(data)
+            for k, v in data.items():
+                cur = self.nodes.setdefault(k, {})
+                for sk, sv in v.items():
+                    if sk == "attach" and isinstance(cur.get("attach"), dict):
+                        cur["attach"] = {**cur["attach"], **sv}
+                    else:
+                        cur[sk] = sv
+
+        def run_recognition(self, node_name: str, image, override=None):
+            return SimpleNamespace(hit=False, best_result=None, filtered_results=[])
+
+    fake_ctx = _FakeContext()
+    dummy_img = np.zeros((720, 1280, 3), dtype=np.uint8)
+    fake_notes = {m: 42 for m in Universal650State.core_note_ids}
+
+    monkeypatch.setattr(settle_mod, "capture", lambda _ctx: dummy_img)
+    monkeypatch.setattr(settle_mod, "_ocr_region", lambda *_a, **_kw: [])
+    monkeypatch.setattr(
+        settle_mod.RecordScanAction, "_read_record_level", staticmethod(lambda *_a: 30)
+    )
+    monkeypatch.setattr(
+        settle_mod.RecordScanAction, "_read_potential_counts", staticmethod(lambda *_a: [22, 22, 22])
+    )
+    monkeypatch.setattr(
+        Universal650RecordLogAction,
+        "_read_settlement_notes_and_concertos",
+        staticmethod(lambda *_a, **_kw: (fake_notes, [], 8820)),
+    )
+    monkeypatch.setattr(abort_mod, "decompose_settlement_record", lambda _ctx, max_steps=25: True)
+
+    ok = Universal650RecordLogAction().run(fake_ctx, SimpleNamespace(node_name="星塔_记录界面_读取数值_agent"))
+    assert ok is True
+    assert Universal650State.decomposed_runs == 1
+    assert Universal650State.aborted_this_run is False
+    assert fake_ctx.nodes["星塔_记录界面_读取数值_agent"]["next"] == ["星塔_循环用节点_agent"]
+
+    written = log_file.read_text(encoding="utf-8")
+    assert "总抓 66 (22/22/22) | 已自动销毁" in written
+    assert "【冲顶评估】战力指数" in written
+
+    # Entering u650_loop MUST decrement loop_count (3 -> 2) rather than treating it as an early abort!
+    loop_ok = Universal650LoopAction().run(fake_ctx, SimpleNamespace(node_name="星塔_循环用节点_agent"))
+    assert loop_ok is True
+    assert fake_ctx.nodes["星塔_循环用节点_agent"]["attach"]["loop_count"] == 2
+
+
+def test_settlement_audit_fixes_safety_valve_and_stop_handling(tmp_path: Path, monkeypatch):
+    """Regression suite for all runtime/evaluator audit fixes (#1..#5)."""
+    setup_standalone_paths(PROJECT_ROOT)
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from custom.climb_tower.auto_tower_ex import abort as abort_mod
+    from custom.climb_tower.auto_tower_ex import settlement as settle_mod
+    from custom.climb_tower.auto_tower_ex.abort import Universal650AbortAndDecomposeAction
+    from custom.climb_tower.auto_tower_ex.ceiling_core import evaluate_completed_record_quality
+    from custom.climb_tower.auto_tower_ex.preset import decode_share_code
+    from custom.climb_tower.auto_tower_ex.settlement import Universal650RecordLogAction
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
+    from custom.climb_tower.climb_tower_potential.context import Trekker
+    from custom.climb_tower.climb_tower_potential.state import OwnedPotential, State
+
+    real_74b = "AAAAfQAAAKAAAABrMDAYGYBdhsAABsGGGGAAtwADRAoAA0QnAANELgADRCgAA0QFAANEDwMAAV+bLQABX6AtAAFfoi3FJUyAQAA="
+    dec = decode_share_code(real_74b, lang="cn")
+    Universal650State.reset_session(decoded_preset=dec, forbidden_names=set())
+
+    def _build_full_pots():
+        pots = []
+        for idx, t in enumerate(dec["trekkers"]):
+            tk = Trekker(index=idx, image=np.array([]), name=t["name"], is_main=(idx == 0))
+            for p_nm in t["pink_cores"]:
+                pots.append(OwnedPotential(name=p_nm, level=1, recommended_level=-1, trekker=tk, rarity="core"))
+            for c_nm in t["lv6_cores"]:
+                pots.append(OwnedPotential(name=c_nm, level=6, recommended_level=6, trekker=tk, rarity="common"))
+            for m_nm in t["lv1_must_have"]:
+                pots.append(OwnedPotential(name=m_nm, level=1, recommended_level=1, trekker=tk, rarity="common"))
+        return pots
+
+    full_notes = {m: 45 for m in Universal650State.core_note_ids}
+    full_notes["melody_of_stamina"] = 15
+
+    # Fix #1a: Minor OCR truncation ('灵魂萃' -> '灵魂萃取') normalizes cleanly without false core gap
+    pots_trunc = _build_full_pots()
+    for p in pots_trunc:
+        if p.name == "灵魂萃取":
+            p.name = "灵魂萃"
+    # Also inject duplicate regular & pink entries to verify grabs are NOT double-counted
+    tk0 = Trekker(index=0, image=np.array([]), name=dec["trekkers"][0]["name"], is_main=True)
+    pots_trunc.append(OwnedPotential(name="灵魂萃取", level=3, recommended_level=6, trekker=tk0, rarity="common"))
+    pots_trunc.append(OwnedPotential(name=dec["trekkers"][0]["pink_cores"][0], level=1, recommended_level=-1, trekker=tk0, rarity="core"))
+    q_trunc = evaluate_completed_record_quality(
+        decoded_preset=dec,
+        forbidden_names=set(),
+        harmonies_spec=Universal650State.harmonies_spec,
+        harmony_weights=Universal650State.harmony_weights,
+        master_note=Universal650State.master_note,
+        core_note_ids=Universal650State.core_note_ids,
+        owned_potentials=pots_trunc,
+        note_counts=full_notes,
+        panel_score=9600,
+        rec_level=32,
+        settlement_notes_read=True,
+    )
+    assert q_trunc["reliable_for_cull"] is True
+    assert q_trunc["post_edit_core_gap"] == 0
+    # 苍兰: 2 pinks + 3*6 Lv.6 + 1 Lv.1♥ = 21 grabs (duplicates must NOT inflate to 25!)
+    assert q_trunc["per_trekker_grabs"][0] == 21
+
+    # Fix #1b: Garbled unknown card name on valid trekker MUST mark reliable_for_cull=False (never demote to junk!)
+    pots_garbled = _build_full_pots()
+    for p in pots_garbled:
+        if p.name == "灵魂萃取":
+            p.name = "乱码噪点卡"
+    q_garbled = evaluate_completed_record_quality(
+        decoded_preset=dec,
+        forbidden_names=set(),
+        harmonies_spec=Universal650State.harmonies_spec,
+        harmony_weights=Universal650State.harmony_weights,
+        master_note=Universal650State.master_note,
+        core_note_ids=Universal650State.core_note_ids,
+        owned_potentials=pots_garbled,
+        note_counts=full_notes,
+        panel_score=9600,
+        rec_level=32,
+        settlement_notes_read=True,
+    )
+    assert q_garbled["reliable_for_cull"] is False
+
+    # Fix #2a: panel_score vs rec_level contradiction (Lv.33 with bogus 1720) -> unreliable AND ignores bogus 1720
+    q_bad_score = evaluate_completed_record_quality(
+        decoded_preset=dec,
+        forbidden_names=set(),
+        harmonies_spec=Universal650State.harmonies_spec,
+        harmony_weights=Universal650State.harmony_weights,
+        master_note=Universal650State.master_note,
+        core_note_ids=Universal650State.core_note_ids,
+        owned_potentials=_build_full_pots(),
+        note_counts=full_notes,
+        panel_score=1720,
+        rec_level=33,
+        settlement_notes_read=True,
+    )
+    assert q_bad_score["reliable_for_cull"] is False
+    assert q_bad_score["edited_score"] >= 9000
+
+    # Fix #2b: Exact BuildScore checksum when settlement_notes_complete=True catches tracking drift (>=60 pts)
+    raw_h_sum = sum(q_trunc["raw_harmony_levels"])
+    exact_score = sum(full_notes.values()) * 15 + raw_h_sum * 120 + (12 * 6 + 1) * 60 + 6 * 180
+    # exact_score corresponds to some BuildRank level; look up matching rec_level cleanly
+    from custom.climb_tower.auto_tower_ex.ceiling_core import BUILD_RANK_TABLE
+    match_lv = next(lv for lv, lo, _ in reversed(BUILD_RANK_TABLE) if exact_score >= lo)
+    q_chk_ok = evaluate_completed_record_quality(
+        decoded_preset=dec,
+        forbidden_names=set(),
+        harmonies_spec=Universal650State.harmonies_spec,
+        harmony_weights=Universal650State.harmony_weights,
+        master_note=Universal650State.master_note,
+        core_note_ids=Universal650State.core_note_ids,
+        owned_potentials=_build_full_pots(),
+        note_counts=full_notes,
+        panel_score=exact_score,
+        rec_level=match_lv,
+        settlement_notes_read=True,
+        settlement_notes_complete=True,
+    )
+    assert q_chk_ok["reliable_for_cull"] is True
+    q_chk_drift = evaluate_completed_record_quality(
+        decoded_preset=dec,
+        forbidden_names=set(),
+        harmonies_spec=Universal650State.harmonies_spec,
+        harmony_weights=Universal650State.harmony_weights,
+        master_note=Universal650State.master_note,
+        core_note_ids=Universal650State.core_note_ids,
+        owned_potentials=_build_full_pots(),
+        note_counts=full_notes,
+        panel_score=exact_score - 120,
+        rec_level=match_lv,
+        settlement_notes_read=True,
+        settlement_notes_complete=True,
+    )
+    assert q_chk_drift["reliable_for_cull"] is False
+
+    # Fix #3a & #3b: settlement_notes_complete=False OR empty harmonies_spec MUST disable auto-cull
+    q_notes_incomp = evaluate_completed_record_quality(
+        decoded_preset=dec,
+        forbidden_names=set(),
+        harmonies_spec=Universal650State.harmonies_spec,
+        harmony_weights=Universal650State.harmony_weights,
+        master_note=Universal650State.master_note,
+        core_note_ids=Universal650State.core_note_ids,
+        owned_potentials=_build_full_pots(),
+        note_counts=full_notes,
+        panel_score=exact_score,
+        rec_level=match_lv,
+        settlement_notes_read=True,
+        settlement_notes_complete=False,
+    )
+    assert q_notes_incomp["reliable_for_cull"] is False
+    q_no_discs = evaluate_completed_record_quality(
+        decoded_preset=dec,
+        forbidden_names=set(),
+        harmonies_spec=[],
+        harmony_weights=[],
+        master_note=Universal650State.master_note,
+        core_note_ids=Universal650State.core_note_ids,
+        owned_potentials=_build_full_pots(),
+        note_counts=full_notes,
+        panel_score=exact_score,
+        rec_level=match_lv,
+        settlement_notes_read=True,
+    )
+    assert q_no_discs["reliable_for_cull"] is False
+
+    # Fix #5: Trading 2 suppressed Lv.1 concertos (-2 lv) for 1 ★Boost concerto (+1 lv, net -1) deducts -120 score
+    trade_spec = [
+        ("提权核", [(1, {"melody_of_aqua": 10}), (2, {"melody_of_aqua": 25})]),
+        ("废协奏甲", [(1, {"melody_of_skill": 10})]),
+        ("废协奏乙", [(1, {"melody_of_luck": 10})]),
+    ]
+    trade_notes = {"melody_of_aqua": 10, "melody_of_skill": 10, "melody_of_luck": 10}
+    q_trade = evaluate_completed_record_quality(
+        decoded_preset=dec,
+        forbidden_names=set(),
+        harmonies_spec=trade_spec,
+        harmony_weights=[4, -2, -2],
+        base_harmony_weights=[3, 1, 1],
+        master_note="melody_of_aqua",
+        core_note_ids=["melody_of_aqua", "melody_of_skill", "melody_of_luck"],
+        owned_potentials=_build_full_pots(),
+        note_counts=trade_notes,
+        panel_score=9060,
+        rec_level=31,
+        settlement_notes_read=True,
+    )
+    assert q_trade["raw_harmony_levels"] == (1, 1, 1)
+    assert q_trade["edited_harmony_levels"] == (2, 0, 0)
+    assert q_trade["edited_score"] == 8940  # 9060 + (2 - 3) * 120
+
+    # Fix #4a: Abort action respects context.tasker.stopping during Phase B without mutating abort counters
+    Universal650State.reset_session(decoded_preset=dec, forbidden_names=set())
+    dummy_img = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+    class _StopAbortCtx:
+        def __init__(self) -> None:
+            self.tasker = SimpleNamespace(stopping=False)
+            self.nodes: dict[str, dict] = {}
+
+        def override_pipeline(self, data: dict) -> None:
+            self.nodes.update(data)
+
+        def run_recognition(self, node_name: str, image, override=None):
+            if node_name == "星塔_保存记录_agent":
+                return SimpleNamespace(hit=True, best_result=None, filtered_results=[])
+            return SimpleNamespace(hit=False, best_result=None, filtered_results=[])
+
+    stop_ctx = _StopAbortCtx()
+    monkeypatch.setattr(abort_mod, "capture", lambda _c: dummy_img)
+
+    def _stop_mid_decompose(ctx, max_steps=25):
+        ctx.tasker.stopping = True
+        return False
+
+    monkeypatch.setattr(abort_mod, "decompose_settlement_record", _stop_mid_decompose)
+    res_abort = Universal650AbortAndDecomposeAction().run(stop_ctx, SimpleNamespace(node_name="n"))
+    assert res_abort is False
+    assert Universal650State.aborted_this_run is False
+    assert Universal650State.aborted_runs == 0
+
+    # Fix #4b & #4c: Settlement decompose_settlement_record=False -> stopping halts cleanly;
+    # non-stopping with save button ALREADY gone treats as decomposed & routes to u650_loop without polluting Top-K!
+    log_file = tmp_path / "settle_audit.txt"
+    State.reset()
+    Universal650State.reset_session(
+        decoded_preset=dec,
+        forbidden_names=set(),
+        log_file_path=str(log_file),
+        enable_auto_decompose=True,
+        keep_top_k=2,
+    )
+    Universal650State.session_kept_utilities = [130.0, 125.0]
+    Universal650State.session_best_utility = 130.0
+    State.owned_potentials.potentials.extend(_build_full_pots())
+
+    class _SettleCtx:
+        def __init__(self, *, save_still_visible: bool) -> None:
+            self.tasker = SimpleNamespace(stopping=False)
+            self.save_still_visible = save_still_visible
+            self.nodes: dict[str, dict] = {
+                "星塔_循环用节点_agent": {"attach": {"loop_count": 2, "min_record_level": 0, "min_potential_count": 0}}
+            }
+
+        def get_node_data(self, name: str) -> dict:
+            return self.nodes.get(name, {})
+
+        def override_pipeline(self, data: dict) -> None:
+            for k, v in data.items():
+                self.nodes.setdefault(k, {}).update(v)
+
+        def run_recognition(self, node_name: str, image, override=None):
+            hit = self.save_still_visible and node_name == "星塔_保存记录_agent"
+            return SimpleNamespace(hit=hit, best_result=None, filtered_results=[])
+
+    monkeypatch.setattr(settle_mod, "capture", lambda _c: dummy_img)
+    monkeypatch.setattr(settle_mod, "_ocr_region", lambda *_a, **_kw: [])
+    monkeypatch.setattr(settle_mod.RecordScanAction, "_read_record_level", staticmethod(lambda *_a: match_lv))
+    monkeypatch.setattr(settle_mod.RecordScanAction, "_read_potential_counts", staticmethod(lambda *_a: [21, 32, 26]))
+    monkeypatch.setattr(
+        Universal650RecordLogAction,
+        "_read_settlement_notes_and_concertos",
+        staticmethod(lambda *_a, **_kw: (full_notes, [], exact_score)),
+    )
+
+    # Case 4b: user hits stop during decompose -> returns False, no watermark mutation, no log written
+    ctx_stop = _SettleCtx(save_still_visible=True)
+    monkeypatch.setattr(abort_mod, "decompose_settlement_record", _stop_mid_decompose)
+    assert Universal650RecordLogAction().run(ctx_stop, SimpleNamespace(node_name="星塔_记录界面_读取数值_agent")) is False
+    assert Universal650State.session_kept_utilities == [130.0, 125.0]
+    assert not log_file.exists()
+
+    # Case 4c: decompose timed out outside-tower check, save button ALREADY gone -> routes to LOOP_NODE, no phantom keep!
+    ctx_gone = _SettleCtx(save_still_visible=False)
+    monkeypatch.setattr(abort_mod, "decompose_settlement_record", lambda _c, max_steps=25: False)
+    assert Universal650RecordLogAction().run(ctx_gone, SimpleNamespace(node_name="星塔_记录界面_读取数值_agent")) is True
+    assert ctx_gone.nodes["星塔_记录界面_读取数值_agent"]["next"] == ["星塔_循环用节点_agent"]
+    assert Universal650State.decomposed_runs == 1
+    assert Universal650State.session_kept_utilities == [130.0, 125.0]
+
+
