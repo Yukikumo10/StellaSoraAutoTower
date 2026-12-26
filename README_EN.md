@@ -11,7 +11,7 @@ Standalone Windows desktop application for automated *Stella Sora* Ascension / S
 
 ## Quick Start (Zero Prerequisites)
 
-1. Download the latest portable archive **`SuperVita-win-x64-v2.2.1.zip`** (or latest `SuperVita-win-x64-*.zip`) from [Releases](https://github.com/Yukikumo10/StellaSoraAutoTower/releases).
+1. Download the latest portable archive **`SuperVita-win-x64-v2.2.2.zip`** (or latest `SuperVita-win-x64-*.zip`) from [Releases](https://github.com/Yukikumo10/StellaSoraAutoTower/releases).
 2. Extract the **entire archive** into a normal folder (do not copy `SuperVita.exe` out by itself).
 3. Double-click **`SuperVita.exe`**.
 4. Configure your run on the **Launch** (`出征台`) page:

@@ -229,14 +229,6 @@ class Universal650RecordLogAction(CustomAction):
                 Universal650State.graduated_runs += 1
                 for tier in range(1, 4):
                     Universal650State.retained_optional_runs[tier - 1] += int(retained >= tier)
-        attempts = Universal650State.completed_runs + Universal650State.aborted_runs
-        optional_rates = " / ".join(f"≥{tier}级 {wins}/{attempts}"
-                                    for tier, wins in enumerate(Universal650State.retained_optional_runs, 1))
-        conc_lines.append(
-            f"【毕业统计】本局毕业后保留预设备选={retained if retained is not None else '—'}级 | "
-            f"任务内开齐={Universal650State.opened_target_runs}/{attempts} | "
-            f"可毕业={Universal650State.graduated_runs}/{attempts} | 保留 {optional_rates}"
-        )
         if not can_edit:
             conc_lines.append("【改档估算】读取的评分低于 5800，跳过改档建议。")
         if can_edit and progress.missing >= 0:

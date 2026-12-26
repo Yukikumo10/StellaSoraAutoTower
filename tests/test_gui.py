@@ -1296,14 +1296,17 @@ def test_launch_page_4star_disc_cross_lang_preset_sync_stale_meta_and_live_width
         name_lbl, _bar, _lv_lbl = live._concerto_rows[0]
         assert name_lbl.minimumWidth() >= 114
         live.apply_snapshot({
+            "counters": {"completed_runs": 2, "graduated_runs": 1, "aborted_runs": 3},
             "concertos": {
                 "discs": ["测试秘纹"],
                 "total_levels": 3,
                 "levels": [{"name": "一望无际的晴空", "level": 3, "weight": 4}],
-            }
+            },
         })
         assert name_lbl.text() == "★ 一望无际的晴空"
         assert name_lbl.toolTip() == "★ 一望无际的晴空"
+        assert live._kpi_gate_sub.text() == "本次：完成 2 · 早退 3"
+        assert "毕业" not in live._kpi_gate_sub.text()
     finally:
         live.close()
 

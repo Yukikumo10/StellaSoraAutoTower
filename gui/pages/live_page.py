@@ -574,7 +574,7 @@ class LivePage(QWidget):
 
         counters = snap.get("counters") or {}
         self._kpi_gate_sub.setText(
-            f"本次：完成 {int(counters.get('completed_runs', 0))} · 毕业 {int(counters.get('graduated_runs', 0))} · 早退 {int(counters.get('aborted_runs', 0))}"
+            f"本次：完成 {int(counters.get('completed_runs', 0))} · 早退 {int(counters.get('aborted_runs', 0))}"
         )
 
         # KPI 3: Core Progress & +3 Quota

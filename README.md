@@ -11,7 +11,7 @@
 
 ## 快速上手（无需配置环境）
 
-1. 前往 [Releases](https://github.com/Yukikumo10/StellaSoraAutoTower/releases) 下载最新的绿色便携包 **`SuperVita-win-x64-v2.2.1.zip`**（或最新版 `SuperVita-win-x64-*.zip`）。
+1. 前往 [Releases](https://github.com/Yukikumo10/StellaSoraAutoTower/releases) 下载最新的绿色便携包 **`SuperVita-win-x64-v2.2.2.zip`**（或最新版 `SuperVita-win-x64-*.zip`）。
 2. 将压缩包**完整解压**到任意无权限限制的文件夹（请勿只单独拷出 `SuperVita.exe`）。
 3. 双击运行 **`SuperVita.exe`**。
 4. 在左侧 **出征台** 页面完成基础配置：
