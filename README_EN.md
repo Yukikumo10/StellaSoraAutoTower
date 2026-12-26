@@ -11,7 +11,7 @@ Standalone Windows desktop application for automated *Stella Sora* Ascension / S
 
 ## Quick Start (Zero Prerequisites)
 
-1. Download the latest portable archive **`SuperVita-win-x64-v2.1.0.zip`** (or latest `SuperVita-win-x64-*.zip`) from [Releases](https://github.com/Yukikumo10/StellaSoraAutoTower/releases).
+1. Download the latest portable archive **`SuperVita-win-x64-v2.2.0.zip`** (or latest `SuperVita-win-x64-*.zip`) from [Releases](https://github.com/Yukikumo10/StellaSoraAutoTower/releases).
 2. Extract the **entire archive** into a normal folder (do not copy `SuperVita.exe` out by itself).
 3. Double-click **`SuperVita.exe`**.
 4. Configure your run on the **Launch** (`出征台`) page:
@@ -28,7 +28,7 @@ Standalone Windows desktop application for automated *Stella Sora* Ascension / S
 ## Highlights
 
 ### Three-Page Desktop Workbench
-- **Launch (`出征台`)**: Live ShareCode decoding (team roles, Main Discs, and concerto note requirements), built-in preset marking rules guide, saved preset strip, 16:9 window check, run count and abort toggles, one-click start/resume.
+- **Launch (`出征台`)**: Live ShareCode decoding (team roles, Main Discs, and concerto note requirements), 3-tier manual concerto priority override (`Default` / `★ Boost` / `↓ Lv.1-Only`, persisted per preset), built-in preset marking rules guide, saved preset strip, 16:9 window check, run count and abort toggles, one-click start/resume.
 - **Live Monitor (`实时监控`)**: Real-time floor progress, coins, owned potentials, note counts, and structured run logs.
 - **Records & Updates (`纪录与更新`)**:
   - Searchable run log viewer with Rainbow-only filter and non-destructive UI clear (underlying `logs/auto_tower_ex/爬塔纪录日志.txt` stays intact);
@@ -40,7 +40,7 @@ Standalone Windows desktop application for automated *Stella Sora* Ascension / S
 - **`Lv.6`**: Mandatory max-level core potentials. All `Lv.6` cores compete equally on real level gain; `♥` acts as a same-tier tie-breaker and post-run edit priority.
 - **`Lv.1` + `♥`**: Mandatory 1-level mechanic unlock (`0→1` taken promptly without crowding core enhancement; extra levels are only taken when serving as zero-loss record-edit donors).
 - **Other `Lv.1` (unmarked) & `Lv.2–5`**: Optional secondary potentials and record-edit donors, weighed dynamically against remaining core/concerto gaps and the 5-point edit transfer cap.
-- **Automatic Disc & Concerto Discovery**: Decodes Main Discs and all 6 Concertos directly from new ShareCodes, or reads the pre-start Disc Setup screen automatically (with 5F bag fallback on mid-tower resume).
+- **Automatic Disc/Concerto Discovery & 3-Tier Priority Override**: Decodes Main Discs and all 6 Concertos directly from 59B ShareCodes with clickable 3-tier priority chips (`Default` / `★ Boost` / `↓ Lv.1-Only`—cutting only exclusive notes of suppressed concertos while keeping shared-note buying pull and yielding 20F 15-note edits to boosted/core concertos). Legacy 27B codes read Disc Setup automatically (with 5F bag fallback) and accept text overrides by concerto or disc name.
 
 ### Ceiling-Oriented Decision Core
 - **Unified Post-Edit Utility Model**: Jointly optimizes potential picks & rerolls, `+3` option value, 5-point donor planning, dynamic coin shadow pricing across all 4 shops (including exact 20F final-page knapsack solving), and upper-tail event choices.

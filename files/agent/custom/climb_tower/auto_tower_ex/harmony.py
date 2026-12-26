@@ -68,7 +68,7 @@ def _weighted_harmony_sum(
 ) -> int:
     if not harmony_weights:
         return sum(levels)
-    return sum(int(lv) * _harmony_weight_at(harmony_weights, i) for i, lv in enumerate(levels))
+    return sum(int(lv) * max(0, _harmony_weight_at(harmony_weights, i)) for i, lv in enumerate(levels))
 
 
 def _effective_harmony_sum(

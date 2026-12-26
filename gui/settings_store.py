@@ -13,10 +13,50 @@ from pathlib import Path
 from typing import Any
 
 from runtime.maa_engine import RunConfig
+from sim.adapter import bootstrap_auto_tower_ex
 from sim.data_loader import BENCHMARK_PRESETS
 
 
 DEFAULT_PRESET_CODE: str = str(BENCHMARK_PRESETS["light_721"]["code"])
+
+_DISCS_OVERRIDE_HELPERS: tuple[Any, Any, Any] | None = None
+
+
+def _get_discs_override_helpers() -> tuple[Any, Any, Any]:
+    """Lazily bind the canonical harmony override parser/formatter from ``auto_tower_ex.discs``."""
+    global _DISCS_OVERRIDE_HELPERS
+    if _DISCS_OVERRIDE_HELPERS is None:
+        bootstrap_auto_tower_ex()
+        from custom.climb_tower.auto_tower_ex.discs import (
+            format_harmony_overrides_text,
+            normalize_harmony_key,
+            parse_harmony_overrides,
+        )
+
+        _DISCS_OVERRIDE_HELPERS = (
+            normalize_harmony_key,
+            parse_harmony_overrides,
+            format_harmony_overrides_text,
+        )
+    return _DISCS_OVERRIDE_HELPERS
+
+
+def normalize_harmony_override_key(text: Any) -> str:
+    """Normalize a concerto or disc name for case/punctuation-insensitive override lookup."""
+    norm_fn, _, _ = _get_discs_override_helpers()
+    return str(norm_fn(str(text or "")))
+
+
+def sanitize_harmony_overrides(raw: Any) -> dict[str, str]:
+    """Sanitize manual 3-tier concerto overrides into ``{name: "boost" | "suppress"}``."""
+    _, parse_fn, _ = _get_discs_override_helpers()
+    return dict(parse_fn(raw))
+
+
+def format_harmony_overrides(overrides: Any) -> str:
+    """Format sanitized concerto overrides as compact user-editable text (``+A, -B``)."""
+    _, _, fmt_fn = _get_discs_override_helpers()
+    return str(fmt_fn(overrides))
 
 
 def build_default_saved_presets() -> list[dict[str, Any]]:
@@ -40,6 +80,7 @@ def build_default_saved_presets() -> list[dict[str, Any]]:
                 "code": str(entry["code"]),
                 "forbidden": forb,
                 "party_index": None,
+                "harmony_overrides": {},
             }
         )
     return presets
@@ -49,6 +90,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "theme": "light",
     "preset_code": DEFAULT_PRESET_CODE,
     "forbidden_list": "",
+    "harmony_overrides": {},
     "lang": "cn",
     "party_index": 4,
     "controller_type": "win32_bg",
@@ -138,6 +180,7 @@ class SettingsStore:
                     "code": code,
                     "forbidden": forb,
                     "party_index": party_val,
+                    "harmony_overrides": sanitize_harmony_overrides(item.get("harmony_overrides")),
                 }
             )
         return cleaned
@@ -170,6 +213,7 @@ class SettingsStore:
 
         data["preset_code"] = str(data.get("preset_code") or DEFAULT_PRESET_CODE).strip()
         data["forbidden_list"] = str(data.get("forbidden_list") or "").strip()
+        data["harmony_overrides"] = sanitize_harmony_overrides(data.get("harmony_overrides"))
         data["hwnd_or_addr"] = str(data.get("hwnd_or_addr") or "").strip()
         data["adb_path"] = str(data.get("adb_path") or "").strip()
         data["playcover_uuid"] = str(data.get("playcover_uuid") or "").strip()
@@ -251,6 +295,14 @@ class SettingsStore:
     @forbidden_list.setter
     def forbidden_list(self, value: str) -> None:
         self.set("forbidden_list", value)
+
+    @property
+    def harmony_overrides(self) -> dict[str, str]:
+        return dict(self._data.get("harmony_overrides") or {})
+
+    @harmony_overrides.setter
+    def harmony_overrides(self, value: Any) -> None:
+        self.set("harmony_overrides", sanitize_harmony_overrides(value))
 
     @property
     def lang(self) -> str:
@@ -337,6 +389,7 @@ class SettingsStore:
         forbidden: str = "",
         party_index: int | None = None,
         *,
+        harmony_overrides: Any = None,
         auto_save: bool = True,
     ) -> dict[str, Any]:
         items = self.saved_presets
@@ -350,6 +403,7 @@ class SettingsStore:
             "code": str(code or "").strip(),
             "forbidden": str(forbidden or "").strip(),
             "party_index": party_index,
+            "harmony_overrides": sanitize_harmony_overrides(harmony_overrides),
         }
         items.append(entry)
         self.set("saved_presets", items, auto_save=auto_save)
@@ -366,6 +420,7 @@ class SettingsStore:
         code: str | None = None,
         forbidden: str | None = None,
         party_index: Any = ...,
+        harmony_overrides: Any = ...,
         auto_save: bool = True,
     ) -> dict[str, Any] | None:
         items = self.saved_presets
@@ -380,6 +435,8 @@ class SettingsStore:
                     item["forbidden"] = str(forbidden).strip()
                 if party_index is not ...:
                     item["party_index"] = party_index
+                if harmony_overrides is not ...:
+                    item["harmony_overrides"] = sanitize_harmony_overrides(harmony_overrides)
                 updated_id = str(item["id"])
                 break
         if updated_id is None:
@@ -454,4 +511,5 @@ class SettingsStore:
             loop_count=int(self._data["loop_count"]),
             god_roll_mode=bool(self._data["god_roll_mode"]),
             forbidden_list=str(self._data["forbidden_list"]),
+            harmony_overrides=dict(self._data.get("harmony_overrides") or {}),
         )

@@ -128,6 +128,7 @@ class Universal650PreparationAction(CustomAction):
             donor_stop_loss_after_f12=True,
             donor_effective_cap=True,
             enable_ceiling_core=bool(attach.get("enable_ceiling_core", True)),
+            harmony_overrides=attach.get("harmony_overrides"),
         )
 
         Universal650State.generated_priority_list = list(priority_list)
@@ -257,6 +258,7 @@ class Universal650PreparationAction(CustomAction):
             f"[通用650] 初始化完成 | 区服={lang} | 事件包={event_rules_file} | 队伍={team_desc} | 主控属性={decoded['element']} | "
             f"构筑={hc_tag} | 音符档位={Universal650State.base_note_tier}->{Universal650State.effective_note_tier}({eff_prof.name}) | "
             f"模式={'冲大毕业' if god_roll_mode else '常规'} | 12层体检={'开启' if enable_12f_abort else '关闭'} | "
+            f"协奏调权={Universal650State.harmony_overrides_summary_text()} | "
             f"禁抓={sorted(forbidden) or '无'} | 规则数={len(priority_list)}"
         )
         return True

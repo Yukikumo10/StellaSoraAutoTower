@@ -238,6 +238,9 @@ class SimTeamSpec:
     has_explicit_assist_discs: bool = False
     disc_lv90_atks: tuple[int, ...] = ()
     harmony_weights: tuple[int, ...] = ()
+    concerto_disc_indices: tuple[int, ...] = ()
+    concerto_alias_keys: tuple[frozenset[str], ...] = ()
+    concerto_disc_alias_keys: tuple[frozenset[str], ...] = ()
 
     @property
     def active_melody_pool(self) -> tuple[str, ...]:
@@ -508,6 +511,7 @@ def load_team_from_share_code(
         _build_harmonies_spec_from_disc_ids,
         _infer_harmony_weights,
         _load_merged_disc_rules,
+        resolve_concerto_slot_metadata,
     )
     from custom.climb_tower.auto_tower_ex.preset import (
         build_priority_list_from_decoded,
@@ -540,6 +544,11 @@ def load_team_from_share_code(
     disc_by_id, _, _ = _load_merged_disc_rules()
     disc_lv90_atks = tuple(int((disc_by_id.get(int(did)) or {}).get("lv90_atk", 0) or 0) for did in disc_ids)
     harmony_weights = tuple(_infer_harmony_weights(disc_names, harmonies_spec, disc_ids=disc_ids))
+    c_disc_indices, c_alias_keys, c_disc_alias_keys = resolve_concerto_slot_metadata(
+        harmonies_spec,
+        disc_names=disc_names,
+        disc_ids=disc_ids,
+    )
 
     # Compute core_note_ids & core_note_freq identically to Universal650State.set_discovered_concertos
     freq: dict[str, int] = {}
@@ -687,4 +696,7 @@ def load_team_from_share_code(
         has_explicit_assist_discs=(len(matched_assist_notes) >= 3),
         disc_lv90_atks=disc_lv90_atks,
         harmony_weights=harmony_weights,
+        concerto_disc_indices=tuple(c_disc_indices),
+        concerto_alias_keys=tuple(c_alias_keys),
+        concerto_disc_alias_keys=tuple(c_disc_alias_keys),
     )

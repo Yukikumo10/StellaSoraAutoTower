@@ -89,9 +89,40 @@ BUILD_RANK_TABLE: tuple[tuple[int, int, int], ...] = (
 
 ENHANCE_PAID_LADDER: tuple[int, ...] = (60, 120, 180, 260, 340, 540, 740)
 
-# Combat %DPS per harmony level by universal Disc Lv.90 ATK tier (3=981, 2=932, 1=883, 0=654)
-HARMONY_TIER_UNLOCK_GAIN: dict[int, float] = {3: 1.48, 2: 0.68, 1: 0.34, 0: 0.14}
-HARMONY_TIER_STEP_GAIN: dict[int, float] = {3: 1.24, 2: 0.48, 1: 0.15, 0: 0.06}
+# Combat %DPS per harmony level by universal Disc Lv.90 ATK tier
+# (4=manual boost, 3=981, 2=932, 1=883, 0=654, -2=manual suppress / Lv.1-only)
+HARMONY_TIER_UNLOCK_GAIN: dict[int, float] = {
+    4: 1.88,
+    3: 1.48,
+    2: 0.68,
+    1: 0.34,
+    0: 0.14,
+    -2: 0.10,
+}
+HARMONY_TIER_STEP_GAIN: dict[int, float] = {
+    4: 1.62,
+    3: 1.24,
+    2: 0.48,
+    1: 0.15,
+    0: 0.06,
+    -2: 0.0,
+}
+HARMONY_F20_UNLOCK_GAIN: dict[int, float] = {
+    4: 2.25,
+    3: 1.48,
+    2: 0.68,
+    1: 0.34,
+    0: 0.14,
+    -2: 0.10,
+}
+HARMONY_F20_STEP_GAIN: dict[int, float] = {
+    4: 1.92,
+    3: 1.24,
+    2: 0.48,
+    1: 0.15,
+    0: 0.06,
+    -2: 0.0,
+}
 
 # Remaining natural free note drops, TeamExp regular draws, enhance budget & incoming coins by shop stage
 # Keyed by shop_visits: 0 (F1-F4), 1 (F5 shop/F6-F11), 2 (F12 shop/F13-F18), 3 (F19 shop), 4 (F20 shop)
@@ -223,35 +254,89 @@ _LAMBDA_COIN_LRU: OrderedDict[tuple[Any, ...], float] = OrderedDict()
 def _get_compiled_harmony_melody_rows(
     harmonies_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]],
     harmony_weights: list[int] | tuple[int, ...],
+    base_harmony_weights: list[int] | tuple[int, ...] | None = None,
 ) -> dict[str, tuple[tuple[float, float, float, float, tuple[tuple[str, float], ...]], ...]]:
     if not harmonies_spec:
         return {}
+    n_h = len(harmonies_spec)
+    hw_tuple = tuple(int(harmony_weights[i]) if i < len(harmony_weights) else 1 for i in range(n_h))
+    if base_harmony_weights is not None and len(base_harmony_weights) == n_h:
+        bw_tuple = tuple(max(0, min(3, int(base_harmony_weights[i]))) for i in range(n_h))
+    else:
+        bw_tuple = tuple(hw_tuple[i] if 0 <= hw_tuple[i] <= 3 else 1 for i in range(n_h))
+
     key = (
-        tuple((h_nm, len(rows)) for h_nm, rows in harmonies_spec),
-        tuple(int(w) for w in harmony_weights),
+        tuple(
+            (h_nm, len(rows), tuple(sorted(rows[0][1].items())) if rows else ())
+            for h_nm, rows in harmonies_spec
+        ),
+        hw_tuple,
+        bw_tuple,
     )
     cached = _HARMONY_MELODY_ROWS_CACHE.get(key)
     if cached is not None:
         return cached
 
+    # Exclusive-only suppression: melodies still required by ANY non-suppressed (Default or ★Boost)
+    # concerto retain their original base buying pull in F1-F19; only exclusive melodies of ↓ concertos
+    # drop Lv.2..5 pull (while 20F 15-note DP still sets ↓ step utility to 0.0).
+    has_suppressed = any(w == -2 for w in hw_tuple)
+    protected_melodies: set[str] = set()
+    active_needs_by_mel: dict[str, dict[int, tuple[int, int, tuple[tuple[str, float], ...]]]] = {}
+    if has_suppressed:
+        for idx, (_hname, lv_rows) in enumerate(harmonies_spec):
+            hw = hw_tuple[idx]
+            if hw < 0:
+                continue
+            for lv, need in lv_rows:
+                if not need:
+                    continue
+                lv_i = int(lv)
+                nf = tuple((str(mk), float(req)) for mk, req in need.items())
+                cand_rank = (len(nf), -hw)
+                for mk in need:
+                    ms = str(mk)
+                    protected_melodies.add(ms)
+                    cur_map = active_needs_by_mel.setdefault(ms, {})
+                    prev_entry = cur_map.get(lv_i)
+                    if prev_entry is None or cand_rank < (prev_entry[0], prev_entry[1]):
+                        cur_map[lv_i] = (cand_rank[0], cand_rank[1], nf)
+
     by_mel: dict[str, list[tuple[float, float, float, float, tuple[tuple[str, float], ...]]]] = {}
     for idx, (_hname, lv_rows) in enumerate(harmonies_spec):
-        hw = int(harmony_weights[idx]) if idx < len(harmony_weights) else 1
-        if hw < 0:
+        hw = hw_tuple[idx]
+        if hw < 0 and hw != -2:
             continue
+        orig_bw = bw_tuple[idx]
         sorted_rows = sorted(lv_rows, key=lambda x: x[0])
         prev_by_m: dict[str, float] = {}
         for lv, need in sorted_rows:
             if not need:
                 continue
-            lv_gain = HARMONY_TIER_UNLOCK_GAIN.get(hw, 0.44) if int(lv) == 1 else HARMONY_TIER_STEP_GAIN.get(hw, 0.24)
-            need_f = tuple((str(mk), float(req)) for mk, req in need.items())
+            lv_i = int(lv)
+            full_need_f = tuple((str(mk), float(req)) for mk, req in need.items())
             for mk, thr_i in need.items():
+                ms = str(mk)
                 thr_m = float(thr_i)
-                prev_thr = prev_by_m.get(mk, 0.0)
+                prev_thr = prev_by_m.get(ms, 0.0)
                 step_w = max(10.0, thr_m - prev_thr)
-                prev_by_m[mk] = thr_m
-                by_mel.setdefault(str(mk), []).append((lv_gain, prev_thr, thr_m, step_w, need_f))
+                prev_by_m[ms] = thr_m
+
+                if hw == -2:
+                    if lv_i == 1:
+                        lv_gain = HARMONY_TIER_UNLOCK_GAIN.get(-2, 0.10)
+                        use_nf = full_need_f
+                    elif ms in protected_melodies:
+                        lv_gain = HARMONY_TIER_STEP_GAIN.get(orig_bw, 0.24)
+                        act_entry = active_needs_by_mel.get(ms, {}).get(lv_i)
+                        use_nf = act_entry[2] if act_entry is not None else ((ms, thr_m),)
+                    else:
+                        continue
+                else:
+                    lv_gain = HARMONY_TIER_UNLOCK_GAIN.get(hw, 0.44) if lv_i == 1 else HARMONY_TIER_STEP_GAIN.get(hw, 0.24)
+                    use_nf = full_need_f
+
+                by_mel.setdefault(ms, []).append((lv_gain, prev_thr, thr_m, step_w, use_nf))
 
     compiled = {mk: tuple(rows) for mk, rows in by_mel.items()}
     if len(_HARMONY_MELODY_ROWS_CACHE) < 256:
@@ -289,12 +374,20 @@ class CeilingLedger:
         potentials_reliable: bool = True,
         bag_notes_verified: bool = False,
         ignored_harmony_names: set[str] | None = None,
+        base_harmony_weights: list[int] | tuple[int, ...] | None = None,
     ) -> None:
         self.decoded_preset = decoded_preset
         self.forbidden = frozenset(forbidden_names)
         self.harmonies_spec = list(harmonies_spec)
         self.ignored_harmonies = frozenset(ignored_harmony_names or ())
         raw_hw = list(harmony_weights) if len(harmony_weights) == len(self.harmonies_spec) else [1] * len(self.harmonies_spec)
+        if base_harmony_weights is not None and len(base_harmony_weights) == len(self.harmonies_spec):
+            self.base_harmony_weights = [max(0, min(3, int(w))) for w in base_harmony_weights]
+        else:
+            self.base_harmony_weights = [
+                int(raw_hw[i]) if 0 <= int(raw_hw[i]) <= 3 else 1
+                for i in range(len(self.harmonies_spec))
+            ]
         self.harmony_weights = [
             -1 if (self.harmonies_spec[i][0] in self.ignored_harmonies) else int(raw_hw[i])
             for i in range(len(self.harmonies_spec))
@@ -548,7 +641,11 @@ class CeilingLedger:
         self._harm_lv_score_bonus = (
             build_rank_white_dps_gain(self.projected_build_score, self.projected_build_score + 120.0) * 0.45
         )
-        self._melody_h_rows = _get_compiled_harmony_melody_rows(self.harmonies_spec, self.harmony_weights)
+        self._melody_h_rows = _get_compiled_harmony_melody_rows(
+            self.harmonies_spec,
+            self.harmony_weights,
+            self.base_harmony_weights,
+        )
         self._role_shift_cache: dict[tuple[int, bool, bool, bool], float] = {}
         self._enh_ev_cache: dict[float | None, float] = {}
         self._note_pack_cache: dict[tuple[str, int], float] = {}
@@ -673,6 +770,7 @@ class CeilingLedger:
             self.coins // 100,
             sum(self.note_counts.get(m, 0) for m in self.core_note_ids) // 15,
             tuple(self.harmony_weights),
+            tuple(self.base_harmony_weights),
         )
         cached_lam = _LAMBDA_COIN_LRU.get(lam_key)
         if cached_lam is not None:
@@ -1557,10 +1655,10 @@ class EconomyEngine:
             if lv_i <= 0:
                 continue
             hw = int(harmony_weights[i]) if i < len(harmony_weights) else 1
-            if hw < 0:
+            if hw < 0 and hw != -2:
                 continue  # Explicitly ignored 0-value harmony
-            unlock_g = HARMONY_TIER_UNLOCK_GAIN.get(hw, 0.44)
-            step_g = HARMONY_TIER_STEP_GAIN.get(hw, 0.24)
+            unlock_g = HARMONY_F20_UNLOCK_GAIN.get(hw, 0.44)
+            step_g = HARMONY_F20_STEP_GAIN.get(hw, 0.24)
             u += unlock_g + max(0, lv_i - 1) * step_g
         return u
 
@@ -2817,6 +2915,7 @@ def build_ledger_from_runtime_state(
         frozenset(st.forbidden_names),
         tuple(h[0] for h in st.harmonies_spec),
         tuple(st.harmony_weights),
+        tuple(getattr(st, "base_harmony_weights", None) or ()),
         st.master_note,
         tuple(sorted(owned_map.items())),
         pink_cnt,
@@ -2846,6 +2945,7 @@ def build_ledger_from_runtime_state(
         forbidden_names=set(st.forbidden_names),
         harmonies_spec=list(st.harmonies_spec),
         harmony_weights=list(st.harmony_weights),
+        base_harmony_weights=list(getattr(st, "base_harmony_weights", None) or ()),
         master_note=st.master_note,
         core_note_ids=list(st.core_note_ids),
         core_note_freq=dict(st.core_note_freq),

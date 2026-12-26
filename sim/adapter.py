@@ -1690,10 +1690,15 @@ class PolicyOverrides:
     max_refresh_specified_drink: int = 6
     ocr_miss_rate: float = 0.0
     hc_switches: tuple[tuple[str, Any], ...] = ()
+    harmony_overrides: tuple[tuple[str, str], ...] = ()
 
     def with_updates(self, **kwargs: Any) -> PolicyOverrides:
         if "hc_switches" in kwargs and isinstance(kwargs["hc_switches"], dict):
             kwargs["hc_switches"] = tuple(sorted(kwargs["hc_switches"].items()))
+        if "harmony_overrides" in kwargs and isinstance(kwargs["harmony_overrides"], dict):
+            kwargs["harmony_overrides"] = tuple(
+                sorted((str(k), str(v)) for k, v in kwargs["harmony_overrides"].items())
+            )
         return replace(self, **kwargs)
 
 
@@ -1910,6 +1915,7 @@ class ProductionPolicyAdapter:
             enable_whitelist_sealing=overrides.enable_whitelist_sealing,
             enable_9k_note_cap=overrides.enable_9k_note_cap,
             enable_ceiling_core=overrides.enable_ceiling_core,
+            harmony_overrides=dict(overrides.harmony_overrides),
         )
         st.generated_priority_list = list(team.priority_list)
         st.max_refresh_general = int(overrides.max_refresh_general)

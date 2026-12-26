@@ -1091,3 +1091,218 @@ def test_on_demand_admin_elevation_for_win32_and_adb_bypass(
         assert len(stub.started_configs) == 1
     finally:
         win.close()
+
+
+def test_launch_page_three_tier_concerto_chips_27b_input_and_preset_persistence(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """59B concerto chips cycle default -> boost -> suppress -> default, sync with 27B/drawer, and persist in presets."""
+    from gui.pages.launch_page import LaunchPage
+    from sim.data_loader import BENCHMARK_PRESETS
+
+    store = SettingsStore(project_root=tmp_path)
+    lp = LaunchPage(settings_store=store, tokens=LIGHT_TOKENS)
+
+    # 1. Load 59B preset -> 6 interactive concerto chips start at ConcertoChipDefault
+    fire_code = str(BENCHMARK_PRESETS["balanced_444"]["code"])
+    lp._code_edit.setText(fire_code)
+    qapp.processEvents()
+    assert len(lp._concerto_chips) == 6
+    btn0, name0, _disc0, _bw0, _mels0 = lp._concerto_chips[0]
+    btn4, name4, _disc4, _bw4, _mels4 = lp._concerto_chips[4]
+    assert btn0.objectName() == "ConcertoChipDefault"
+    assert btn0.text() == name0
+    assert lp._reset_harmony_btn.isHidden() is True
+
+    # 2. Left-click cycles: Default -> ★ Boost -> ↓ Suppress -> Default
+    btn0.click()
+    qapp.processEvents()
+    assert btn0.objectName() == "ConcertoChipBoost"
+    assert btn0.text() == f"★ {name0}"
+    assert store.harmony_overrides == {name0: "boost"}
+    assert f"+{name0}" in lp._harmony_override_edit.text()
+    assert lp._reset_harmony_btn.isHidden() is False
+
+    btn0.click()
+    qapp.processEvents()
+    assert btn0.objectName() == "ConcertoChipSuppress"
+    assert btn0.text() == f"↓ {name0}"
+    assert store.harmony_overrides == {name0: "suppress"}
+    assert f"-{name0}" in lp._harmony_override_edit.text()
+
+    btn0.click()
+    qapp.processEvents()
+    assert btn0.objectName() == "ConcertoChipDefault"
+    assert store.harmony_overrides == {}
+    assert lp._reset_harmony_btn.isHidden() is True
+
+    # 3. Combine Boost + Suppress, verify RunConfig & saved preset persistence
+    btn0.click()  # boost
+    btn4.click()  # boost
+    btn4.click()  # suppress
+    qapp.processEvents()
+    expected_ov = {name0: "boost", name4: "suppress"}
+    assert store.harmony_overrides == expected_ov
+    run_cfg = lp.build_run_config(resume=False)
+    assert run_cfg.harmony_overrides == expected_ov
+
+    saved = store.add_saved_preset(
+        "火队调权测试",
+        fire_code,
+        harmony_overrides=store.harmony_overrides,
+    )
+    lp._rebuild_preset_bar()
+    assert "协奏调权：" in lp._preset_buttons[saved["id"]].toolTip()
+
+    # Switching to default starter preset clears overrides; switching back restores chip states!
+    lp._apply_saved_preset("preset_water_553")
+    qapp.processEvents()
+    assert store.harmony_overrides == {}
+
+    lp._apply_saved_preset(saved["id"])
+    qapp.processEvents()
+    assert store.harmony_overrides == expected_ov
+    assert lp._concerto_chips[0][0].objectName() == "ConcertoChipBoost"
+    assert lp._concerto_chips[4][0].objectName() == "ConcertoChipSuppress"
+
+    # Reload SettingsStore from disk -> saved preset & active harmony_overrides survive cleanly
+    reloaded = SettingsStore(project_root=tmp_path)
+    assert reloaded.harmony_overrides == expected_ov
+    reloaded_preset = next(p for p in reloaded.saved_presets if p["id"] == saved["id"])
+    assert reloaded_preset["harmony_overrides"] == expected_ov
+
+    # Reset button clears everything
+    lp._reset_harmony_btn.click()
+    qapp.processEvents()
+    assert store.harmony_overrides == {}
+    assert lp._concerto_chips[0][0].objectName() == "ConcertoChipDefault"
+
+    # 4. 27B discless preset renders inline override input synced with drawer & store
+    light_code = str(BENCHMARK_PRESETS["light_721"]["code"])
+    lp._code_edit.setText(light_code)
+    qapp.processEvents()
+    assert lp._concerto_chips == []
+    assert lp._inline_27b_harmony_edit is not None
+    lp._inline_27b_harmony_edit.setText("+开拓明日, -开始对话")
+    qapp.processEvents()
+    assert store.harmony_overrides == {"开拓明日": "boost", "开始对话": "suppress"}
+    assert lp._harmony_override_edit.text() == "+开拓明日, -开始对话"
+
+
+def test_launch_page_4star_disc_cross_lang_preset_sync_stale_meta_and_live_width(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """Verify 4-star parent mapping, cross-lang chip sync, preset override matching, stale label, and LivePage width."""
+    from gui.pages.launch_page import LaunchPage
+    from gui.pages.live_page import LivePage
+    from runtime.state_bridge import StateBridge
+    from sim.data_loader import BENCHMARK_PRESETS, encode_share_code, load_team_from_share_code
+
+    # 1. 4-star + two 5-star discs (5 concertos): exact parent disc mapping & sibling expansion
+    fire_team = load_team_from_share_code(BENCHMARK_PRESETS["balanced_444"]["code"], lang="cn")
+    cids = [t.id for t in fire_team.trekkers]
+    blocks = [([0, 1], [6, 6, 6, 6, 0, 0, 0, 0, 0, 0, 0, 0]) for _ in range(3)]
+    code_4star = encode_share_code(cids, blocks, main_disc_ids=[213005, 214054, 214053])
+
+    store = SettingsStore(project_root=tmp_path)
+    store.set("preset_code", code_4star, auto_save=True)
+    lp = LaunchPage(settings_store=store, tokens=LIGHT_TOKENS)
+    try:
+        assert lp._team is not None
+        assert lp._team.concerto_disc_indices == (0, 1, 1, 2, 2)
+        assert len(lp._concerto_chips) == 5
+        # Chip 2 ('交响乐盒') belongs to disc 1 ('微小的乐园'), NOT disc 2 ('欢聚时刻')
+        assert lp._concerto_chips[1][2] == lp._team.main_disc_names[1]
+        assert lp._concerto_chips[2][2] == lp._team.main_disc_names[1]
+        assert lp._concerto_chips[3][2] == lp._team.main_disc_names[2]
+
+        # Parent-disc override on disc 1 ('微小的乐园'), then clicking chip 2 expands ONLY sibling chip 1
+        lp._harmony_override_edit.setText(f"+{lp._team.main_disc_names[1]}")
+        qapp.processEvents()
+        assert lp._concerto_chips[1][0].objectName() == "ConcertoChipBoost"
+        assert lp._concerto_chips[2][0].objectName() == "ConcertoChipBoost"
+        assert lp._concerto_chips[3][0].objectName() == "ConcertoChipDefault"
+
+        lp._concerto_chips[2][0].click()  # boost -> suppress
+        qapp.processEvents()
+        assert lp._concerto_chips[1][0].objectName() == "ConcertoChipBoost"
+        assert lp._concerto_chips[2][0].objectName() == "ConcertoChipSuppress"
+        assert lp._concerto_chips[3][0].objectName() == "ConcertoChipDefault"
+
+        # 2. Cross-language switch (CN -> EN) keeps chip state synced & clicking replaces CN key cleanly
+        fire_code = str(BENCHMARK_PRESETS["balanced_444"]["code"])
+        lp._code_edit.setText(fire_code)
+        lp._harmony_override_edit.setText("+红枫漫舞")
+        qapp.processEvents()
+        assert lp._concerto_chips[0][0].objectName() == "ConcertoChipBoost"
+
+        en_idx = lp._region_combo.findData("en")
+        lp._region_combo.setCurrentIndex(en_idx)
+        qapp.processEvents()
+        assert lp._concerto_chips[0][0].objectName() == "ConcertoChipBoost"
+        assert lp._concerto_chips[0][0].text().startswith("★ ")
+
+        # Clicking EN chip cycles boost -> suppress and replaces the old CN key (no ghost duplicate)
+        lp._concerto_chips[0][0].click()
+        qapp.processEvents()
+        assert lp._concerto_chips[0][0].objectName() == "ConcertoChipSuppress"
+        assert len(store.harmony_overrides) == 1
+        assert list(store.harmony_overrides.values()) == ["suppress"]
+
+        # 3. Pasting a different 59B ShareCode surfaces stale overrides explicitly in metadata label
+        cn_idx = lp._region_combo.findData("cn")
+        lp._region_combo.setCurrentIndex(cn_idx)
+        lp._harmony_override_edit.setText("+红枫漫舞")
+        qapp.processEvents()
+        lp._code_edit.setText(code_4star)
+        qapp.processEvents()
+        assert "其他队伍调权" in lp._notes_meta_lbl.text()
+        assert lp._reset_harmony_btn.isHidden() is False
+    finally:
+        lp.close()
+
+    # 4. Two saved presets with identical code+forbidden but different harmony_overrides highlight accurately
+    store2 = SettingsStore(project_root=tmp_path / "p_sync")
+    fire_code = str(BENCHMARK_PRESETS["balanced_444"]["code"])
+    store2.set_saved_presets([
+        {"id": "p_default", "name": "火队默认", "code": fire_code, "forbidden": "", "harmony_overrides": {}},
+        {
+            "id": "p_boost",
+            "name": "火队提权",
+            "code": fire_code,
+            "forbidden": "",
+            "harmony_overrides": {"红枫漫舞": "boost"},
+        },
+    ])
+    store2.update({"preset_code": fire_code, "harmony_overrides": {"红枫漫舞": "boost"}}, auto_save=True)
+    lp2 = LaunchPage(settings_store=store2, tokens=DARK_TOKENS)
+    try:
+        assert lp2._active_preset_id == "p_boost"
+        assert lp2._preset_buttons["p_boost"].isChecked() is True
+        assert lp2._preset_buttons["p_default"].isChecked() is False
+
+        # Resetting overrides automatically shifts highlight to p_default
+        lp2._reset_harmony_btn.click()
+        qapp.processEvents()
+        assert lp2._active_preset_id == "p_default"
+        assert lp2._preset_buttons["p_default"].isChecked() is True
+    finally:
+        lp2.close()
+
+    # 5. LivePage concerto name label accommodates 7-char CN names + '★ ' prefix & sets tooltip
+    live = LivePage(state_bridge=StateBridge(), tokens=LIGHT_TOKENS)
+    try:
+        live.stop_polling()
+        name_lbl, _bar, _lv_lbl = live._concerto_rows[0]
+        assert name_lbl.minimumWidth() >= 114
+        live.apply_snapshot({
+            "concertos": {
+                "discs": ["测试秘纹"],
+                "total_levels": 3,
+                "levels": [{"name": "一望无际的晴空", "level": 3, "weight": 4}],
+            }
+        })
+        assert name_lbl.text() == "★ 一望无际的晴空"
+        assert name_lbl.toolTip() == "★ 一望无际的晴空"
+    finally:
+        live.close()

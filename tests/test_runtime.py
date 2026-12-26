@@ -663,3 +663,338 @@ def test_admin_elevation_launch_spec_and_controller_helper(tmp_path: Path):
     assert Path(cwd_bin) == tmp_path.resolve()
     assert "--page launch" in params_bin
     assert "--screenshot-dir" not in params_bin
+
+
+def test_three_tier_harmony_overrides_parsing_shop_pull_and_f20_dp(tmp_path: Path):
+    """Verify 3-tier manual concerto overrides (default / boost=4 / suppress=-2) end-to-end."""
+    setup_standalone_paths(PROJECT_ROOT)
+    from custom.climb_tower.auto_tower_ex.ceiling_core import (
+        EconomyEngine,
+        _get_compiled_harmony_melody_rows,
+        build_ledger_from_runtime_state,
+    )
+    from custom.climb_tower.auto_tower_ex.discs import (
+        HARMONY_WEIGHT_BOOST,
+        HARMONY_WEIGHT_SUPPRESS,
+        apply_harmony_overrides,
+        format_harmony_overrides_text,
+        parse_harmony_overrides,
+    )
+    from custom.climb_tower.auto_tower_ex.preset import decode_share_code
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
+    from custom.climb_tower.climb_tower_potential.state import State
+    from runtime.maa_engine import RunConfig, build_pipeline_override
+    from sim.adapter import PolicyOverrides, ProductionPolicyAdapter
+    from sim.data_loader import BENCHMARK_PRESETS, load_team_from_share_code
+
+    # 1. Text & dict parser + punctuation normalization round-trip
+    parsed = parse_harmony_overrides("+红枫漫舞, -开始「对话」; 优雅舞姿:boost, 只开1级：鬼魅香氛")
+    assert parsed == {
+        "红枫漫舞": "boost",
+        "开始「对话」": "suppress",
+        "优雅舞姿": "boost",
+        "鬼魅香氛": "suppress",
+    }
+    formatted = format_harmony_overrides_text(parsed)
+    assert parse_harmony_overrides(formatted) == parsed
+
+    # 2. Concerto-level override takes precedence over parent Main Disc override
+    fire_code = str(BENCHMARK_PRESETS["balanced_444"]["code"])
+    decoded_59b = decode_share_code(fire_code, lang="cn")
+    State.reset()
+    Universal650State.reset_session(
+        decoded_preset=decoded_59b,
+        forbidden_names=set(),
+        enable_ceiling_core=True,
+        harmony_overrides={
+            "猫之珍藏": "boost",   # Parent disc #2 (covers 喵神诅咒 & 灭世烈焰)
+            "灭世烈焰": "suppress",  # Specific concerto inside disc #2 -> overrides to -2
+        },
+    )
+    assert len(Universal650State.harmonies_spec) == 6
+    names_59b = [nm for nm, _ in Universal650State.harmonies_spec]
+    p_idx = names_59b.index("灭世烈焰")
+    m_idx = names_59b.index("喵神诅咒")
+    assert Universal650State.harmony_weights[m_idx] == HARMONY_WEIGHT_BOOST
+    assert Universal650State.harmony_weights[p_idx] == HARMONY_WEIGHT_SUPPRESS
+
+    # 3. 27B discless ShareCode applies overrides automatically when discs are discovered later + checkpoint update
+    light_code = str(BENCHMARK_PRESETS["light_721"]["code"])
+    decoded_27b = decode_share_code(light_code, lang="cn")
+    cp_log = tmp_path / "record.txt"
+    Universal650State.reset_session(
+        decoded_preset=decoded_27b,
+        forbidden_names=set(),
+        log_file_path=str(cp_log),
+        harmony_overrides="+开拓明日, -开始对话",
+    )
+    assert Universal650State.concertos_discovered is False
+    light_team = load_team_from_share_code(light_code, lang="cn")
+    Universal650State.set_discovered_concertos(
+        list(light_team.main_disc_names),
+        light_team.harmonies_spec,
+        disc_ids=light_team.main_disc_ids,
+    )
+    light_h_names = [nm for nm, _ in Universal650State.harmonies_spec]
+    assert Universal650State.harmony_weights[light_h_names.index("开拓明日")] == HARMONY_WEIGHT_BOOST
+    assert Universal650State.harmony_weights[light_h_names.index("开始「对话」")] == HARMONY_WEIGHT_SUPPRESS
+    assert Universal650State.save_checkpoint() is True
+
+    # Resume checkpoint after user flips override mid-run -> keeps run progress AND recomputes new weights
+    Universal650State.reset_session(
+        decoded_preset=decoded_27b,
+        forbidden_names=set(),
+        log_file_path=str(cp_log),
+        harmony_overrides={"开始「对话」": "boost"},
+    )
+    assert Universal650State.try_restore_checkpoint() is True
+    assert Universal650State.harmony_weights[light_h_names.index("开始「对话」")] == HARMONY_WEIGHT_BOOST
+    assert Universal650State.harmony_weights[light_h_names.index("开拓明日")] != HARMONY_WEIGHT_BOOST
+
+    # 4. Compiled F1-F19 rows: suppress (-2) compiles ONLY Lv.1 (zero Lv.2..5 pull), boost (4) > tier 3
+    synthetic_spec = [
+        (
+            "协奏甲",
+            [(1, {"melody_of_skill": 10}), (2, {"melody_of_skill": 25}), (3, {"melody_of_skill": 40})],
+        ),
+        (
+            "协奏乙",
+            [(1, {"melody_of_luck": 10}), (2, {"melody_of_luck": 25}), (3, {"melody_of_luck": 40})],
+        ),
+    ]
+    rows_suppressed = _get_compiled_harmony_melody_rows(synthetic_spec, [-2, 3], [3, 3])
+    assert len(rows_suppressed["melody_of_skill"]) == 1
+    assert rows_suppressed["melody_of_skill"][0][2] == 10.0  # Exclusive melody: only Lv.1 threshold (10) exists!
+    assert len(rows_suppressed["melody_of_luck"]) == 3
+
+    # Shared-melody protection (Mode A): when suppressed concerto shares melody_of_lux with active concerto,
+    # exclusive melody_of_ultimate is cut to Lv.1-only, while shared melody_of_lux keeps full Lv.1..3 base pull!
+    shared_spec = [
+        (
+            "降权协奏",
+            [
+                (1, {"melody_of_lux": 10, "melody_of_ultimate": 10}),
+                (2, {"melody_of_lux": 25, "melody_of_ultimate": 25}),
+                (3, {"melody_of_lux": 40, "melody_of_ultimate": 40}),
+            ],
+        ),
+        (
+            "主力协奏",
+            [
+                (1, {"melody_of_lux": 10, "melody_of_skill": 10}),
+                (2, {"melody_of_lux": 25, "melody_of_skill": 25}),
+                (3, {"melody_of_lux": 40, "melody_of_skill": 40}),
+            ],
+        ),
+    ]
+    rows_shared = _get_compiled_harmony_melody_rows(shared_spec, [-2, 4], [3, 3])
+    assert len(rows_shared["melody_of_ultimate"]) == 1  # Exclusive waste note cut above Lv.1!
+    assert len(rows_shared["melody_of_lux"]) == 6       # Shared main note keeps all 3+3 rows!
+    assert len(rows_shared["melody_of_skill"]) == 3
+
+    # F1-F19 marginal note value: already at 12 notes (Lv.1 unlocked), suppressed concerto gets 0 threshold pull
+    Universal650State.set_discovered_concertos(["测试秘纹"], synthetic_spec, harmony_weights=[-2, 3])
+    Universal650State.shop_visits = 2
+    Universal650State.note_counts = {"melody_of_skill": 15, "melody_of_luck": 15}
+    ledger_sup = build_ledger_from_runtime_state(coins=1000, in_shop=True, shop_type="regular")
+    econ_sup = EconomyEngine(ledger_sup)
+    v_sup_pack = econ_sup.note_pack_value("melody_of_skill", 5)
+    v_t3_pack = econ_sup.note_pack_value("melody_of_luck", 5)
+
+    Universal650State.set_discovered_concertos(["测试秘纹"], synthetic_spec, harmony_weights=[3, 4])
+    ledger_bst = build_ledger_from_runtime_state(coins=1000, in_shop=True, shop_type="regular")
+    econ_bst = EconomyEngine(ledger_bst)
+    v_t3_pack_b = econ_bst.note_pack_value("melody_of_skill", 5)
+    v_bst_pack = econ_bst.note_pack_value("melody_of_luck", 5)
+    assert v_bst_pack > v_t3_pack_b > v_sup_pack + 0.15
+
+    # 5. F20 15-note 万籁之音 DP: boost (4) beats normal limited (3); activity (1) beats Lv.2+ on suppress (-2)
+    stock_tie = {"melody_of_skill": 25, "melody_of_luck": 25, "melody_of_stamina": 15}
+    _plan_b, _, lvs_boost_b = EconomyEngine.plan_ceiling_note_edit(
+        stock_tie, synthetic_spec, harmony_weights=[3, 4], base_score_no_h=9200
+    )
+    assert lvs_boost_b == (2, 3)
+
+    _plan_s, _, lvs_sup_a = EconomyEngine.plan_ceiling_note_edit(
+        {"melody_of_skill": 10, "melody_of_luck": 10, "melody_of_stamina": 15},
+        synthetic_spec,
+        harmony_weights=[-2, 1],
+        base_score_no_h=9200,
+    )
+    assert lvs_sup_a == (1, 2)
+
+    # 6. RunConfig -> pipeline_override & Simulator PolicyOverrides propagation
+    cfg = RunConfig(preset_code=fire_code, harmony_overrides={"红枫漫舞": "boost", "灭世烈焰": "suppress"})
+    po = build_pipeline_override(cfg, PROJECT_ROOT)
+    assert po["星塔_入口_agent"]["attach"]["harmony_overrides"] == {
+        "红枫漫舞": "boost",
+        "灭世烈焰": "suppress",
+    }
+
+    fire_team = load_team_from_share_code(fire_code, lang="cn")
+    adapter = ProductionPolicyAdapter()
+    ov = PolicyOverrides().with_updates(harmony_overrides={"红枫漫舞": "boost", "灭世烈焰": "suppress"})
+    with adapter.simulation_scope():
+        adapter.start_run(fire_team, ov, dict(fire_team.starting_notes), ocr_seed=1)
+        sim_names = [nm for nm, _ in adapter.u650_state.harmonies_spec]
+        assert adapter.u650_state.harmony_weights[sim_names.index("红枫漫舞")] == HARMONY_WEIGHT_BOOST
+        assert adapter.u650_state.harmony_weights[sim_names.index("灭世烈焰")] == HARMONY_WEIGHT_SUPPRESS
+        assert apply_harmony_overrides(fire_team.harmonies_spec, list(fire_team.harmony_weights), {}) == list(
+            fire_team.harmony_weights
+        )
+
+
+def test_harmony_overrides_edge_cases_delimiters_alignment_checkpoint_and_lru(tmp_path: Path):
+    """Regression coverage for comma/star names, unknown disc_id alignment, checkpoint base_weights, and LRU key."""
+    setup_standalone_paths(PROJECT_ROOT)
+    from custom.climb_tower.auto_tower_ex.ceiling_core import CeilingLedger, _LAMBDA_COIN_LRU
+    from custom.climb_tower.auto_tower_ex.discs import (
+        HARMONY_WEIGHT_BOOST,
+        HARMONY_WEIGHT_SUPPRESS,
+        _build_harmonies_spec_from_disc_ids,
+        _infer_harmony_weights,
+        apply_harmony_overrides,
+        format_harmony_overrides_text,
+        parse_harmony_overrides,
+    )
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
+    from gui.settings_store import format_harmony_overrides, sanitize_harmony_overrides
+    from sim.data_loader import BENCHMARK_PRESETS, load_team_from_share_code
+
+    # 1. Official names with embedded commas & leading stars must parse and match cleanly
+    d_wind, h_wind = _build_harmonies_spec_from_disc_ids([214059, 214007, 214062], lang="cn")
+    bw_wind = _infer_harmony_weights(d_wind, h_wind, disc_ids=[214059, 214007, 214062])
+    ov_str = "+飞吧，笼中鸟, -午夜，堕天使, 美好，尽在昨日:suppress"
+    parsed_w = parse_harmony_overrides(ov_str)
+    assert parsed_w == {
+        "飞吧，笼中鸟": "boost",
+        "午夜，堕天使": "suppress",
+        "美好，尽在昨日": "suppress",
+    }
+    assert sanitize_harmony_overrides(format_harmony_overrides(parsed_w)) == parsed_w
+    applied_w = apply_harmony_overrides(h_wind, bw_wind, ov_str, disc_names=d_wind, disc_ids=[214059, 214007, 214062])
+    assert applied_w == [
+        HARMONY_WEIGHT_BOOST,
+        HARMONY_WEIGHT_BOOST,
+        HARMONY_WEIGHT_SUPPRESS,
+        HARMONY_WEIGHT_SUPPRESS,
+        HARMONY_WEIGHT_SUPPRESS,
+        HARMONY_WEIGHT_SUPPRESS,
+    ]
+
+    # Leading-star 4-star disc names (dict, prefixed text, and colon syntax)
+    d_star, h_star = _build_harmonies_spec_from_disc_ids([213005, 213017, 214053], lang="cn")
+    bw_star = _infer_harmony_weights(d_star, h_star, disc_ids=[213005, 213017, 214053])
+    for raw_star in (
+        {"★~嘭嘭少女~★": "suppress", "★~转转人生~★": "boost"},
+        "-★~嘭嘭少女~★, +★~转转人生~★",
+        "★~嘭嘭少女~★:suppress, ★~转转人生~★:boost",
+    ):
+        ap_star = apply_harmony_overrides(h_star, bw_star, raw_star, disc_names=d_star, disc_ids=[213005, 213017, 214053])
+        assert ap_star[0] == HARMONY_WEIGHT_SUPPRESS
+        assert ap_star[1] == HARMONY_WEIGHT_BOOST
+
+    # KR comma-containing concerto name survives format -> sanitize roundtrip cleanly
+    d_kr, h_kr = _build_harmonies_spec_from_disc_ids([214072, 214073, 214063], lang="kr")
+    kr_c0, kr_c1 = h_kr[0][0], h_kr[1][0]
+    kr_fmt = format_harmony_overrides_text({kr_c0: "boost", kr_c1: "suppress"})
+    kr_reparsed = sanitize_harmony_overrides(kr_fmt)
+    assert kr_reparsed == {kr_c0: "boost", kr_c1: "suppress"}
+
+    # 2. Unknown disc_id in slot 0 keeps slots 1 and 2 aligned (no left-shift)
+    d_ok, h_ok = _build_harmonies_spec_from_disc_ids([214054, 214053, 214041], lang="cn")
+    bw_al = _infer_harmony_weights(["未知秘纹", d_ok[1], d_ok[2]], h_ok, disc_ids=[999999, 214053, 214041])
+    assert bw_al[:2] == [1, 1]
+    assert bw_al[2:4] == _infer_harmony_weights([d_ok[1]], h_ok[2:4], disc_ids=[214053])
+    assert bw_al[4:6] == _infer_harmony_weights([d_ok[2]], h_ok[4:6], disc_ids=[214041])
+    ap_al = apply_harmony_overrides(
+        h_ok,
+        [1, 1, 3, 3, 2, 2],
+        {d_ok[2]: "boost"},
+        disc_names=["未知秘纹", d_ok[1], d_ok[2]],
+        disc_ids=[999999, 214053, 214041],
+    )
+    assert ap_al == [1, 1, 3, 3, HARMONY_WEIGHT_BOOST, HARMONY_WEIGHT_BOOST]
+
+    # 3. Checkpoint restore preserves saved base_harmony_weights even when disc 0 is unrecognized & suppressed
+    fire_team = load_team_from_share_code(BENCHMARK_PRESETS["balanced_444"]["code"], lang="cn")
+    cp_log = tmp_path / "cp_bw.txt"
+    Universal650State.reset_session(
+        decoded_preset=fire_team.decoded_preset,
+        forbidden_names=set(),
+        log_file_path=str(cp_log),
+        harmony_overrides={"红枫漫舞": "suppress"},
+    )
+    Universal650State.set_discovered_concertos(
+        ["未知秘纹", fire_team.main_disc_names[1], fire_team.main_disc_names[2]],
+        fire_team.harmonies_spec,
+        harmony_weights=[-2, 3, 3, 3, 2, 2],
+        base_harmony_weights=[3, 3, 3, 3, 2, 2],
+    )
+    assert Universal650State.save_checkpoint() is True
+
+    Universal650State.concertos_discovered = False
+    Universal650State.harmonies_spec = []
+    Universal650State.base_harmony_weights = []
+    Universal650State.harmony_weights = []
+    assert Universal650State.try_restore_checkpoint() is True
+    assert Universal650State.base_harmony_weights == [3, 3, 3, 3, 2, 2]
+    assert Universal650State.harmony_weights == [-2, 3, 3, 3, 2, 2]
+
+    # 4. _LAMBDA_COIN_LRU cache key includes base_harmony_weights (no cross-tier collision)
+    full_owned = {(t.name, nm): 6 for t in fire_team.trekkers for nm in t.lv6_cores}
+    _LAMBDA_COIN_LRU.clear()
+    l_hi = CeilingLedger(
+        decoded_preset=fire_team.decoded_preset,
+        forbidden_names=set(),
+        harmonies_spec=fire_team.harmonies_spec,
+        harmony_weights=[-2, -2, 3, 3, 3, 3],
+        base_harmony_weights=[3, 3, 3, 3, 3, 3],
+        master_note=fire_team.master_melody,
+        core_note_ids=list(fire_team.core_note_ids),
+        core_note_freq=dict(fire_team.core_note_freq),
+        owned_levels=full_owned,
+        pink_core_count=6,
+        note_counts={m: 20 for m in fire_team.core_note_ids},
+        coins=100,
+        shop_visits=3,
+        in_shop=True,
+        shop_type="regular",
+        shop_refresh_remaining=1,
+        plus3_used=4,
+        plus3_reliable=True,
+        enhance_plus2_used=3,
+        enhance_streak_f=0,
+        obs_p=False,
+        obs_q=False,
+    )
+    lam_hi = l_hi.lambda_coin
+    l_lo = CeilingLedger(
+        decoded_preset=fire_team.decoded_preset,
+        forbidden_names=set(),
+        harmonies_spec=fire_team.harmonies_spec,
+        harmony_weights=[-2, -2, 3, 3, 3, 3],
+        base_harmony_weights=[0, 0, 3, 3, 3, 3],
+        master_note=fire_team.master_melody,
+        core_note_ids=list(fire_team.core_note_ids),
+        core_note_freq=dict(fire_team.core_note_freq),
+        owned_levels=full_owned,
+        pink_core_count=6,
+        note_counts={m: 20 for m in fire_team.core_note_ids},
+        coins=100,
+        shop_visits=3,
+        in_shop=True,
+        shop_type="regular",
+        shop_refresh_remaining=1,
+        plus3_used=4,
+        plus3_reliable=True,
+        enhance_plus2_used=3,
+        enhance_streak_f=0,
+        obs_p=False,
+        obs_q=False,
+    )
+    lam_lo_cached = l_lo.lambda_coin
+    _LAMBDA_COIN_LRU.clear()
+    lam_lo_fresh = l_lo._compute_coin_shadow_price()
+    assert abs(lam_lo_cached - lam_lo_fresh) < 1e-9
+    assert abs(lam_hi - lam_lo_fresh) > 1e-5

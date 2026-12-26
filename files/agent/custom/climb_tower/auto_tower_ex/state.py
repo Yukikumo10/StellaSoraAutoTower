@@ -93,7 +93,9 @@ class Universal650State:
     concertos_discovered: bool = False
     discovered_discs: list[str] = []
     harmonies_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]] = []
+    base_harmony_weights: list[int] = []
     harmony_weights: list[int] = []
+    harmony_overrides: dict[str, str] = {}
     master_note: str = ""
     core_note_ids: list[str] = []
     core_note_freq: dict[str, int] = {}
@@ -235,8 +237,9 @@ class Universal650State:
         enable_whitelist_sealing: bool = True,
         enable_9k_note_cap: bool = True,
         enable_ceiling_core: bool = True,
+        harmony_overrides: Any = None,
     ) -> None:
-        from .discs import _build_harmonies_spec_from_disc_ids
+        from .discs import _build_harmonies_spec_from_disc_ids, parse_harmony_overrides
         from .progress import _compute_base_note_tier, _compute_hypercarry_mode
 
         cls.enable_ceiling_core = bool(enable_ceiling_core)
@@ -291,7 +294,9 @@ class Universal650State:
         cls.concertos_discovered = False
         cls.discovered_discs = []
         cls.harmonies_spec = []
+        cls.base_harmony_weights = []
         cls.harmony_weights = []
+        cls.harmony_overrides = parse_harmony_overrides(harmony_overrides)
         cls.master_note = str(decoded_preset.get("master_melody") or "")
         cls.core_note_ids = [cls.master_note] if cls.master_note else []
         cls.core_note_freq = {}
@@ -356,6 +361,16 @@ class Universal650State:
             f"12层后提前抓替补={label(cls.donor_stop_loss_after_f12, requires_donor=True)} | "
             f"动态替补容量={label(cls.donor_effective_cap, requires_donor=True)}"
         )
+
+    @classmethod
+    def harmony_overrides_summary_text(cls) -> str:
+        if not cls.harmony_overrides:
+            return "默认"
+        parts = [
+            f"{'★' if mode == 'boost' else '↓'}{name}"
+            for name, mode in cls.harmony_overrides.items()
+        ]
+        return " / ".join(parts)
 
     @classmethod
     def plus3_summary_text(cls) -> str:
@@ -519,7 +534,9 @@ class Universal650State:
                 "junk_note_count": int(cls.junk_note_count),
                 "discovered_discs": list(cls.discovered_discs),
                 "harmonies_spec": harmonies_snap,
+                "base_harmony_weights": list(cls.base_harmony_weights),
                 "harmony_weights": list(cls.harmony_weights),
+                "harmony_overrides": dict(cls.harmony_overrides),
                 "checkpoint_12f_record": cls.checkpoint_12f_record,
                 "potentials_reliable": bool(cls.potentials_reliable),
                 "resumed_without_checkpoint": bool(cls.resumed_without_checkpoint),
@@ -641,13 +658,41 @@ class Universal650State:
                     if lv_rows:
                         restored_spec.append((h_name, lv_rows))
             if restored_spec:
+                from .discs import normalize_harmony_key, parse_harmony_overrides
+
+                saved_overrides = parse_harmony_overrides(data.get("harmony_overrides"))
+                norm_saved_ov = {
+                    normalize_harmony_key(k): v
+                    for k, v in saved_overrides.items()
+                    if normalize_harmony_key(k)
+                }
+                norm_cur_ov = {
+                    normalize_harmony_key(k): v
+                    for k, v in cls.harmony_overrides.items()
+                    if normalize_harmony_key(k)
+                }
+                raw_bw = data.get("base_harmony_weights")
+                bw = (
+                    [max(0, min(3, int(w))) for w in raw_bw]
+                    if (isinstance(raw_bw, list) and len(raw_bw) == len(restored_spec))
+                    else None
+                )
                 raw_hw = data.get("harmony_weights")
                 hw = (
                     [int(w) for w in raw_hw]
-                    if isinstance(raw_hw, list) and len(raw_hw) == len(restored_spec)
+                    if (
+                        norm_saved_ov == norm_cur_ov
+                        and isinstance(raw_hw, list)
+                        and len(raw_hw) == len(restored_spec)
+                    )
                     else None
                 )
-                cls.set_discovered_concertos(raw_discs, restored_spec, harmony_weights=hw)
+                cls.set_discovered_concertos(
+                    raw_discs,
+                    restored_spec,
+                    harmony_weights=hw,
+                    base_harmony_weights=bw,
+                )
 
         # 恢复 State.owned_potentials
         raw_pots = data.get("owned_potentials")
@@ -831,20 +876,47 @@ class Universal650State:
         *,
         disc_ids: list[int] | tuple[int, ...] | None = None,
         harmony_weights: list[int] | tuple[int, ...] | None = None,
+        base_harmony_weights: list[int] | tuple[int, ...] | None = None,
     ) -> None:
         if not harmonies_spec:
             return
         cls.concertos_discovered = True
         cls.discovered_discs = list(disc_names)
         cls.harmonies_spec = harmonies_spec
-        if harmony_weights is not None and len(harmony_weights) == len(harmonies_spec):
-            cls.harmony_weights = [int(w) for w in harmony_weights]
-        else:
-            from .discs import _infer_harmony_weights
+        from .discs import _infer_harmony_weights, apply_harmony_overrides
 
-            cls.harmony_weights = _infer_harmony_weights(
+        has_explicit_base = (
+            base_harmony_weights is not None
+            and len(base_harmony_weights) == len(harmonies_spec)
+        )
+        if has_explicit_base:
+            inferred_base = [max(0, min(3, int(w))) for w in base_harmony_weights]
+        else:
+            inferred_base = _infer_harmony_weights(
                 list(disc_names), harmonies_spec, disc_ids=disc_ids
             )
+        cls.base_harmony_weights = list(inferred_base)
+        if harmony_weights is not None and len(harmony_weights) == len(harmonies_spec):
+            cls.harmony_weights = [int(w) for w in harmony_weights]
+            if not has_explicit_base:
+                for i, w_val in enumerate(cls.harmony_weights):
+                    if 0 <= w_val <= 3:
+                        cls.base_harmony_weights[i] = w_val
+        else:
+            cls.harmony_weights = apply_harmony_overrides(
+                harmonies_spec,
+                inferred_base,
+                cls.harmony_overrides,
+                disc_names=disc_names,
+                disc_ids=disc_ids,
+            )
+            if cls.harmony_overrides and cls.harmony_weights != inferred_base:
+                diff_tags = [
+                    f"{harmonies_spec[i][0]}({inferred_base[i]}->{cls.harmony_weights[i]})"
+                    for i in range(len(harmonies_spec))
+                    if cls.harmony_weights[i] != inferred_base[i]
+                ]
+                logger.info(f"[通用650] 协奏手动调权已生效: {', '.join(diff_tags)}")
         # 统计各音符在 6 协奏中出现频次，总母本优先取主控属性音符或出现最多者
         freq: dict[str, int] = {}
         for _, lv_rows in harmonies_spec:

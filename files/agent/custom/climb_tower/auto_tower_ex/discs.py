@@ -15,6 +15,220 @@ from .state import SETUP_MAIN_DISC_ROIS, Universal650State
 
 logger = get_u650_logger()
 
+HARMONY_OVERRIDE_BOOST = "boost"
+HARMONY_OVERRIDE_SUPPRESS = "suppress"
+HARMONY_OVERRIDE_MODES: frozenset[str] = frozenset((
+    HARMONY_OVERRIDE_BOOST,
+    HARMONY_OVERRIDE_SUPPRESS,
+))
+HARMONY_WEIGHT_BOOST = 4
+HARMONY_WEIGHT_SUPPRESS = -2
+
+_HARMONY_NORM_RE = re.compile(r"[\s·•,，。!！?？：:（）()\-_~～「」『』'\"’【】\[\]★↓↑]")
+_OVERRIDE_MODE_WORD_RE = r"(?:boost|up|high|\+1|4|提权|优先|suppress|lv1|low|down|-1|-2|只开1级|只开一级|压低)"
+_OVERRIDE_SUFFIX_COMMA_RE = re.compile(
+    rf"([:：]\s*{_OVERRIDE_MODE_WORD_RE})\s*[,，]+",
+    re.IGNORECASE,
+)
+_OVERRIDE_PREFIX_COMMA_RE = re.compile(
+    rf"[,，]+\s*(?=[+＋\-－★↓↑]|{_OVERRIDE_MODE_WORD_RE}\s*[:：])",
+    re.IGNORECASE,
+)
+_KNOWN_OVERRIDE_NORM_KEYS_CACHE: frozenset[str] | None = None
+
+
+def normalize_harmony_key(text: str) -> str:
+    """归一化协奏名或主秘纹名，忽略空白与常见标点符号以便跨入口稳定匹配。"""
+    return _HARMONY_NORM_RE.sub("", str(text or "")).lower()
+
+
+def _known_override_norm_keys() -> frozenset[str]:
+    """返回合并底表中所有五语主秘纹名与协奏名的归一化集合，用于区分名称内置逗号与分隔符逗号。"""
+    global _KNOWN_OVERRIDE_NORM_KEYS_CACHE
+    if _KNOWN_OVERRIDE_NORM_KEYS_CACHE is not None:
+        return _KNOWN_OVERRIDE_NORM_KEYS_CACHE
+    keys: set[str] = set()
+    try:
+        disc_by_id, _, cn_map = _load_merged_disc_rules()
+        for obj in list(disc_by_id.values()) + list(cn_map.values()):
+            if not isinstance(obj, dict):
+                continue
+            for fld in ("name_zh", "name_ja"):
+                val = obj.get(fld)
+                if val:
+                    nk = normalize_harmony_key(str(val))
+                    if nk:
+                        keys.add(nk)
+            names = obj.get("names")
+            if isinstance(names, dict):
+                for val in names.values():
+                    if val:
+                        nk = normalize_harmony_key(str(val))
+                        if nk:
+                            keys.add(nk)
+    except Exception:
+        pass
+    _KNOWN_OVERRIDE_NORM_KEYS_CACHE = frozenset(keys)
+    return _KNOWN_OVERRIDE_NORM_KEYS_CACHE
+
+
+def _normalize_override_mode(raw_mode: Any) -> str | None:
+    mode = str(raw_mode or "").strip().lower()
+    if mode in ("boost", "up", "high", "+1", "4", "提权", "优先"):
+        return HARMONY_OVERRIDE_BOOST
+    if mode in ("suppress", "lv1", "low", "down", "-1", "-2", "只开1级", "只开一级", "压低"):
+        return HARMONY_OVERRIDE_SUPPRESS
+    return None
+
+
+def _parse_single_override_token(tok: str) -> tuple[str, str, bool]:
+    """解析单个调权片段，返回 ``(mode, name_part, has_explicit_mode)``。"""
+    s = tok.strip()
+    if ":" in s or "：" in s:
+        for sep in (":", "："):
+            if sep not in s:
+                continue
+            left, right = [p.strip() for p in s.split(sep, 1)]
+            left_mode = _normalize_override_mode(left)
+            if left_mode is not None and right:
+                return left_mode, right, True
+            r_left, r_right = [p.strip() for p in s.rsplit(sep, 1)]
+            right_mode = _normalize_override_mode(r_right)
+            if right_mode is not None and r_left:
+                return right_mode, r_left, True
+
+    if s[0] in "+＋↑":
+        return HARMONY_OVERRIDE_BOOST, s[1:].strip(), True
+    if s[0] in "-－↓":
+        return HARMONY_OVERRIDE_SUPPRESS, s[1:].strip(), True
+    if s[0] == "★":
+        # 真实秘纹名（如「★~嘭嘭少女~★」「★Bam Bam Girl★」）首尾皆带 ★，保留原名；
+        # 仅首字符带 ★ 的简写（如「★红枫漫舞」）按提权前缀剥离。
+        if s.endswith("★") and len(s) >= 2:
+            return HARMONY_OVERRIDE_BOOST, s, False
+        return HARMONY_OVERRIDE_BOOST, s[1:].strip(), True
+    return HARMONY_OVERRIDE_BOOST, s, False
+
+
+def _partition_known_comma_tokens(tok: str, known_keys: frozenset[str]) -> list[str] | None:
+    """将含逗号的片段按原分隔符切分为若干已知秘纹/协奏词条；全部可命中底表时返回切片列表，否则返回 None。"""
+    parts = re.split(r"([,，]+)", tok)
+    n_atoms = (len(parts) + 1) // 2
+    if n_atoms <= 1 or n_atoms > 32:
+        return None
+    memo: dict[int, list[str] | None] = {}
+
+    def _solve(start: int) -> list[str] | None:
+        if start == n_atoms:
+            return []
+        if start in memo:
+            return memo[start]
+        for end in range(n_atoms, start, -1):
+            seg = "".join(parts[start * 2 : end * 2 - 1]).strip()
+            if not seg:
+                continue
+            _m, cand_name, _exp = _parse_single_override_token(seg)
+            if normalize_harmony_key(cand_name) in known_keys:
+                rest = _solve(end)
+                if rest is not None:
+                    res = [seg, *rest]
+                    memo[start] = res
+                    return res
+        memo[start] = None
+        return None
+
+    return _solve(0)
+
+
+def parse_harmony_overrides(raw: Any) -> dict[str, str]:
+    """解析协奏手动调权配置，统一返回 ``{名称: "boost" | "suppress"}``。
+
+    支持：
+    - ``dict[str, str]`` / ``Iterable[tuple[str, str]]``
+    - 文本简写：``+红枫漫舞, -鬼魅香氛``（前缀 ``+``/``★``/``↑`` 或无前缀为提权，``-``/``↓`` 为只开 1 级；
+      保留 ``飞吧，笼中鸟`` / ``★~嘭嘭少女~★`` / 韩服带逗号协奏名等真实名称中的内置标点）
+    """
+    if not raw:
+        return {}
+
+    out: dict[str, str] = {}
+    norm_to_key: dict[str, str] = {}
+
+    def _put(raw_key: Any, mode: str | None) -> None:
+        if mode not in HARMONY_OVERRIDE_MODES:
+            return
+        # 仅剥离纯符号前缀（不剥离 ★，避免破坏「★~嘭嘭少女~★」等官方名称）
+        clean_key = str(raw_key or "").strip().lstrip("+＋-－↓↑").strip()
+        norm_k = normalize_harmony_key(clean_key)
+        if not clean_key or not norm_k:
+            return
+        prev_key = norm_to_key.get(norm_k)
+        if prev_key is not None and prev_key != clean_key:
+            out.pop(prev_key, None)
+        norm_to_key[norm_k] = clean_key
+        out[clean_key] = mode
+
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            _put(k, _normalize_override_mode(v))
+        return out
+
+    if isinstance(raw, (list, tuple)):
+        for item in raw:
+            if isinstance(item, (list, tuple)) and len(item) == 2:
+                _put(item[0], _normalize_override_mode(item[1]))
+            elif isinstance(item, str):
+                for k, v in parse_harmony_overrides(item).items():
+                    _put(k, v)
+        return out
+
+    if isinstance(raw, str):
+        for hard_chunk in re.split(r"[;；\n|/]+", raw):
+            hc = hard_chunk.strip()
+            if not hc:
+                continue
+            marked = _OVERRIDE_SUFFIX_COMMA_RE.sub(lambda m: f"{m.group(1)}\x00", hc)
+            marked = _OVERRIDE_PREFIX_COMMA_RE.sub("\x00", marked)
+            for sub in marked.split("\x00"):
+                tok = sub.strip(" ,，")
+                if not tok:
+                    continue
+                if "," in tok or "，" in tok:
+                    known_keys = _known_override_norm_keys()
+                    partitioned = _partition_known_comma_tokens(tok, known_keys)
+                    if partitioned:
+                        for seg in partitioned:
+                            s_mode, s_name, _s_exp = _parse_single_override_token(seg)
+                            _put(s_name, s_mode)
+                        continue
+                    mode, name_part, has_explicit = _parse_single_override_token(tok)
+                    if not has_explicit:
+                        pieces = [p.strip() for p in re.split(r"[,，]+", tok) if p.strip()]
+                        if len(pieces) > 1:
+                            for piece in pieces:
+                                p_mode, p_name, _p_exp = _parse_single_override_token(piece)
+                                _put(p_name, p_mode)
+                            continue
+                    _put(name_part, mode)
+                    continue
+                mode, name_part, _has_explicit = _parse_single_override_token(tok)
+                _put(name_part, mode)
+        return out
+
+    return {}
+
+
+def format_harmony_overrides_text(overrides: Any) -> str:
+    """将协奏调权字典格式化为紧凑文本（``+协奏名, -协奏名``）。"""
+    parsed = parse_harmony_overrides(overrides)
+    if not parsed:
+        return ""
+    parts: list[str] = []
+    for name, mode in parsed.items():
+        prefix = "+" if mode == HARMONY_OVERRIDE_BOOST else "-"
+        parts.append(f"{prefix}{name}")
+    return ", ".join(parts)
+
 def _load_merged_disc_rules() -> tuple[dict[int, dict[str, Any]], dict[str, Any], dict[str, Any]]:
     """合并本体 note_catalog 与本插件自带 tower8_trekker_catalog.json 中的最新秘纹/协奏覆盖层，
     确保即使 MaaStellaSora 本体底表尚未更新新版本秘纹（如「掌间星芒」「谢幕时刻」），通用版也能开局零盲窗直认。"""
@@ -126,6 +340,128 @@ def _disc_atk_to_harmony_weight(lv90_atk: int | None) -> int:
     return 1
 
 
+def _disc_concerto_count(disc: dict[str, Any] | None) -> int:
+    if disc is None:
+        return 2
+    gids = disc.get("secondary_group_ids") or []
+    return len(gids) if gids else (1 if 0 < int(disc.get("lv90_atk") or 0) <= 654 else 2)
+
+
+def _match_discs_aligned(
+    disc_names: list[str] | tuple[str, ...] | None,
+    n_h: int,
+    disc_by_id: dict[int, dict[str, Any]],
+    disc_ids: list[int] | tuple[int, ...] | None = None,
+) -> list[dict[str, Any] | None]:
+    """按槽位严格对齐地匹配主秘纹，遇到未知 disc_id 时保留 None 占位避免后续秘纹整体左移。"""
+    if not disc_by_id:
+        return []
+    names_seq = list(disc_names or ())
+    matched: list[dict[str, Any] | None] = []
+    if disc_ids:
+        seen: set[int] = set()
+        for slot_i, did in enumerate(disc_ids):
+            id_int = int(did)
+            if id_int in seen:
+                continue
+            seen.add(id_int)
+            d_obj = disc_by_id.get(id_int)
+            if d_obj is None and slot_i < len(names_seq) and names_seq[slot_i]:
+                d_obj = _resolve_disc_from_overlay(names_seq[slot_i], disc_by_id)
+            matched.append(d_obj)
+        # 若调用方来自 _build_harmonies_spec_from_disc_ids（已剔除未知 ID），仅保留已知秘纹以对齐缩短后的 harmonies_spec
+        if any(d is None for d in matched):
+            known_cnt = sum(_disc_concerto_count(d) for d in matched if d is not None)
+            if known_cnt == n_h:
+                matched = [d for d in matched if d is not None]
+    elif names_seq:
+        for nm in names_seq:
+            matched.append(_resolve_disc_from_overlay(nm, disc_by_id))
+    return matched
+
+
+def resolve_concerto_slot_metadata(
+    harmonies_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]],
+    *,
+    disc_names: list[str] | tuple[str, ...] | None = None,
+    disc_ids: list[int] | tuple[int, ...] | None = None,
+) -> tuple[list[int], list[frozenset[str]], list[frozenset[str]]]:
+    """为 ``harmonies_spec`` 中每条协奏解析真实所属主秘纹下标及五语别名集合。
+
+    返回 ``(disc_indices, concerto_aliases_by_idx, disc_aliases_by_idx)``。
+    """
+    n_h = len(harmonies_spec)
+    if n_h <= 0:
+        return [], [], []
+    disc_by_id, _, cn_map = _load_merged_disc_rules()
+    matched_discs = _match_discs_aligned(disc_names, n_h, disc_by_id, disc_ids=disc_ids)
+    names_seq = list(disc_names or ())
+
+    disc_indices: list[int] = [-1] * n_h
+    concerto_aliases_by_idx: list[set[str]] = [set() for _ in range(n_h)]
+    disc_aliases_by_idx: list[set[str]] = [set() for _ in range(n_h)]
+
+    for idx, (h_name, _rows) in enumerate(harmonies_spec):
+        nk = normalize_harmony_key(h_name)
+        if nk:
+            concerto_aliases_by_idx[idx].add(nk)
+
+    cursor = 0
+    for slot_i, d in enumerate(matched_discs):
+        raw_dname = names_seq[slot_i] if slot_i < len(names_seq) else ""
+        d_keys: set[str] = set()
+        if raw_dname:
+            nk = normalize_harmony_key(raw_dname)
+            if nk:
+                d_keys.add(nk)
+        if d is not None:
+            for fld in ("name_zh", "name_ja"):
+                if d.get(fld):
+                    nk = normalize_harmony_key(str(d[fld]))
+                    if nk:
+                        d_keys.add(nk)
+            if isinstance(d.get("names"), dict):
+                for val in d["names"].values():
+                    if val:
+                        nk = normalize_harmony_key(str(val))
+                        if nk:
+                            d_keys.add(nk)
+            gids = d.get("secondary_group_ids") or []
+            cnt = _disc_concerto_count(d)
+            for off in range(cnt):
+                if cursor + off >= n_h:
+                    break
+                disc_indices[cursor + off] = slot_i
+                disc_aliases_by_idx[cursor + off].update(d_keys)
+                if off < len(gids):
+                    nm_obj = cn_map.get(str(gids[off])) or {}
+                    if isinstance(nm_obj, dict):
+                        for fld in ("name_zh", "name_ja"):
+                            if nm_obj.get(fld):
+                                nk = normalize_harmony_key(str(nm_obj[fld]))
+                                if nk:
+                                    concerto_aliases_by_idx[cursor + off].add(nk)
+                        if isinstance(nm_obj.get("names"), dict):
+                            for val in nm_obj["names"].values():
+                                if val:
+                                    nk = normalize_harmony_key(str(val))
+                                    if nk:
+                                        concerto_aliases_by_idx[cursor + off].add(nk)
+            cursor += cnt
+        else:
+            for off in range(2):
+                if cursor + off < n_h:
+                    disc_indices[cursor + off] = slot_i
+                    disc_aliases_by_idx[cursor + off].update(d_keys)
+            cursor += 2
+
+    return (
+        disc_indices,
+        [frozenset(s) for s in concerto_aliases_by_idx],
+        [frozenset(s) for s in disc_aliases_by_idx],
+    )
+
+
 def _infer_harmony_weights(
     disc_names: list[str],
     harmonies_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]],
@@ -139,34 +475,76 @@ def _infer_harmony_weights(
     if not disc_by_id:
         return [1] * n_h
 
-    matched_discs: list[dict[str, Any] | None] = []
-    if disc_ids:
-        seen: set[int] = set()
-        for did in disc_ids:
-            id_int = int(did)
-            if id_int in seen or id_int not in disc_by_id:
-                continue
-            seen.add(id_int)
-            matched_discs.append(disc_by_id[id_int])
-    if not matched_discs and disc_names:
-        for nm in disc_names:
-            matched_discs.append(_resolve_disc_from_overlay(nm, disc_by_id))
-
+    matched_discs = _match_discs_aligned(disc_names, n_h, disc_by_id, disc_ids=disc_ids)
     weights: list[int] = []
     for d in matched_discs:
         if d is None:
             weights.extend([1, 1])
             continue
         w = _disc_atk_to_harmony_weight(d.get("lv90_atk"))
-        gids = d.get("secondary_group_ids") or []
-        cnt = len(gids) if gids else (1 if 0 < int(d.get("lv90_atk") or 0) <= 654 else 2)
-        weights.extend([w] * cnt)
+        weights.extend([w] * _disc_concerto_count(d))
 
     if len(weights) == n_h:
         return weights
     if len(weights) > n_h:
         return weights[:n_h]
     return weights + [1] * (n_h - len(weights))
+
+
+def apply_harmony_overrides(
+    harmonies_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]],
+    base_weights: list[int] | tuple[int, ...],
+    overrides: Any,
+    *,
+    disc_names: list[str] | tuple[str, ...] | None = None,
+    disc_ids: list[int] | tuple[int, ...] | None = None,
+) -> list[int]:
+    """在自动白值档位基础上叠加用户手动三档协奏调权（提权=4 / 默认=原档位 / 只开1级=-2）。
+
+    优先按协奏名称精确匹配；若旧版无秘纹预设码按主秘纹名填写，也可命中该秘纹名下的协奏。
+    """
+    n_h = len(harmonies_spec)
+    if n_h <= 0:
+        return []
+    out = [int(base_weights[i]) if i < len(base_weights) else 1 for i in range(n_h)]
+    parsed = parse_harmony_overrides(overrides)
+    if not parsed:
+        return out
+
+    norm_overrides: dict[str, str] = {
+        normalize_harmony_key(k): mode
+        for k, mode in parsed.items()
+        if normalize_harmony_key(k)
+    }
+    if not norm_overrides:
+        return out
+
+    _disc_indices, concerto_aliases_by_idx, disc_aliases_by_idx = resolve_concerto_slot_metadata(
+        harmonies_spec,
+        disc_names=disc_names,
+        disc_ids=disc_ids,
+    )
+
+    for idx, (h_name, _rows) in enumerate(harmonies_spec):
+        mode: str | None = None
+        h_norm = normalize_harmony_key(h_name)
+        if h_norm and h_norm in norm_overrides:
+            mode = norm_overrides[h_norm]
+        if mode is None:
+            for alias in concerto_aliases_by_idx[idx]:
+                if alias in norm_overrides:
+                    mode = norm_overrides[alias]
+                    break
+        if mode is None:
+            for d_alias in disc_aliases_by_idx[idx]:
+                if d_alias in norm_overrides:
+                    mode = norm_overrides[d_alias]
+                    break
+        if mode == HARMONY_OVERRIDE_BOOST:
+            out[idx] = HARMONY_WEIGHT_BOOST
+        elif mode == HARMONY_OVERRIDE_SUPPRESS:
+            out[idx] = HARMONY_WEIGHT_SUPPRESS
+    return out
 
 
 def _build_harmonies_spec_from_disc_ids(disc_ids: list[int], lang: str | None = None) -> tuple[list[str], list[tuple[str, list[tuple[int, dict[str, int]]]]]]:

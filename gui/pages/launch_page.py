@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLayout,
@@ -34,7 +35,12 @@ from PySide6.QtWidgets import (
 )
 
 from gui.contracts import LIGHT_TOKENS, ThemeTokens
-from gui.settings_store import SettingsStore
+from gui.settings_store import (
+    SettingsStore,
+    format_harmony_overrides,
+    normalize_harmony_override_key,
+    sanitize_harmony_overrides,
+)
 from gui.theme.dwm import apply_window_titlebar_theme
 from gui.theme.stylesheet import apply_card_shadow
 from runtime.maa_engine import (
@@ -630,6 +636,7 @@ class PresetEditorDialog(QDialog):
         name: str = "",
         code: str = "",
         forbidden: str = "",
+        harmony_overrides: Any = None,
         party_index: int | None = None,
         lang: str = "cn",
         tokens: ThemeTokens = LIGHT_TOKENS,
@@ -667,6 +674,10 @@ class PresetEditorDialog(QDialog):
         self._forb_edit = QLineEdit(forbidden, self)
         self._forb_edit.setPlaceholderText("选填，多个潜能用逗号分隔（如：拼刃横扫）")
         form.addRow("禁用潜能", self._forb_edit)
+
+        self._harmony_edit = QLineEdit(format_harmony_overrides(harmony_overrides), self)
+        self._harmony_edit.setPlaceholderText("选填，+提权 / -只开1级（如：+红枫漫舞, -鬼魅香氛）")
+        form.addRow("协奏调权", self._harmony_edit)
 
         self._party_combo = QComboBox(self)
         self._party_combo.addItem("不更改当前队伍", None)
@@ -741,6 +752,7 @@ class PresetEditorDialog(QDialog):
             "name": self._name_edit.text().strip(),
             "code": self._code_edit.text().strip(),
             "forbidden": self._forb_edit.text().strip(),
+            "harmony_overrides": sanitize_harmony_overrides(self._harmony_edit.text()),
             "party_index": self._party_combo.currentData(),
         }
 
@@ -775,6 +787,9 @@ class LaunchPage(QWidget):
         self._discovered_targets: list[dict[str, Any]] = []
         self._preset_buttons: dict[str, QPushButton] = {}
         self._active_preset_id: str | None = None
+        self._concerto_chips: list[tuple[QPushButton, str, str, int, tuple[str, ...]]] = []
+        self._concerto_chip_aliases: list[tuple[frozenset[str], frozenset[str]]] = []
+        self._inline_27b_harmony_edit: QLineEdit | None = None
         self._note_bars: list[tuple[QLabel, QWidget, QLabel, str]] = []
         self._shadow_cards: list[QWidget] = []
 
@@ -996,9 +1011,25 @@ class LaunchPage(QWidget):
         dr_row2.addWidget(forb_lbl)
 
         self._forbidden_edit = QLineEdit(self._drawer)
-        self._forbidden_edit.setPlaceholderText("多个名称用逗号分隔，例如：拼刃横扫")
+        self._forbidden_edit.setPlaceholderText("逗号分隔，如：拼刃横扫")
         self._forbidden_edit.textChanged.connect(self._on_code_or_options_changed)
         dr_row2.addWidget(self._forbidden_edit, 1)
+
+        harm_lbl = QLabel("协奏调权", self._drawer)
+        harm_lbl.setObjectName("SmallMutedLabel")
+        harm_lbl.setToolTip(
+            "三档协奏手动调权：\n"
+            "• +名称：★ 提权（商店/事件与 20 层改档优先追高）\n"
+            "• -名称：↓ 只开 1 级（切除独享边缘音符，保留共享主音符拉力，20 层改档让路）\n"
+            "支持填协奏技能名或主秘纹名；59B 预设也可直接点击下方协奏标签切换。"
+        )
+        dr_row2.addWidget(harm_lbl)
+
+        self._harmony_override_edit = QLineEdit(self._drawer)
+        self._harmony_override_edit.setPlaceholderText("+提权, -只开1级（如：+红枫漫舞, -鬼魅香氛）")
+        self._harmony_override_edit.setToolTip(harm_lbl.toolTip())
+        self._harmony_override_edit.textChanged.connect(self._on_drawer_harmony_text_changed)
+        dr_row2.addWidget(self._harmony_override_edit, 1)
 
         dr_lay.addLayout(dr_row2)
         ac_lay.addWidget(self._drawer)
@@ -1025,10 +1056,11 @@ class LaunchPage(QWidget):
         self._notes_card = notes_card
         self._shadow_cards.append(notes_card)
         nc_lay = QVBoxLayout(notes_card)
-        nc_lay.setContentsMargins(18, 15, 18, 15)
-        nc_lay.setSpacing(10)
+        nc_lay.setContentsMargins(18, 13, 18, 12)
+        nc_lay.setSpacing(7)
 
         nc_hdr = QHBoxLayout()
+        nc_hdr.setSpacing(8)
         nc_title = QLabel("协奏音符目标", notes_card)
         nc_title.setObjectName("CardTitle")
         nc_hdr.addWidget(nc_title)
@@ -1036,10 +1068,18 @@ class LaunchPage(QWidget):
         self._notes_meta_lbl = QLabel("4 种核心音符", notes_card)
         self._notes_meta_lbl.setObjectName("SmallMutedLabel")
         nc_hdr.addWidget(self._notes_meta_lbl)
+        self._reset_harmony_btn = QPushButton("重置", notes_card)
+        self._reset_harmony_btn.setObjectName("GhostButton")
+        self._reset_harmony_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._reset_harmony_btn.setToolTip("恢复全部协奏为默认自动白值分档")
+        self._reset_harmony_btn.setStyleSheet("padding: 1px 7px; font-size: 11px;")
+        self._reset_harmony_btn.clicked.connect(self._on_reset_harmony_overrides)
+        self._reset_harmony_btn.setVisible(False)
+        nc_hdr.addWidget(self._reset_harmony_btn)
         nc_lay.addLayout(nc_hdr)
 
         self._notes_rows_layout = QVBoxLayout()
-        self._notes_rows_layout.setSpacing(10)
+        self._notes_rows_layout.setSpacing(6)
         nc_lay.addLayout(self._notes_rows_layout, 1)
 
         bottom_row.addWidget(notes_card, 1)
@@ -1067,7 +1107,7 @@ class LaunchPage(QWidget):
             ("Lv.6", "BadgeGold", "必满核心；所有 Lv.6 平级，♥ 仅用于同档与改档补级优先。"),
             ("Lv.1 ♥", "BadgeAccent", "必开 1 级机制卡；优先开卡，仅作零损耗供体时才拿高。"),
             ("Lv.1～5", "BadgeMuted", "无心标视为次选潜能与改档供体，配合 5 点改档上限权衡。"),
-            ("含秘纹码", "BadgeSuccess", "推荐导出带秘纹的新版码；旧码入塔会自动识别 3 张主秘纹。"),
+            ("协奏三档", "BadgeSuccess", "含秘纹码可点左侧协奏切「默认 / ★提权 / ↓只开1级」；旧码入塔自动识秘纹。"),
         )
         rules_box = QVBoxLayout()
         rules_box.setContentsMargins(0, 2, 0, 2)
@@ -1126,6 +1166,7 @@ class LaunchPage(QWidget):
         self._target_combo.blockSignals(True)
         self._loop_spin.blockSignals(True)
         self._forbidden_edit.blockSignals(True)
+        self._harmony_override_edit.blockSignals(True)
         try:
             self._code_edit.setText(self._store.preset_code)
             idx = self._region_combo.findData(self._store.lang)
@@ -1141,6 +1182,7 @@ class LaunchPage(QWidget):
                 self._target_combo.setCurrentText("自动匹配游戏窗口")
             self._loop_spin.setValue(int(self._store.get("loop_count", 1)))
             self._forbidden_edit.setText(self._store.forbidden_list)
+            self._harmony_override_edit.setText(format_harmony_overrides(self._store.harmony_overrides))
             self._set_toggle_checked(self._sw_650, bool(self._store.get("enable_650_abort", True)))
             self._set_toggle_checked(self._sw_12f, bool(self._store.get("enable_12f_abort", True)))
         finally:
@@ -1151,6 +1193,7 @@ class LaunchPage(QWidget):
             self._target_combo.blockSignals(False)
             self._loop_spin.blockSignals(False)
             self._forbidden_edit.blockSignals(False)
+            self._harmony_override_edit.blockSignals(False)
 
         self._rebuild_preset_bar()
         self._validate_and_render_preset(emit_signal=False)
@@ -1198,6 +1241,9 @@ class LaunchPage(QWidget):
                     tip_parts.append(f"联动队伍：队伍 {party}")
                 if forb:
                     tip_parts.append(f"禁用潜能：{forb}")
+                ho_text = format_harmony_overrides(item.get("harmony_overrides"))
+                if ho_text:
+                    tip_parts.append(f"协奏调权：{ho_text}")
                 tip_parts.append("左键切换 · 右键编辑 / 覆盖 / 排序 / 删除")
                 btn.setToolTip("\n".join(tip_parts))
 
@@ -1273,16 +1319,23 @@ class LaunchPage(QWidget):
         self._active_preset_id = str(preset_id)
         code = str(entry.get("code") or "").strip()
         forb = str(entry.get("forbidden") or "").strip()
+        ho_dict = sanitize_harmony_overrides(entry.get("harmony_overrides"))
+        ho_text = format_harmony_overrides(ho_dict)
         party = entry.get("party_index")
 
         self._code_edit.blockSignals(True)
         self._forbidden_edit.blockSignals(True)
+        self._harmony_override_edit.blockSignals(True)
         try:
             self._code_edit.setText(code)
             self._forbidden_edit.setText(forb)
+            self._harmony_override_edit.setText(ho_text)
         finally:
             self._code_edit.blockSignals(False)
             self._forbidden_edit.blockSignals(False)
+            self._harmony_override_edit.blockSignals(False)
+
+        self._store.set("harmony_overrides", ho_dict, auto_save=True)
 
         if party is not None:
             p_idx = self._party_combo.findData(int(party))
@@ -1305,6 +1358,7 @@ class LaunchPage(QWidget):
             name=self._suggest_preset_name(),
             code=self._code_edit.text().strip(),
             forbidden=self._forbidden_edit.text().strip(),
+            harmony_overrides=self._store.harmony_overrides,
             party_index=None,
             lang=lang,
             tokens=self._tokens,
@@ -1319,6 +1373,7 @@ class LaunchPage(QWidget):
             name=vals["name"] or self._suggest_preset_name(),
             code=vals["code"],
             forbidden=vals["forbidden"],
+            harmony_overrides=vals["harmony_overrides"],
             party_index=vals["party_index"],
             auto_save=True,
         )
@@ -1354,7 +1409,7 @@ class LaunchPage(QWidget):
         act_edit.triggered.connect(lambda: self._edit_saved_preset_dialog(preset_id))
         menu.addAction(act_edit)
 
-        act_overwrite = QAction("用当前预设码与禁用项覆盖", menu)
+        act_overwrite = QAction("用当前预设与调权配置覆盖", menu)
         act_overwrite.setEnabled(self._team is not None and bool(self._code_edit.text().strip()))
         act_overwrite.triggered.connect(lambda: self.overwrite_saved_preset_with_current(preset_id))
         menu.addAction(act_overwrite)
@@ -1383,13 +1438,17 @@ class LaunchPage(QWidget):
         entry = self._find_saved_preset(preset_id)
         if not entry:
             return
-        was_active = entry.get("code", "").strip() == self._code_edit.text().strip()
+        was_active = (
+            str(preset_id) == str(self._active_preset_id)
+            or entry.get("code", "").strip() == self._code_edit.text().strip()
+        )
         lang = str(self._region_combo.currentData() or "cn")
         dlg = PresetEditorDialog(
             title=f"编辑预设：{entry['name']}",
             name=str(entry.get("name") or ""),
             code=str(entry.get("code") or ""),
             forbidden=str(entry.get("forbidden") or ""),
+            harmony_overrides=entry.get("harmony_overrides"),
             party_index=entry.get("party_index"),
             lang=lang,
             tokens=self._tokens,
@@ -1403,6 +1462,7 @@ class LaunchPage(QWidget):
             name=vals["name"] or str(entry["name"]),
             code=vals["code"] or str(entry["code"]),
             forbidden=vals["forbidden"],
+            harmony_overrides=vals["harmony_overrides"],
             party_index=vals["party_index"],
             auto_save=True,
         )
@@ -1418,6 +1478,7 @@ class LaunchPage(QWidget):
             preset_id,
             code=code,
             forbidden=self._forbidden_edit.text().strip(),
+            harmony_overrides=self._store.harmony_overrides,
             auto_save=True,
         )
         if updated is None:
@@ -1437,29 +1498,54 @@ class LaunchPage(QWidget):
             self._rebuild_preset_bar()
         return deleted
 
+    @staticmethod
+    def _normalized_overrides_map(raw: Any) -> dict[str, str]:
+        parsed = sanitize_harmony_overrides(raw)
+        return {
+            normalize_harmony_override_key(k): v
+            for k, v in parsed.items()
+            if normalize_harmony_override_key(k)
+        }
+
     def _sync_quick_preset_chips(self, code: str, forbidden: str | None = None) -> None:
         cleaned = code.strip()
         forb_clean = (self._forbidden_edit.text() if forbidden is None else forbidden).strip()
+        cur_ov = self._normalized_overrides_map(self._store.harmony_overrides)
         presets = self._store.saved_presets
+
+        def _matches(item: dict[str, Any], *, check_forb: bool, check_ov: bool) -> bool:
+            if item.get("code", "").strip() != cleaned:
+                return False
+            if check_forb and item.get("forbidden", "").strip() != forb_clean:
+                return False
+            if check_ov and self._normalized_overrides_map(item.get("harmony_overrides")) != cur_ov:
+                return False
+            return True
 
         matched_id: str | None = None
         if self._active_preset_id:
             for item in presets:
-                if (
-                    str(item.get("id")) == self._active_preset_id
-                    and item.get("code", "").strip() == cleaned
-                    and item.get("forbidden", "").strip() == forb_clean
-                ):
+                if str(item.get("id")) == self._active_preset_id and _matches(item, check_forb=True, check_ov=True):
                     matched_id = self._active_preset_id
                     break
         if matched_id is None:
             for item in presets:
-                if item.get("code", "").strip() == cleaned and item.get("forbidden", "").strip() == forb_clean:
+                if _matches(item, check_forb=True, check_ov=True):
+                    matched_id = str(item["id"])
+                    break
+        if matched_id is None and self._active_preset_id:
+            for item in presets:
+                if str(item.get("id")) == self._active_preset_id and _matches(item, check_forb=True, check_ov=False):
+                    matched_id = self._active_preset_id
+                    break
+        if matched_id is None:
+            for item in presets:
+                if _matches(item, check_forb=True, check_ov=False):
                     matched_id = str(item["id"])
                     break
         if matched_id is None:
             for item in presets:
-                if item.get("code", "").strip() == cleaned:
+                if _matches(item, check_forb=False, check_ov=False):
                     matched_id = str(item["id"])
                     break
 
@@ -1561,7 +1647,320 @@ class LaunchPage(QWidget):
             rows.append((mid, start_v, target, freq))
         return rows
 
+    @staticmethod
+    def _base_tier_label(base_weight: int) -> str:
+        if base_weight >= 3:
+            return "限定5★ (981)"
+        if base_weight == 2:
+            return "常驻/纪行5★ (932)"
+        if base_weight == 1:
+            return "活动/免费5★ (883)"
+        return "4★秘纹 (654)"
+
+    def _resolve_concerto_mode(
+        self,
+        concerto_name: str,
+        parent_disc_name: str = "",
+        *,
+        concerto_aliases: frozenset[str] = frozenset(),
+        disc_aliases: frozenset[str] = frozenset(),
+    ) -> str:
+        mode, _matched_key = self._resolve_concerto_mode_with_key(
+            concerto_name,
+            parent_disc_name,
+            concerto_aliases=concerto_aliases,
+            disc_aliases=disc_aliases,
+        )
+        return mode
+
+    def _resolve_concerto_mode_with_key(
+        self,
+        concerto_name: str,
+        parent_disc_name: str = "",
+        *,
+        concerto_aliases: frozenset[str] = frozenset(),
+        disc_aliases: frozenset[str] = frozenset(),
+    ) -> tuple[str, str | None]:
+        overrides = self._store.harmony_overrides
+        if not overrides:
+            return "default", None
+        norm_map = {
+            normalize_harmony_override_key(k): v
+            for k, v in overrides.items()
+            if normalize_harmony_override_key(k)
+        }
+        c_norm = normalize_harmony_override_key(concerto_name)
+        if c_norm and c_norm in norm_map:
+            return norm_map[c_norm], c_norm
+        for alias in concerto_aliases:
+            if alias and alias in norm_map:
+                return norm_map[alias], alias
+        d_norm = normalize_harmony_override_key(parent_disc_name)
+        if d_norm and d_norm in norm_map:
+            return norm_map[d_norm], d_norm
+        for d_alias in disc_aliases:
+            if d_alias and d_alias in norm_map:
+                return norm_map[d_alias], d_alias
+        return "default", None
+
+    def set_concerto_override_mode(
+        self,
+        concerto_name: str,
+        mode: str,
+        *,
+        parent_disc_name: str = "",
+        concerto_aliases: frozenset[str] = frozenset(),
+        disc_aliases: frozenset[str] = frozenset(),
+    ) -> None:
+        """Set ``concerto_name`` to ``'default' | 'boost' | 'suppress'`` and sync UI & store."""
+        overrides = dict(self._store.harmony_overrides)
+        c_norm = normalize_harmony_override_key(concerto_name)
+        d_norm = normalize_harmony_override_key(parent_disc_name)
+        c_alias_set = {a for a in concerto_aliases if a}
+        if c_norm:
+            c_alias_set.add(c_norm)
+        d_alias_set = {a for a in disc_aliases if a}
+        if d_norm:
+            d_alias_set.add(d_norm)
+
+        # If a parent-disc override (in any language) currently covers this concerto, expand sibling concertos first
+        if d_alias_set and self._team is not None and self._team.has_explicit_discs:
+            disc_keys = [k for k in overrides if normalize_harmony_override_key(k) in d_alias_set]
+            if disc_keys:
+                inherited_mode = overrides[disc_keys[0]]
+                for k in disc_keys:
+                    overrides.pop(k, None)
+                for idx, (_btn, sib_name, sib_disc, _bw, _mels) in enumerate(self._concerto_chips):
+                    sib_c_al, sib_d_al = (
+                        self._concerto_chip_aliases[idx]
+                        if idx < len(self._concerto_chip_aliases)
+                        else (frozenset(), frozenset())
+                    )
+                    sib_c_set = set(sib_c_al)
+                    sib_c_norm = normalize_harmony_override_key(sib_name)
+                    if sib_c_norm:
+                        sib_c_set.add(sib_c_norm)
+                    sib_d_set = set(sib_d_al)
+                    sib_d_norm = normalize_harmony_override_key(sib_disc)
+                    if sib_d_norm:
+                        sib_d_set.add(sib_d_norm)
+                    if (sib_d_set & d_alias_set) and not (sib_c_set & c_alias_set):
+                        if not any(normalize_harmony_override_key(ek) in sib_c_set for ek in overrides):
+                            overrides[sib_name] = inherited_mode
+
+        for existing_key in [k for k in overrides if normalize_harmony_override_key(k) in c_alias_set]:
+            overrides.pop(existing_key, None)
+
+        if mode in ("boost", "suppress"):
+            overrides[concerto_name] = mode
+
+        self._store.set("harmony_overrides", overrides, auto_save=True)
+        formatted = format_harmony_overrides(overrides)
+        self._harmony_override_edit.blockSignals(True)
+        try:
+            self._harmony_override_edit.setText(formatted)
+        finally:
+            self._harmony_override_edit.blockSignals(False)
+        if self._inline_27b_harmony_edit is not None:
+            self._inline_27b_harmony_edit.blockSignals(True)
+            try:
+                self._inline_27b_harmony_edit.setText(formatted)
+            finally:
+                self._inline_27b_harmony_edit.blockSignals(False)
+
+        self._refresh_concerto_chip_states()
+
+    def _cycle_concerto_chip(
+        self,
+        concerto_name: str,
+        parent_disc_name: str = "",
+        concerto_aliases: frozenset[str] = frozenset(),
+        disc_aliases: frozenset[str] = frozenset(),
+    ) -> None:
+        cur = self._resolve_concerto_mode(
+            concerto_name,
+            parent_disc_name,
+            concerto_aliases=concerto_aliases,
+            disc_aliases=disc_aliases,
+        )
+        nxt = "boost" if cur == "default" else ("suppress" if cur == "boost" else "default")
+        self.set_concerto_override_mode(
+            concerto_name,
+            nxt,
+            parent_disc_name=parent_disc_name,
+            concerto_aliases=concerto_aliases,
+            disc_aliases=disc_aliases,
+        )
+
+    def _open_concerto_chip_menu(
+        self,
+        concerto_name: str,
+        parent_disc_name: str,
+        global_pos: QPoint,
+        concerto_aliases: frozenset[str] = frozenset(),
+        disc_aliases: frozenset[str] = frozenset(),
+    ) -> None:
+        cur = self._resolve_concerto_mode(
+            concerto_name,
+            parent_disc_name,
+            concerto_aliases=concerto_aliases,
+            disc_aliases=disc_aliases,
+        )
+        menu = QMenu(self)
+        choices = (
+            ("default", "默认（按秘纹白值自动分档）"),
+            ("boost", "★ 提权（商店/事件与 20 层改档优先追高）"),
+            ("suppress", "↓ 只开 1 级（切独享音符，保共享音符，20 层改档让路）"),
+        )
+        for m_key, label in choices:
+            prefix = "✓ " if cur == m_key else "    "
+            act = QAction(f"{prefix}{label}", menu)
+            act.triggered.connect(
+                lambda _checked=False, target_mode=m_key: self.set_concerto_override_mode(
+                    concerto_name,
+                    target_mode,
+                    parent_disc_name=parent_disc_name,
+                    concerto_aliases=concerto_aliases,
+                    disc_aliases=disc_aliases,
+                )
+            )
+            menu.addAction(act)
+        menu.exec(global_pos)
+
+    def _on_reset_harmony_overrides(self) -> None:
+        self._store.set("harmony_overrides", {}, auto_save=True)
+        self._harmony_override_edit.blockSignals(True)
+        try:
+            self._harmony_override_edit.clear()
+        finally:
+            self._harmony_override_edit.blockSignals(False)
+        if self._inline_27b_harmony_edit is not None:
+            self._inline_27b_harmony_edit.blockSignals(True)
+            try:
+                self._inline_27b_harmony_edit.clear()
+            finally:
+                self._inline_27b_harmony_edit.blockSignals(False)
+        self._refresh_concerto_chip_states()
+
+    def _on_drawer_harmony_text_changed(self, text: str) -> None:
+        parsed = sanitize_harmony_overrides(text)
+        self._store.set("harmony_overrides", parsed, auto_save=True)
+        if self._inline_27b_harmony_edit is not None and self._inline_27b_harmony_edit.text() != text:
+            self._inline_27b_harmony_edit.blockSignals(True)
+            try:
+                self._inline_27b_harmony_edit.setText(text)
+            finally:
+                self._inline_27b_harmony_edit.blockSignals(False)
+        self._refresh_concerto_chip_states()
+
+    def _on_inline_27b_harmony_text_changed(self, text: str) -> None:
+        parsed = sanitize_harmony_overrides(text)
+        self._store.set("harmony_overrides", parsed, auto_save=True)
+        if self._harmony_override_edit.text() != text:
+            self._harmony_override_edit.blockSignals(True)
+            try:
+                self._harmony_override_edit.setText(text)
+            finally:
+                self._harmony_override_edit.blockSignals(False)
+        self._refresh_concerto_chip_states()
+
+    def _refresh_concerto_chip_states(self) -> None:
+        overrides = self._store.harmony_overrides
+        self._reset_harmony_btn.setVisible(bool(overrides))
+        self._sync_quick_preset_chips(self._code_edit.text(), self._forbidden_edit.text())
+
+        if self._team is None:
+            return
+        if not self._team.has_explicit_discs:
+            cnt = len(overrides)
+            if cnt > 0:
+                self._notes_meta_lbl.setText(f"无秘纹 · 已设调权 {cnt} 项")
+            else:
+                self._notes_meta_lbl.setText("无秘纹 · 入塔自动识别")
+            return
+
+        boosted_melodies: set[str] = set()
+        active_melodies: set[str] = set()
+        active_override_cnt = 0
+        matched_ov_keys: set[str] = set()
+
+        for idx, (btn, h_name, disc_name, base_w, mel_ids) in enumerate(self._concerto_chips):
+            c_al, d_al = (
+                self._concerto_chip_aliases[idx]
+                if idx < len(self._concerto_chip_aliases)
+                else (frozenset(), frozenset())
+            )
+            mode, matched_key = self._resolve_concerto_mode_with_key(
+                h_name,
+                disc_name,
+                concerto_aliases=c_al,
+                disc_aliases=d_al,
+            )
+            if matched_key:
+                matched_ov_keys.add(matched_key)
+            if mode == "boost":
+                active_override_cnt += 1
+                boosted_melodies.update(mel_ids)
+                active_melodies.update(mel_ids)
+                btn.setText(f"★ {h_name}")
+                btn.setObjectName("ConcertoChipBoost")
+                state_desc = "★ 提权（商店/事件与 20 层 15 音符改档优先追高）"
+            elif mode == "suppress":
+                active_override_cnt += 1
+                btn.setText(f"↓ {h_name}")
+                btn.setObjectName("ConcertoChipSuppress")
+                state_desc = "↓ 只开 1 级（切除独享音符，保留共享音符拉力，20 层改档让路）"
+            else:
+                active_melodies.update(mel_ids)
+                btn.setText(h_name)
+                btn.setObjectName("ConcertoChipDefault")
+                state_desc = f"默认（按 {self._base_tier_label(base_w)} 自动分档）"
+
+            mel_cn = "、".join(MELODY_ID_TO_CN.get(m, m) for m in mel_ids) or "无"
+            disc_part = f"所属秘纹：{disc_name} · {self._base_tier_label(base_w)}" if disc_name else self._base_tier_label(base_w)
+            btn.setToolTip(
+                f"{h_name}（{disc_part}）\n"
+                f"需求音符：{mel_cn}\n"
+                f"当前档位：{state_desc}\n"
+                "左键切换：默认 → ★ 提权 → ↓ 只开1级（右键直选）"
+            )
+            self._repolish(btn)
+
+        all_ov_norm_keys = {
+            normalize_harmony_override_key(k)
+            for k in overrides
+            if normalize_harmony_override_key(k)
+        }
+        stale_cnt = len(all_ov_norm_keys - matched_ov_keys)
+        n_notes = len(self._team.core_note_ids)
+        if active_override_cnt > 0 and stale_cnt > 0:
+            self._notes_meta_lbl.setText(f"{n_notes} 种核心音符 · 已调权 {active_override_cnt} 项（另有 {stale_cnt} 项非本队）")
+        elif active_override_cnt > 0:
+            self._notes_meta_lbl.setText(f"{n_notes} 种核心音符 · 已调权 {active_override_cnt} 项")
+        elif stale_cnt > 0:
+            self._notes_meta_lbl.setText(f"{n_notes} 种核心音符 · 含 {stale_cnt} 项其他队伍调权")
+        else:
+            self._notes_meta_lbl.setText(f"{n_notes} 种核心音符 · 点击协奏调三档")
+
+        for name_lbl, _bar, cnt_lbl, mid in self._note_bars:
+            cn_name = MELODY_ID_TO_CN.get(mid, mid)
+            if mid in boosted_melodies:
+                name_lbl.setText(f"{cn_name} ★")
+                name_lbl.setStyleSheet(f"font-size: 12px; font-weight: 700; color: {self._tokens.gold};")
+                cnt_lbl.setStyleSheet("")
+            elif mid not in active_melodies and self._concerto_chips:
+                name_lbl.setText(cn_name)
+                name_lbl.setStyleSheet(f"font-size: 12px; font-weight: 500; color: {self._tokens.text_muted};")
+                cnt_lbl.setStyleSheet(f"color: {self._tokens.text_muted};")
+            else:
+                name_lbl.setText(cn_name)
+                name_lbl.setStyleSheet("font-size: 12px; font-weight: 500;")
+                cnt_lbl.setStyleSheet("")
+
     def _render_harmony_notes(self, team: SimTeamSpec) -> None:
+        self._inline_27b_harmony_edit = None
+        self._concerto_chips.clear()
+        self._concerto_chip_aliases.clear()
         while self._notes_rows_layout.count():
             item = self._notes_rows_layout.takeAt(0)
             if item is None:
@@ -1576,50 +1975,107 @@ class LaunchPage(QWidget):
         self._note_bars.clear()
 
         if not team.has_explicit_discs:
-            self._notes_meta_lbl.setText("无秘纹 · 入塔自动识别")
             self._notes_meta_lbl.setToolTip(
                 "当前预设码不包含秘纹信息，启动后会自动识别当前装备的 3 张主秘纹。"
             )
             info_box = QFrame(self._notes_card)
             info_box.setObjectName("SubTile")
             ib_lay = QVBoxLayout(info_box)
-            ib_lay.setContentsMargins(14, 12, 14, 12)
+            ib_lay.setContentsMargins(14, 10, 14, 10)
             ib_lay.setSpacing(6)
 
-            title_lbl = QLabel("当前预设码不含秘纹信息", info_box)
+            title_lbl = QLabel("当前预设码不含秘纹信息（入塔自动识别）", info_box)
             title_lbl.setStyleSheet("font-size: 12.5px; font-weight: 600;")
             ib_lay.addWidget(title_lbl)
 
             desc_lbl = QLabel(
-                "启动后会在编队界面自动识别装备的 3 张主秘纹并计算协奏目标。\n"
-                "如需提前查看音符目标，请导入含秘纹的完整预设码。",
+                "开打前编队界面会自动识别 3 张主秘纹。若需预先指定协奏三档权重，可在下方填写协奏名或秘纹名：",
                 info_box,
             )
             desc_lbl.setObjectName("SmallMutedLabel")
             desc_lbl.setWordWrap(True)
             ib_lay.addWidget(desc_lbl)
 
+            inline_edit = QLineEdit(self._harmony_override_edit.text(), info_box)
+            inline_edit.setPlaceholderText("选填：+提权协奏或秘纹名, -只开1级协奏或秘纹名")
+            inline_edit.setToolTip(self._harmony_override_edit.toolTip())
+            inline_edit.textChanged.connect(self._on_inline_27b_harmony_text_changed)
+            ib_lay.addWidget(inline_edit)
+            self._inline_27b_harmony_edit = inline_edit
+
             self._notes_rows_layout.addWidget(info_box)
             self._notes_rows_layout.addStretch(1)
+            self._refresh_concerto_chip_states()
             return
 
         rows = self._compute_note_targets(team)
         total_harmonies = max(1, len(team.harmonies_spec))
-        self._notes_meta_lbl.setText(f"{len(team.core_note_ids)} 种核心音符 · 覆盖 {total_harmonies} 组协奏")
-        self._notes_meta_lbl.setToolTip(f"预设主秘纹：{' / '.join(team.main_disc_names)}")
+        self._notes_meta_lbl.setToolTip(
+            f"预设主秘纹：{' / '.join(team.main_disc_names)}\n"
+            "点击协奏标签可在「默认 → ★ 提权 → ↓ 只开1级」三档间切换"
+        )
+
+        # 6 Concerto 3-State Interactive Chips (3x2 grid)
+        chip_grid_host = QWidget(self._notes_card)
+        chip_grid_host.setObjectName("TransparentContainer")
+        chip_grid = QGridLayout(chip_grid_host)
+        chip_grid.setContentsMargins(0, 0, 0, 2)
+        chip_grid.setHorizontalSpacing(6)
+        chip_grid.setVerticalSpacing(5)
+        for col in range(3):
+            chip_grid.setColumnStretch(col, 1)
+
+        n_discs = len(team.main_disc_names)
+        for h_idx, (h_name, lv_rows) in enumerate(team.harmonies_spec):
+            if h_idx < len(team.concerto_disc_indices) and 0 <= team.concerto_disc_indices[h_idx] < n_discs:
+                disc_idx = team.concerto_disc_indices[h_idx]
+            else:
+                disc_idx = h_idx // 2 if (n_discs == 3 and len(team.harmonies_spec) == 6) else min(h_idx, max(0, n_discs - 1))
+            disc_name = team.main_disc_names[disc_idx] if (0 <= disc_idx < n_discs) else ""
+            base_w = int(team.harmony_weights[h_idx]) if h_idx < len(team.harmony_weights) else 1
+            c_aliases = team.concerto_alias_keys[h_idx] if h_idx < len(team.concerto_alias_keys) else frozenset()
+            d_aliases = team.concerto_disc_alias_keys[h_idx] if h_idx < len(team.concerto_disc_alias_keys) else frozenset()
+            seen_mels: list[str] = []
+            for _lv, need_map in lv_rows:
+                for mid in need_map:
+                    if mid not in seen_mels:
+                        seen_mels.append(mid)
+
+            c_btn = QPushButton(h_name, chip_grid_host)
+            c_btn.setObjectName("ConcertoChipDefault")
+            c_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            c_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            c_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            c_btn.clicked.connect(
+                lambda _checked=False, cn=h_name, dn=disc_name, ca=c_aliases, da=d_aliases: self._cycle_concerto_chip(
+                    cn, dn, ca, da
+                )
+            )
+            c_btn.customContextMenuRequested.connect(
+                lambda pos, cn=h_name, dn=disc_name, widget=c_btn, ca=c_aliases, da=d_aliases: self._open_concerto_chip_menu(
+                    cn, dn, widget.mapToGlobal(pos), ca, da
+                )
+            )
+            chip_grid.addWidget(c_btn, h_idx // 3, h_idx % 3)
+            self._concerto_chips.append((c_btn, h_name, disc_name, base_w, tuple(seen_mels)))
+            self._concerto_chip_aliases.append((c_aliases, d_aliases))
+
+        self._notes_rows_layout.addWidget(chip_grid_host)
+
+        self._notes_rows_layout.setSpacing(5 if len(rows) >= 5 else 7)
         palette = NOTE_BAR_PALETTE_DARK if self._tokens.is_dark else NOTE_BAR_PALETTE_LIGHT
 
         for idx, (mid, start_v, target, freq) in enumerate(rows):
             row_w = QWidget(self._notes_card)
             row_w.setObjectName("TransparentContainer")
             r_lay = QHBoxLayout(row_w)
-            r_lay.setContentsMargins(0, 1, 0, 1)
-            r_lay.setSpacing(12)
+            r_lay.setContentsMargins(0, 0, 0, 0)
+            r_lay.setSpacing(10)
 
             cn_name = MELODY_ID_TO_CN.get(mid, mid)
             name_lbl = QLabel(cn_name, row_w)
-            name_lbl.setFixedWidth(72)
-            name_lbl.setStyleSheet("font-size: 12.5px; font-weight: 500;")
+            name_lbl.setFixedWidth(76)
+            name_lbl.setStyleSheet("font-size: 12px; font-weight: 500;")
             r_lay.addWidget(name_lbl)
 
             bar = _create_thin_progress_bar(row_w)
@@ -1637,7 +2093,7 @@ class LaunchPage(QWidget):
 
             cnt_lbl = QLabel(f"{freq} / {total_harmonies} 组", row_w)
             cnt_lbl.setObjectName("TabularCount")
-            cnt_lbl.setFixedWidth(64)
+            cnt_lbl.setFixedWidth(60)
             cnt_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             r_lay.addWidget(cnt_lbl)
 
@@ -1648,6 +2104,7 @@ class LaunchPage(QWidget):
             self._note_bars.append((name_lbl, bar, cnt_lbl, mid))
 
         self._notes_rows_layout.addStretch(1)
+        self._refresh_concerto_chip_states()
 
     def refresh_checkpoint_badge(self) -> None:
         """Auto-detect an active in-progress checkpoint file and update the Resume CTA."""

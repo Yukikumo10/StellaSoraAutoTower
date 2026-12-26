@@ -17,7 +17,7 @@ import re
 import subprocess
 import sys
 import threading
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -340,6 +340,7 @@ class RunConfig:
     loop_count: int = 1
     god_roll_mode: bool = True
     forbidden_list: str = ""
+    harmony_overrides: dict[str, str] = field(default_factory=dict)
     record_log_path: str = "logs/auto_tower_ex/爬塔纪录日志.txt"
     min_potential_count: int = 0
     min_record_level: int = 0
@@ -369,6 +370,7 @@ def build_pipeline_override(config: RunConfig, project_root: Path | None = None)
     entry_attach: dict[str, Any] = {
         "preset_share_code": str(config.preset_code or "").strip(),
         "forbidden_potentials": str(config.forbidden_list or "").strip(),
+        "harmony_overrides": dict(config.harmony_overrides or {}),
         "event_rules": event_file,
         "lang": lang,
         "reset_state": True,

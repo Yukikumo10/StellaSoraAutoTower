@@ -460,6 +460,53 @@ QPushButton#AddChipButton:hover {{
     border: 1px dashed {t.primary};
 }}
 
+QPushButton#ConcertoChipDefault {{
+    background-color: {t.card_alt_bg};
+    color: {t.text};
+    border: 1px solid {t.border};
+    border-radius: 8px;
+    padding: 2px 8px;
+    min-height: 20px;
+    font-size: 11.5px;
+    font-weight: 500;
+}}
+
+QPushButton#ConcertoChipDefault:hover {{
+    background-color: {chip_hover_bg};
+    border-color: {t.border_strong};
+}}
+
+QPushButton#ConcertoChipBoost {{
+    background-color: {t.gold_bg};
+    color: {t.gold};
+    border: 1px solid {t.primary};
+    border-radius: 8px;
+    padding: 2px 8px;
+    min-height: 20px;
+    font-size: 11.5px;
+    font-weight: 700;
+}}
+
+QPushButton#ConcertoChipBoost:hover {{
+    border-color: {t.primary_hover};
+}}
+
+QPushButton#ConcertoChipSuppress {{
+    background-color: {input_bg};
+    color: {t.text_muted};
+    border: 1px dashed {t.border_strong};
+    border-radius: 8px;
+    padding: 2px 8px;
+    min-height: 20px;
+    font-size: 11.5px;
+    font-weight: 500;
+}}
+
+QPushButton#ConcertoChipSuppress:hover {{
+    color: {t.text};
+    border-color: {t.text_muted};
+}}
+
 QPushButton#AdminWarnPill {{
     background-color: {t.danger_bg};
     color: {t.danger};

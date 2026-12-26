@@ -438,11 +438,13 @@ class StateBridge:
 
                 # Concertos
                 h_spec = getattr(u650, "harmonies_spec", None) or []
+                h_weights = list(getattr(u650, "harmony_weights", None) or [])
                 h_levels: list[dict[str, Any]] = []
                 if h_spec and calc_harmonies is not None:
                     try:
-                        for nm, lv in calc_harmonies(note_counts):
-                            h_levels.append({"name": str(nm), "level": int(lv)})
+                        for i, (nm, lv) in enumerate(calc_harmonies(note_counts)):
+                            w = int(h_weights[i]) if i < len(h_weights) else 1
+                            h_levels.append({"name": str(nm), "level": int(lv), "weight": w})
                     except Exception:
                         pass
                 concertos = {

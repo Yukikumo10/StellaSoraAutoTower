@@ -420,7 +420,7 @@ class LivePage(QWidget):
             row = QHBoxLayout()
             row.setSpacing(10)
             name_lbl = QLabel(f"协奏组 {idx + 1}", conc_card)
-            name_lbl.setFixedWidth(92)
+            name_lbl.setFixedWidth(114)
             name_lbl.setStyleSheet("font-size: 12.5px; font-weight: 500;")
             row.addWidget(name_lbl)
 
@@ -634,12 +634,15 @@ class LivePage(QWidget):
         for idx, (name_lbl, bar, lv_lbl) in enumerate(self._concerto_rows):
             if idx < len(levels):
                 item = levels[idx]
-                nm = str(item.get("name") or f"协奏组 {idx + 1}")
+                raw_nm = str(item.get("name") or f"协奏组 {idx + 1}")
+                w = int(item.get("weight", 1) if item.get("weight") is not None else 1)
+                nm = f"★ {raw_nm}" if w >= 4 else (f"↓ {raw_nm}" if w == -2 else raw_nm)
                 lv = max(0, min(5, int(item.get("level", 0) or 0)))
             else:
                 nm = f"协奏组 {idx + 1}"
                 lv = 0
             name_lbl.setText(nm)
+            name_lbl.setToolTip(nm)
             lv_lbl.setText(f"Lv.{lv}")
             _set_bar_value_and_color(bar, lv, 5, palette[idx % len(palette)])
 

@@ -267,6 +267,8 @@ class Universal650RecordLogAction(CustomAction):
             hw = Universal650State.harmony_weights
             has_mixed_hw = bool(hw and any(w >= 2 for w in hw) and any(w < 2 for w in hw))
             mode_note = "9000彩评优先，卡池高档秘纹优先" if has_mixed_hw else "按总级数与高档秘纹优先"
+            if Universal650State.harmony_overrides:
+                mode_note += f"，手动调权 {Universal650State.harmony_overrides_summary_text()}"
             conc_lines.append(
                 f"【音符改档估算】按已读库存，协奏总级数 {calc_sum}→{plan.levels}，"
                 f"搬运{plan.moved}/15枚 | {changes or '无需调整'}（{mode_note}）"
