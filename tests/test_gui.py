@@ -1306,3 +1306,32 @@ def test_launch_page_4star_disc_cross_lang_preset_sync_stale_meta_and_live_width
         assert name_lbl.toolTip() == "★ 一望无际的晴空"
     finally:
         live.close()
+
+
+def test_launch_page_74b_share_code_with_note_targets_renders_lv1_must_and_t0_chips(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """74B ShareCode with preset concerto note targets must render Lv.1+♥ and ♥ T0 chips accurately."""
+    from gui.pages.launch_page import LaunchPage
+
+    real_74b = "AAAAfQAAAKAAAABrMDAYGYBdhsAABsGGGGAAtwADRAoAA0QnAANELgADRCgAA0QFAANEDwMAAV+bLQABX6AtAAFfoi3FJUyAQAA="
+    store = SettingsStore(project_root=tmp_path)
+    store.set("preset_code", real_74b, auto_save=True)
+    lp = LaunchPage(settings_store=store, tokens=LIGHT_TOKENS)
+    try:
+        assert lp._team is not None
+        assert lp._team.has_lv6_tier_split is True
+        canglan_chips = {chip._name: chip._kind for chip in lp._trekker_cards[0]._chips}
+        assert canglan_chips["晶霜结界"] == "lv1_must"
+        assert canglan_chips["针锋相对"] == "optional"
+        assert canglan_chips["灵魂萃取"] == "t0"
+
+        weiluo_chips = {chip._name: chip._kind for chip in lp._trekker_cards[1]._chips}
+        assert weiluo_chips["劝诫依旧"] == "t0"
+        assert weiluo_chips["巨浪吞城"] == "lv6"
+
+        tiliya_chips = {chip._name: chip._kind for chip in lp._trekker_cards[2]._chips}
+        assert tiliya_chips["强光致盲"] == "t0"
+        assert tiliya_chips["绝妙接力"] == "lv6"
+    finally:
+        lp.close()

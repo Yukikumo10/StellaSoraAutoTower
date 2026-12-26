@@ -6,7 +6,7 @@ import os
 from typing import Iterable
 
 APP_NAME = "SuperVita"
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.2.1"
 MIN_RUNTIME_VERSION = "2.0.0"
 GITHUB_REPO = "Yukikumo10/StellaSoraAutoTower"
 GITHUB_API_LATEST_RELEASE_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"

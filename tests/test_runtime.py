@@ -998,3 +998,47 @@ def test_harmony_overrides_edge_cases_delimiters_alignment_checkpoint_and_lru(tm
     lam_lo_fresh = l_lo._compute_coin_shadow_price()
     assert abs(lam_lo_cached - lam_lo_fresh) < 1e-9
     assert abs(lam_hi - lam_lo_fresh) > 1e-5
+
+
+def test_share_code_with_concerto_note_targets_preserves_heart_marks():
+    """ShareCodes with N>=1 preset concerto note targets (e.g. 74B) shift 0xC5 by 5*N and must decode ♥ marks."""
+    setup_standalone_paths(PROJECT_ROOT)
+    from custom.climb_tower.auto_tower_ex.preset import decode_share_code
+    from sim.data_loader import encode_share_code
+
+    # Real 74-byte ShareCode exported with 3 note targets (强攻45 / 技巧45 / 水45) + ♥ on 晶霜结界 (Lv.1) & T0 Lv.6s
+    real_74b = "AAAAfQAAAKAAAABrMDAYGYBdhsAABsGGGGAAtwADRAoAA0QnAANELgADRCgAA0QFAANEDwMAAV+bLQABX6AtAAFfoi3FJUyAQAA="
+    dec = decode_share_code(real_74b, lang="cn")
+    assert dec["preset_note_targets"] == {
+        "melody_of_pummel": 45,
+        "melody_of_skill": 45,
+        "melody_of_aqua": 45,
+    }
+    assert dec["has_lv6_tier_split"] is True
+
+    t0, t1, t2 = dec["trekkers"]
+    assert t0["name"] == "苍兰"
+    assert t0["lv1_must_have"] == ["晶霜结界"]
+    assert t0["optionals"] == [("针锋相对", 4)]
+    assert t0["lv6_t0"] == ["灵魂萃取", "乘胜追击", "冰蚀漩涡"]
+    assert t1["lv6_t0"] == ["劝诫依旧", "海风低徊", "异色水泡"]
+    assert t1["lv6_t1"] == ["巨浪吞城", "海风执纪"]
+    assert t2["lv6_t0"] == ["强光致盲"]
+    assert t2["lv6_t1"] == ["绝妙接力", "护卫决心", "奇招馈能"]
+
+    # Synthetic 79-byte ShareCode with 4 note targets round-trips heart marks identically
+    syn_79b = encode_share_code(
+        [125, 160, 107],
+        [
+            ([0, 1], [0, 0, 6, 0, 0, 6, 0, 1, 4, 6, 0, 0]),
+            ([0, 1], [6, 6, 0, 6, 6, 0, 0, 0, 0, 0, 0, 6]),
+            ([0, 1], [0, 6, 0, 6, 0, 6, 0, 6, 0, 0, 0, 0]),
+        ],
+        main_disc_ids=[214026, 214055, 214062],
+        assist_disc_ids=[214056, 214021, 214031],
+        note_targets=[(90011, 45), (90016, 45), (90018, 45), (90012, 30)],
+        heart_marks=[[2, 5, 7, 9], [0, 1, 4], [1]],
+    )
+    dec_syn = decode_share_code(syn_79b, lang="cn")
+    assert dec_syn["trekkers"][0]["lv1_must_have"] == ["晶霜结界"]
+    assert dec_syn["preset_note_targets"]["melody_of_luck"] == 30

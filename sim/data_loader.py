@@ -100,9 +100,10 @@ def encode_share_code(
     *,
     main_disc_ids: list[int] | tuple[int, ...] | None = None,
     assist_disc_ids: list[int] | tuple[int, ...] | None = None,
+    note_targets: list[tuple[int, int]] | tuple[tuple[int, int], ...] | None = None,
     heart_marks: list[list[int] | tuple[int, ...]] | None = None,
 ) -> str:
-    """Encode a valid 27B (v1) or 59B (v2 with discs & heart-marks) ShareCode."""
+    """Encode a valid 27B (v1) or 59B+ (v2 with discs, optional note targets & heart-marks) ShareCode."""
     if len(cids) != 3 or len(blocks) != 3:
         raise ValueError("ShareCode requires exactly 3 trekker IDs and 3 potential blocks")
     header = b"".join(int(cid).to_bytes(4, "big") for cid in cids)
@@ -119,13 +120,22 @@ def encode_share_code(
         total_bits = (total_bits << 40) | blk
     payload = header + total_bits.to_bytes(15, "big")
 
-    if main_disc_ids is not None or assist_disc_ids is not None or heart_marks is not None:
+    if (
+        main_disc_ids is not None
+        or assist_disc_ids is not None
+        or note_targets is not None
+        or heart_marks is not None
+    ):
         m_ids = list(main_disc_ids or [])[:3]
         while len(m_ids) < 3:
             m_ids.append(0)
         a_ids = list(assist_disc_ids or [])[:3]
         while len(a_ids) < 3:
             a_ids.append(0)
+        nt_rows = [(int(nid), max(0, min(255, int(cnt)))) for nid, cnt in (note_targets or ())]
+        nt_bytes = bytes([len(nt_rows)]) + b"".join(
+            nid.to_bytes(4, "big") + bytes([cnt]) for nid, cnt in nt_rows
+        )
         mark_val = 0
         if heart_marks is not None:
             for t_idx in range(min(3, len(heart_marks))):
@@ -137,7 +147,8 @@ def encode_share_code(
             bytes([0xB7])
             + b"".join(int(d).to_bytes(4, "big") for d in m_ids)
             + b"".join(int(d).to_bytes(4, "big") for d in a_ids)
-            + bytes([0x00, 0xC5])
+            + nt_bytes
+            + bytes([0xC5])
             + mark_val.to_bytes(5, "big")
         )
         payload += ext

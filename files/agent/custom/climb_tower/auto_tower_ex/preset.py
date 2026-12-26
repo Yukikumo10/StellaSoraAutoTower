@@ -35,6 +35,23 @@ MELODY_CN_TO_ID: dict[str, str] = {cn: mid for mid, cn in ALL_MELODY_CN_NAMES}
 MELODY_ID_TO_CN: dict[str, str] = {mid: cn for mid, cn in ALL_MELODY_CN_NAMES}
 
 
+NOTE_ITEM_ID_TO_MELODY: dict[int, str] = {
+    90011: "melody_of_pummel",
+    90012: "melody_of_luck",
+    90013: "melody_of_burst",
+    90014: "melody_of_stamina",
+    90015: "melody_of_focus",
+    90016: "melody_of_skill",
+    90017: "melody_of_ultimate",
+    90018: "melody_of_aqua",
+    90019: "melody_of_ignis",
+    90020: "melody_of_ventus",
+    90021: "melody_of_terra",
+    90022: "melody_of_lux",
+    90023: "melody_of_umbra",
+}
+
+
 SUPPORTED_LANGS: tuple[str, ...] = ("cn", "tw", "en", "jp", "kr")
 
 
@@ -275,14 +292,15 @@ def parse_forbidden_list(raw: str) -> set[str]:
 
 
 def decode_share_code(code: str, catalog: dict[str, Any] | None = None, lang: str = "cn") -> dict[str, Any]:
-    """解码星塔潜能预设码（同时兼容 27 字节旧码与 59 字节新版含秘纹/标记扩展码）：
+    """解码星塔潜能预设码（兼容 27 字节旧码与 59+ 字节新版含秘纹/音符需求/心标扩展码）：
     - 字节 0..11: 3 个大端 uint32 旅人 ID [主控, 援护1, 援护2]
     - 字节 12..26: 3 × 40 bit 块，每块 = 4 位核心粉卡开关 + 12 × 3 位目标等级(0..6)
     - 可选扩展段 (长度 >= 52 且字节 27 == 0xB7):
       - 字节 28..39: 3 个大端 uint32 主位秘纹 ID（自动预解析全部 6 协奏）
       - 字节 40..51: 3 个大端 uint32 辅位秘纹 ID
-    - 可选潜能心标段 (长度 >= 59 且字节 52..53 == 0x00 0xC5):
-      - 字节 54..58 (40 bit): 3 × 12 bit 常规潜能心标 (♥) 位图 + 尾部 4 bit 补零（MSB 高位优先）
+      - 可选音符需求段 (字节 52 为条目数 N, 0..16): 紧随 N × 5 字节 (大端 uint32 音符物品 ID + uint8 目标数量)
+      - 可选潜能心标段 (偏移 c5 = 53 + 5*N 处为 0xC5，后跟 5 字节):
+        40 bit = 3 × 12 bit 常规潜能心标 (♥) 位图 + 尾部 4 bit 补零（MSB 高位优先）
     规则约定：
     - 目标等级 == 6 的常规潜能为必满核心；若仅部分 Lv.6 打了 ♥ 心标，自动拆分 T0(带♥主核) / T1(无♥次核)；全标或全不标保持平级。
     - 目标等级 == 1 且打了 ♥ 心标：视为「必抓 1 级保机制核」(`max_level=1, level_span=1, no_upgrade=True, no_enhance=True`)，正常抽牌 `refresh=0` 出 `0->1` 即可直接拿下，拿到 1 级后绝不再升级/不进强化机，也不占全队替补 6 级上限。
@@ -308,8 +326,22 @@ def decode_share_code(code: str, catalog: dict[str, Any] | None = None, lang: st
         assist_disc_ids = [int.from_bytes(raw[40 + i * 4 : 44 + i * 4], "big") for i in range(3)]
         assist_disc_ids = [d for d in assist_disc_ids if d > 0]
 
-    has_heart_section = len(raw) >= 59 and raw[27] == 0xB7 and raw[52] == 0x00 and raw[53] == 0xC5
-    mark_val = int.from_bytes(raw[54:59], "big") if has_heart_section else 0
+    has_heart_section = False
+    mark_val = 0
+    preset_note_targets: dict[str, int] = {}
+    if len(raw) >= 59 and raw[27] == 0xB7:
+        n_note_targets = int(raw[52])
+        c5_off = 53 + n_note_targets * 5
+        if n_note_targets <= 16 and len(raw) >= c5_off + 6 and raw[c5_off] == 0xC5:
+            for i in range(n_note_targets):
+                base_off = 53 + i * 5
+                nid = int.from_bytes(raw[base_off : base_off + 4], "big")
+                ncnt = int(raw[base_off + 4])
+                if nid > 0 and ncnt > 0:
+                    mel_key = NOTE_ITEM_ID_TO_MELODY.get(nid, str(nid))
+                    preset_note_targets[mel_key] = ncnt
+            has_heart_section = True
+            mark_val = int.from_bytes(raw[c5_off + 1 : c5_off + 6], "big")
 
     cat = catalog if catalog is not None else load_trekker_catalog()
     lang_norm = _normalize_lang(lang)
@@ -387,6 +419,7 @@ def decode_share_code(code: str, catalog: dict[str, Any] | None = None, lang: st
         "trekkers": parsed_trekkers,
         "main_disc_ids": main_disc_ids,
         "assist_disc_ids": assist_disc_ids,
+        "preset_note_targets": preset_note_targets,
         "has_lv6_tier_split": has_lv6_tier_split,
     }
 
