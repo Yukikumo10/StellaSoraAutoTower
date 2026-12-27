@@ -3537,6 +3537,63 @@ def test_persistent_arena_watermark_per_preset_and_top1_mode(tmp_path: Path):
     assert Universal650State.load_arena_watermark_entry(wm_file, water_key) is None
 
 
+def test_adb_discovery_registry_fallback_and_stale_win32_hwnd_recovery(
+    tmp_path: Path, monkeypatch
+):
+    """discover_adb_devices falls back to known emulator ADB binaries when default scan misses elevated emulators."""
+    from types import SimpleNamespace
+
+    from runtime import maa_engine as eng_mod
+    from runtime.maa_engine import RunConfig, StandaloneMaaEngine
+
+    fake_adb = tmp_path / "HD-Adb.exe"
+    fake_adb.write_bytes(b"")
+
+    def _fake_find_adb(*, specified_adb=None):
+        if specified_adb is None:
+            return []
+        if str(specified_adb) == str(fake_adb):
+            return [
+                SimpleNamespace(
+                    name="BlueStacks",
+                    adb_path=fake_adb,
+                    address="127.0.0.1:5555",
+                    screencap_methods=123,
+                    input_methods=456,
+                    config={"extras": {}},
+                )
+            ]
+        return []
+
+    monkeypatch.setattr(eng_mod.Toolkit, "find_adb_devices", staticmethod(_fake_find_adb))
+    monkeypatch.setattr(eng_mod, "_discover_known_emulator_adb_paths", lambda: [fake_adb])
+
+    engine = StandaloneMaaEngine(project_root=PROJECT_ROOT)
+    monkeypatch.setattr(engine, "_ensure_toolkit_init", lambda: None)
+
+    devices = engine.discover_adb_devices()
+    assert len(devices) == 1
+    assert devices[0]["address"] == "127.0.0.1:5555"
+    assert devices[0]["adb_path"] == str(fake_adb)
+
+    captured: dict = {}
+
+    class _FakeAdbController:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr(eng_mod, "AdbController", _FakeAdbController)
+
+    # Stale numeric Win32 HWND ("528010") left over when switching to ADB must recover to discovered device!
+    cfg = RunConfig(controller_type="adb", hwnd_or_addr="528010", adb_path="")
+    engine.build_controller(cfg)
+    assert captured["address"] == "127.0.0.1:5555"
+    assert captured["adb_path"] == str(fake_adb)
+    assert captured["screencap_methods"] == 123
+    assert captured["input_methods"] == 456
+
+
+
 
 
 

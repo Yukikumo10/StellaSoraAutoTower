@@ -181,15 +181,15 @@ class ToggleSwitch(QAbstractButton):
         self._tokens: ThemeTokens = tokens or LIGHT_TOKENS
         self._thumb_pos: float = 1.0 if checked else 0.0
 
+        self._anim = QPropertyAnimation(self, b"thumbPos", self)
+        self._anim.setDuration(155)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
         self.setCheckable(True)
         self.setChecked(bool(checked))
         self.setFixedSize(44, 24)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-
-        self._anim = QPropertyAnimation(self, b"thumbPos", self)
-        self._anim.setDuration(155)
-        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.toggled.connect(self._on_toggled)
 
     def _get_thumb_pos(self) -> float:
@@ -200,6 +200,31 @@ class ToggleSwitch(QAbstractButton):
         self.update()
 
     thumbPos = Property(float, _get_thumb_pos, _set_thumb_pos)  # noqa: N815
+
+    def _sync_thumb_immediately(self) -> None:
+        anim = getattr(self, "_anim", None)
+        if anim is not None:
+            anim.stop()
+        self._thumb_pos = 1.0 if self.isChecked() else 0.0
+        self.update()
+
+    def setChecked(self, checked: bool) -> None:  # noqa: N802
+        super().setChecked(bool(checked))
+        if self.signalsBlocked() or not self.isVisible():
+            self._sync_thumb_immediately()
+
+    def checkStateSet(self) -> None:  # noqa: N802
+        super().checkStateSet()
+        if self.signalsBlocked() or not self.isVisible():
+            self._sync_thumb_immediately()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._anim.state() != QPropertyAnimation.State.Running:
+            target = 1.0 if self.isChecked() else 0.0
+            if abs(self._thumb_pos - target) > 1e-6:
+                self._thumb_pos = target
+                self.update()
 
     def _on_toggled(self, checked: bool) -> None:
         target = 1.0 if checked else 0.0

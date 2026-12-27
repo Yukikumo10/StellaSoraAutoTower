@@ -1348,10 +1348,13 @@ class LaunchPage(QWidget):
             c_idx = self._controller_combo.findData(self._store.get("controller_type", "win32_bg"))
             self._controller_combo.setCurrentIndex(max(0, c_idx))
             saved_target = str(self._store.get("hwnd_or_addr", "") or "")
-            if saved_target:
+            saved_ctype = str(self._store.get("controller_type", "win32_bg") or "win32_bg")
+            if saved_target and not (saved_ctype == "adb" and saved_target.isdigit()):
                 self._target_combo.setCurrentText(saved_target)
             else:
-                self._target_combo.setCurrentText("自动匹配游戏窗口")
+                self._target_combo.setCurrentText(
+                    "自动匹配 ADB 设备" if saved_ctype == "adb" else "自动匹配游戏窗口"
+                )
             self._loop_spin.setValue(int(self._store.get("loop_count", 1)))
             self._keep_top_k_spin.setValue(int(self._store.get("keep_top_k", 5)))
             self._forbidden_edit.setText(self._store.forbidden_list)
@@ -1375,8 +1378,19 @@ class LaunchPage(QWidget):
 
         self._rebuild_preset_bar()
         self._validate_and_render_preset(emit_signal=False)
-        self.refresh_admin_badge()
+        self._sync_controller_mode_ui()
         self.refresh_arena_watermark_status()
+
+    def _sync_controller_mode_ui(self) -> None:
+        ctype = str(self._controller_combo.currentData() or self._store.get("controller_type", "win32_bg"))
+        if ctype == "adb":
+            self._refresh_win_btn.setText("刷新设备")
+            self._refresh_win_btn.setToolTip("扫描已开启 ADB 调试的安卓模拟器设备")
+        else:
+            self._refresh_win_btn.setText("刷新窗口")
+            self._refresh_win_btn.setToolTip("扫描运行中的《星塔旅人》游戏窗口")
+        self.refresh_admin_badge()
+        self._update_window_status_badge()
 
     def refresh_admin_badge(self) -> None:
         """Show the clickable non-admin elevation pill only when Win32 mode is active without admin."""
@@ -2424,7 +2438,10 @@ class LaunchPage(QWidget):
                 if ctype == "adb" and targets[0].get("adb_path"):
                     self._store.set("adb_path", str(targets[0]["adb_path"]), auto_save=True)
             else:
-                self._target_combo.addItem("自动匹配游戏窗口", "")
+                self._target_combo.addItem(
+                    "自动匹配 ADB 设备" if ctype == "adb" else "自动匹配游戏窗口",
+                    "",
+                )
         finally:
             self._target_combo.blockSignals(False)
 
@@ -2432,11 +2449,19 @@ class LaunchPage(QWidget):
         self.engine_windows_refreshed.emit(len(targets))
 
     def _update_window_status_badge(self) -> None:
+        ctype = str(self._controller_combo.currentData() or self._store.get("controller_type", "win32_bg"))
         targets = self._discovered_targets
         if not targets:
             self._win_status_lbl.setObjectName("BadgeMuted")
-            self._win_status_lbl.setText("未检测到游戏窗口")
-            self._win_status_lbl.setToolTip("")
+            if ctype == "adb":
+                self._win_status_lbl.setText("未检测到 ADB 设备")
+                self._win_status_lbl.setToolTip(
+                    "未发现已连接的 ADB 模拟器设备。\n"
+                    "请确认模拟器已运行，并在模拟器设置 → 高级中开启「Android 调试桥 (ADB)」，再点击「刷新设备」。"
+                )
+            else:
+                self._win_status_lbl.setText("未检测到游戏窗口")
+                self._win_status_lbl.setToolTip("")
             self._repolish(self._win_status_lbl)
             return
 
@@ -2466,6 +2491,17 @@ class LaunchPage(QWidget):
                 else:
                     self._win_status_lbl.setText(f"已发现 {len(targets)} 个窗口 · {w}×{h}")
                 self._win_status_lbl.setToolTip(f"游戏客户区 {w}×{h}（{rlabel}），比例正常。")
+        elif ctype == "adb":
+            addr = str(selected.get("address") or "") if isinstance(selected, dict) else ""
+            adb_p = str(selected.get("adb_path") or "") if isinstance(selected, dict) else ""
+            self._win_status_lbl.setObjectName("BadgeSuccess")
+            if len(targets) == 1 and addr:
+                self._win_status_lbl.setText(f"已连接 · {addr}")
+            else:
+                self._win_status_lbl.setText(f"已发现 {len(targets)} 个 ADB 设备")
+            self._win_status_lbl.setToolTip(
+                f"ADB 设备：{addr}\nADB 路径：{adb_p}\n请确保模拟器分辨率设置为 16:9（推荐 1280×720）。"
+            )
         else:
             self._win_status_lbl.setObjectName("BadgeSuccess")
             self._win_status_lbl.setText(f"已发现 {len(targets)} 个窗口")
@@ -2502,16 +2538,25 @@ class LaunchPage(QWidget):
 
     def _on_controller_changed(self) -> None:
         ctype = str(self._controller_combo.currentData() or "win32_bg")
-        self._store.set("controller_type", ctype, auto_save=True)
-        self.refresh_admin_badge()
+        updates: dict[str, Any] = {"controller_type": ctype, "hwnd_or_addr": ""}
+        if ctype != "adb":
+            updates["adb_path"] = ""
+        self._store.update(updates, auto_save=True)
+        self._sync_controller_mode_ui()
+        self.refresh_windows()
 
     def _on_target_changed(self, text: str) -> None:
         idx = self._target_combo.currentIndex()
         data = self._target_combo.itemData(idx) if idx >= 0 else None
         if idx >= 0 and self._target_combo.itemText(idx) == text and data is not None:
             self._store.set("hwnd_or_addr", str(data), auto_save=True)
+            ctype = str(self._controller_combo.currentData() or "win32_bg")
+            if ctype == "adb" and 0 <= idx < len(self._discovered_targets):
+                adb_p = str(self._discovered_targets[idx].get("adb_path") or "")
+                if adb_p:
+                    self._store.set("adb_path", adb_p, auto_save=True)
         else:
-            cleaned = "" if text.strip() == "自动匹配游戏窗口" else text.strip()
+            cleaned = "" if text.strip() in ("自动匹配游戏窗口", "自动匹配 ADB 设备") else text.strip()
             self._store.set("hwnd_or_addr", cleaned, auto_save=True)
         self._update_window_status_badge()
 

@@ -14,6 +14,7 @@ import importlib
 import json
 import math
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -548,6 +549,105 @@ class _BridgeContextSink(ContextEventSink):
             self._bridge.on_node_event(detail.name, f"action_{noti_type.name.lower()}", {"action_id": detail.action_id})
 
 
+def _discover_known_emulator_adb_paths() -> list[Path]:
+    """Locate installed emulator ADB binaries via Windows Registry & PATH (read-only, zero user paths).
+
+    Bridges elevated emulators (e.g. BlueStacks ``HD-Player.exe`` running as Admin) whose
+    executable path cannot be queried by a non-elevated ``Toolkit.find_adb_devices()`` scan.
+    """
+    candidates: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(p: Path | str | None) -> None:
+        if not p:
+            return
+        try:
+            path_obj = Path(str(p).strip().strip('"'))
+            if path_obj.is_file():
+                key = str(path_obj.resolve()).lower()
+                if key not in seen:
+                    seen.add(key)
+                    candidates.append(path_obj)
+        except Exception:
+            pass
+
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            reg_specs: tuple[tuple[Any, str, tuple[str, ...], tuple[str, ...]], ...] = (
+                (
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\BlueStacks_nxt",
+                    ("InstallDir",),
+                    ("HD-Adb.exe",),
+                ),
+                (
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\BlueStacks_nxt_cn",
+                    ("InstallDir",),
+                    ("HD-Adb.exe",),
+                ),
+                (
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\BlueStacks_bgp64",
+                    ("InstallDir",),
+                    ("HD-Adb.exe",),
+                ),
+                (
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\leidian\ldplayer9",
+                    ("InstallDir",),
+                    ("adb.exe",),
+                ),
+                (
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\leidian\ldplayer",
+                    ("InstallDir",),
+                    ("adb.exe",),
+                ),
+                (
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MuMuPlayer-12.0",
+                    ("InstallLocation", "DisplayIcon"),
+                    ("shell/adb.exe", "nx_main/adb.exe", "vmonitor/bin/adb_server.exe"),
+                ),
+                (
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MuMuPlayerGlobal-12.0",
+                    ("InstallLocation", "DisplayIcon"),
+                    ("shell/adb.exe", "nx_main/adb.exe", "vmonitor/bin/adb_server.exe"),
+                ),
+            )
+            for root_key, subkey, val_names, rel_bins in reg_specs:
+                try:
+                    with winreg.OpenKey(root_key, subkey) as handle:
+                        for vname in val_names:
+                            try:
+                                raw_val, _ = winreg.QueryValueEx(handle, vname)
+                            except OSError:
+                                continue
+                            if not raw_val:
+                                continue
+                            base = Path(str(raw_val).strip().strip('"'))
+                            if base.is_file():
+                                base = base.parent
+                            for rel in rel_bins:
+                                _add(base / rel)
+                                _add(base.parent / rel)
+                except OSError:
+                    continue
+        except Exception:
+            pass
+
+    for exe_name in ("HD-Adb", "adb"):
+        found = shutil.which(exe_name)
+        if found:
+            _add(found)
+
+    return candidates
+
+
 class StandaloneMaaEngine:
     """In-process MaaFramework v6 runtime controller for AutoTowerEX."""
 
@@ -649,21 +749,55 @@ class StandaloneMaaEngine:
         info["window_name"] = win_name
         return info
 
-    def discover_adb_devices(self) -> list[dict[str, Any]]:
-        """Discover connected ADB emulator/device targets safely via MaaFw Toolkit."""
+    def discover_adb_devices(self, *, specified_adb: str | Path | None = None) -> list[dict[str, Any]]:
+        """Discover connected ADB emulator/device targets safely via MaaFw Toolkit.
+
+        Falls back to known emulator ADB binaries from the Windows Registry (e.g.
+        BlueStacks ``HD-Adb.exe``) when default discovery misses an elevated emulator process.
+        """
         self._ensure_toolkit_init()
-        try:
-            devices = Toolkit.find_adb_devices() or []
-        except Exception:
-            return []
+        raw_devices: list[Any] = []
+        if specified_adb is not None:
+            try:
+                raw_devices.extend(Toolkit.find_adb_devices(specified_adb=str(specified_adb)) or [])
+            except Exception:
+                pass
+        else:
+            try:
+                raw_devices.extend(Toolkit.find_adb_devices() or [])
+            except Exception:
+                pass
+
+            seen_bins = {
+                str(Path(str(getattr(d, "adb_path", "") or "")).resolve()).lower()
+                for d in raw_devices
+                if str(getattr(d, "adb_path", "") or "").strip()
+            }
+            for cand_adb in _discover_known_emulator_adb_paths():
+                cand_key = str(cand_adb.resolve()).lower()
+                if cand_key in seen_bins:
+                    continue
+                try:
+                    extra = Toolkit.find_adb_devices(specified_adb=str(cand_adb)) or []
+                except Exception:
+                    extra = []
+                if extra:
+                    raw_devices.extend(extra)
+                    seen_bins.add(cand_key)
 
         result: list[dict[str, Any]] = []
-        for dev in devices:
+        seen_addrs: set[str] = set()
+        for dev in raw_devices:
+            addr = str(getattr(dev, "address", "") or "").strip()
+            if addr and addr in seen_addrs:
+                continue
+            if addr:
+                seen_addrs.add(addr)
             result.append(
                 {
                     "name": str(getattr(dev, "name", "") or ""),
                     "adb_path": str(getattr(dev, "adb_path", "") or ""),
-                    "address": str(getattr(dev, "address", "") or ""),
+                    "address": addr,
                     "screencap_methods": int(getattr(dev, "screencap_methods", 0) or 0),
                     "input_methods": int(getattr(dev, "input_methods", 0) or 0),
                     "config": dict(getattr(dev, "config", None) or {}),
@@ -729,14 +863,28 @@ class StandaloneMaaEngine:
         if ctype == "adb":
             addr = str(config.hwnd_or_addr or "").strip()
             adb_path = str(config.adb_path or "").strip()
-            if not addr or not adb_path:
+            selected: dict[str, Any] | None = None
+            if not addr or not adb_path or addr.isdigit():
                 devices = self.discover_adb_devices()
-                selected = next((d for d in devices if not addr or d["address"] == addr), None)
+                selected = next((d for d in devices if addr and d["address"] == addr), None)
+                if selected is None and (not addr or addr.isdigit()) and devices:
+                    selected = devices[0]
+                    addr = str(selected["address"])
                 if selected is None:
-                    raise RuntimeError("No matching ADB device found. Specify adb_path and address.")
-                adb_path = adb_path or selected["adb_path"]
-                addr = addr or selected["address"]
-            return AdbController(adb_path=adb_path, address=addr)
+                    raise RuntimeError(
+                        "未检测到可用 ADB 模拟器设备。请确认模拟器已开启「Android 调试桥 (ADB)」后刷新设备。"
+                    )
+                adb_path = adb_path or str(selected["adb_path"])
+                addr = addr or str(selected["address"])
+            ctrl_kwargs: dict[str, Any] = {}
+            if selected is not None:
+                if selected.get("screencap_methods"):
+                    ctrl_kwargs["screencap_methods"] = int(selected["screencap_methods"])
+                if selected.get("input_methods"):
+                    ctrl_kwargs["input_methods"] = int(selected["input_methods"])
+                if selected.get("config"):
+                    ctrl_kwargs["config"] = dict(selected["config"])
+            return AdbController(adb_path=adb_path, address=addr, **ctrl_kwargs)
 
         if ctype == "playcover":
             addr = str(config.hwnd_or_addr or "").strip()

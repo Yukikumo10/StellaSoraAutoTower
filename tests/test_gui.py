@@ -1759,4 +1759,148 @@ def test_launch_page_expanded_drawer_never_squashes_at_default_or_min_window(
         win.close()
 
 
+def test_launch_page_adb_mode_switch_clears_stale_hwnd_and_auto_refreshes(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """Switching from Win32 to ADB clears stale Win32 HWND, updates UI wording, and discovers ADB devices."""
+    from gui.pages.launch_page import LaunchPage
+
+    class _FakeEngine:
+        def __init__(self, devs):
+            self.devs = devs
+
+        def discover_windows(self):
+            return []
+
+        def discover_adb_devices(self):
+            return list(self.devs)
+
+    store = SettingsStore(project_root=tmp_path)
+    store.update({"controller_type": "win32_bg", "hwnd_or_addr": "528010"})
+
+    fake_eng = _FakeEngine(
+        [
+            {"name": "BlueStacks", "address": "127.0.0.1:5555", "adb_path": "C:/Fake/HD-Adb.exe"},
+            {"name": "MuMu", "address": "127.0.0.1:16384", "adb_path": "C:/Fake/mumu_adb.exe"},
+        ]
+    )
+    lp = LaunchPage(settings_store=store, engine=fake_eng, tokens=LIGHT_TOKENS)
+    try:
+        adb_idx = lp._controller_combo.findData("adb")
+        assert adb_idx >= 0
+        lp._controller_combo.setCurrentIndex(adb_idx)
+        qapp.processEvents()
+
+        assert lp._refresh_win_btn.text() == "刷新设备"
+        assert store.get("hwnd_or_addr") == "127.0.0.1:5555"
+        assert store.get("adb_path") == "C:/Fake/HD-Adb.exe"
+        assert "ADB 设备" in lp._win_status_lbl.text()
+
+        # Selecting 2nd ADB device syncs both address and adb_path
+        lp._target_combo.setCurrentIndex(1)
+        qapp.processEvents()
+        assert store.get("hwnd_or_addr") == "127.0.0.1:16384"
+        assert store.get("adb_path") == "C:/Fake/mumu_adb.exe"
+
+        # When no ADB devices are found, badge shows ADB-specific message instead of '游戏窗口'
+        fake_eng.devs = []
+        lp.refresh_windows()
+        assert lp._win_status_lbl.text() == "未检测到 ADB 设备"
+        assert lp._target_combo.currentText() == "自动匹配 ADB 设备"
+    finally:
+        lp.close()
+
+
+def test_toggle_switch_visual_sync_on_blocked_signals_and_launch_page_reload(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """ToggleSwitch._thumb_pos must stay synced with isChecked() after blockSignals(True) and LaunchPage reload."""
+    from gui.pages.launch_page import LaunchPage
+    from gui.widgets.charts import ToggleSwitch
+
+    # 1. Direct ToggleSwitch checks under blockSignals(True) (both hidden & visible, setChecked & toggle)
+    sw = ToggleSwitch(checked=False, tokens=LIGHT_TOKENS)
+    try:
+        assert sw.isChecked() is False
+        assert sw._thumb_pos == 0.0
+
+        sw.blockSignals(True)
+        sw.setChecked(True)
+        sw.blockSignals(False)
+        assert sw.isChecked() is True
+        assert sw._thumb_pos == 1.0
+
+        sw.show()
+        qapp.processEvents()
+        sw.blockSignals(True)
+        sw.setChecked(False)
+        sw.blockSignals(False)
+        assert sw.isChecked() is False
+        assert sw._thumb_pos == 0.0
+
+        sw.blockSignals(True)
+        sw.toggle()
+        sw.blockSignals(False)
+        assert sw.isChecked() is True
+        assert sw._thumb_pos == 1.0
+    finally:
+        sw.close()
+
+    # 2. Full LaunchPage reload from disk: OFF->ON settlement toggles AND ON->OFF 650/12F toggles paint in sync
+    store = SettingsStore(project_root=tmp_path)
+    store.update(
+        {
+            "enable_650_abort": False,
+            "enable_12f_abort": False,
+            "enable_auto_decompose": True,
+            "keep_top_k": 2,
+            "persist_arena_watermark": True,
+            "enable_auto_favorite": True,
+            "enable_auto_unlock_ordinary": True,
+            "forbidden_list": "测试禁用",
+            "harmony_overrides": {"星落风起": "boost"},
+        },
+        auto_save=True,
+    )
+
+    reloaded_store = SettingsStore(project_root=tmp_path)
+    lp = LaunchPage(settings_store=reloaded_store, tokens=LIGHT_TOKENS)
+    try:
+        lp.show()
+        lp._drawer_toggle_btn.setChecked(True)
+        qapp.processEvents()
+
+        # Saved-OFF switches (default True) must render at thumb_pos 0.0
+        for off_sw in (lp._sw_650, lp._sw_12f):
+            assert off_sw.isChecked() is False
+            assert off_sw._thumb_pos == 0.0
+
+        # Saved-ON switches (default False) must render at thumb_pos 1.0
+        for on_sw in (
+            lp._sw_auto_decompose,
+            lp._sw_persist_arena,
+            lp._sw_auto_favorite,
+            lp._sw_auto_unlock,
+        ):
+            assert on_sw.isChecked() is True
+            assert on_sw._thumb_pos == 1.0
+
+        assert lp._keep_top_k_spin.value() == 2
+        assert lp._forbidden_edit.text() == "测试禁用"
+        assert "+星落风起" in lp._harmony_override_edit.text()
+
+        # Visually verify rendered pixels of a reloaded ON vs OFF switch differ cleanly in the track center
+        on_img = lp._sw_auto_decompose.grab().toImage()
+        off_img = lp._sw_650.grab().toImage()
+        # Left half of track (x=12, y=12): ON shows aqua gradient (blue > red), OFF shows neutral slate
+        on_px = on_img.pixelColor(12, 12)
+        off_px = off_img.pixelColor(12, 12)
+        assert on_px != off_px
+        assert on_px.blue() > on_px.red() + 40
+    finally:
+        lp.close()
+
+
+
+
 
