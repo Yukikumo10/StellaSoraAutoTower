@@ -1,9 +1,9 @@
-"""CRN Monte Carlo Benchmark, Ablation Engine, Calibration Fit Evaluator & CLI.
+"""CRN Monte Carlo Ceiling Benchmark, Ablation Engine, Calibration Fit Evaluator & CLI.
 
 Runs paired Common Random Numbers (CRN) simulations through the real
-``ProductionPolicyAdapter`` + ``Tower8WorldModel`` and computes core Tower 8
-KPIs with 95% confidence intervals, score histograms, throughput (grad/hr),
-and automated Sim-vs-Real calibration goodness-of-fit diagnostics.
+``ProductionPolicyAdapter`` + ``Tower8WorldModel`` and computes post-edit
+ceiling DPS upper-tail quantiles (P90 / P95 / P99), realistic session
+expected best records (1h / 2h / 4h), and Sim-vs-Real calibration diagnostics.
 """
 
 from __future__ import annotations
@@ -56,6 +56,22 @@ def _quantile(sorted_vals: list[float], q: float) -> float:
     hi = min(len(sorted_vals) - 1, lo + 1)
     frac = pos - lo
     return float(sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac)
+
+
+def _expected_horizon_best(all_attempt_vals: list[float], mean_attempt_sec: float, hours: float) -> float:
+    """Exact order-statistic E[max(X_1..X_K)] over a fixed wall-clock farming horizon."""
+    if not all_attempt_vals or mean_attempt_sec <= 0.0 or hours <= 0.0:
+        return 0.0
+    sv = sorted(float(v) for v in all_attempt_vals)
+    n = len(sv)
+    k_eff = max(1.0, (hours * 3600.0) / mean_attempt_sec)
+    acc = 0.0
+    prev_cdf = 0.0
+    for i, val in enumerate(sv, start=1):
+        cdf_k = (i / n) ** k_eff
+        acc += val * (cdf_k - prev_cdf)
+        prev_cdf = cdf_k
+    return round(acc, 3)
 
 
 def _metric_summary(values: list[int | float]) -> dict[str, float | int]:
@@ -145,7 +161,17 @@ class BenchmarkResult:
     f12_passed: int
     f12_pass_rate: float
 
-    # 4 Core KPIs + Throughput + 95% CIs
+    # Primary Ceiling Record-Farming KPIs (realistic 1h / 2h / 4h session expected best & upper-tail quantiles)
+    ceiling_dps_p90: float
+    ceiling_dps_p95: float
+    ceiling_dps_p99: float
+    ceiling_dps_p995: float
+    ceiling_dps_max: float
+    expected_best_1h: float
+    expected_best_2h: float
+    expected_best_4h: float
+
+    # Secondary / calibration compatibility fields
     rainbow_9000_rate: float
     rainbow_9000_ci95: tuple[float, float]
     rainbow_9000_rate_all: float
@@ -203,6 +229,7 @@ class AblationResult:
     candidate: BenchmarkResult
     paired_deltas: dict[str, PairedMetricDelta]
     elapsed_wall_sec: float
+    ceiling_deltas: dict[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -212,6 +239,7 @@ class AblationResult:
             "seed": self.seed,
             "baseline": self.baseline.to_dict(include_runs=False),
             "candidate": self.candidate.to_dict(include_runs=False),
+            "ceiling_deltas": dict(self.ceiling_deltas),
             "paired_deltas": {k: asdict(v) for k, v in self.paired_deltas.items()},
             "elapsed_wall_sec": self.elapsed_wall_sec,
         }
@@ -296,9 +324,15 @@ def summarize_runs(
     dps_mean, dps_std, dps_lo, dps_hi = _mean_ci95(ed_dps)
 
     total_sec = sum(r.elapsed_sec for r in runs)
+    mean_attempt_sec = (total_sec / n) if n > 0 else 0.0
     total_hrs = total_sec / 3600.0 if total_sec > 0 else 0.0
     grad_per_hr = round(grad_hits / total_hrs, 3) if total_hrs > 0 else 0.0
     rainbow_per_hr = round(rainbow_hits / total_hrs, 3) if total_hrs > 0 else 0.0
+
+    all_attempt_ceil = [float(r.edited_ceiling_dps) if r.completed else 0.0 for r in runs]
+    best_1h = _expected_horizon_best(all_attempt_ceil, mean_attempt_sec, 1.0)
+    best_2h = _expected_horizon_best(all_attempt_ceil, mean_attempt_sec, 2.0)
+    best_4h = _expected_horizon_best(all_attempt_ceil, mean_attempt_sec, 4.0)
 
     metrics = {
         "f5_coins": _metric_summary([r.f5_coins for r in runs if r.f5_coins is not None]),
@@ -350,6 +384,14 @@ def summarize_runs(
         f12_evaluated=len(f12_eval_runs),
         f12_passed=f12_pass_cnt,
         f12_pass_rate=f12_pass_rate,
+        ceiling_dps_p90=float(metrics["edited_ceiling_dps"]["p90"]),
+        ceiling_dps_p95=float(metrics["edited_ceiling_dps"]["p95"]),
+        ceiling_dps_p99=float(metrics["edited_ceiling_dps"]["p99"]),
+        ceiling_dps_p995=float(metrics["edited_ceiling_dps"]["p995"]),
+        ceiling_dps_max=float(metrics["edited_ceiling_dps"]["max"]),
+        expected_best_1h=best_1h,
+        expected_best_2h=best_2h,
+        expected_best_4h=best_4h,
         rainbow_9000_rate=rb_rate,
         rainbow_9000_ci95=(rb_lo, rb_hi),
         rainbow_9000_rate_all=round(rainbow_hits / n, 5) if n > 0 else 0.0,
@@ -527,41 +569,44 @@ def run_crn_ablation(
     both_pairs = [(b, c) for b, c in zip(b_runs, c_runs) if b.completed and c.completed]
 
     paired = {
-        "rainbow_9000_per_attempt": _compute_paired_delta(
-            "rainbow_9000_per_attempt",
-            [1.0 if (b.completed and b.rainbow_9000) else 0.0 for b in b_runs],
-            [1.0 if (c.completed and c.rainbow_9000) else 0.0 for c in c_runs],
-        ),
-        "core_grad_per_attempt": _compute_paired_delta(
-            "core_grad_per_attempt",
-            [1.0 if (b.completed and b.core_grad_edited) else 0.0 for b in b_runs],
-            [1.0 if (c.completed and c.core_grad_edited) else 0.0 for c in c_runs],
-        ),
-        "completion_rate": _compute_paired_delta(
-            "completion_rate",
-            [1.0 if b.completed else 0.0 for b in b_runs],
-            [1.0 if c.completed else 0.0 for c in c_runs],
-        ),
-        "edited_score_both_completed": _compute_paired_delta(
-            "edited_score_both_completed",
-            [float(b.edited_score) for b, _ in both_pairs],
-            [float(c.edited_score) for _, c in both_pairs],
+        "edited_ceiling_dps_both_completed": _compute_paired_delta(
+            "edited_ceiling_dps_both_completed",
+            [float(b.edited_ceiling_dps) for b, _ in both_pairs],
+            [float(c.edited_ceiling_dps) for _, c in both_pairs],
         ),
         "edited_dps_proxy_both_completed": _compute_paired_delta(
             "edited_dps_proxy_both_completed",
             [float(b.edited_dps_proxy) for b, _ in both_pairs],
             [float(c.edited_dps_proxy) for _, c in both_pairs],
         ),
+        "edited_score_both_completed": _compute_paired_delta(
+            "edited_score_both_completed",
+            [float(b.edited_score) for b, _ in both_pairs],
+            [float(c.edited_score) for _, c in both_pairs],
+        ),
         "edited_harmony_both_completed": _compute_paired_delta(
             "edited_harmony_both_completed",
             [float(b.edited_harmony_sum) for b, _ in both_pairs],
             [float(c.edited_harmony_sum) for _, c in both_pairs],
+        ),
+        "completion_rate": _compute_paired_delta(
+            "completion_rate",
+            [1.0 if b.completed else 0.0 for b in b_runs],
+            [1.0 if c.completed else 0.0 for c in c_runs],
         ),
         "team_gap_edited_both_completed": _compute_paired_delta(
             "team_gap_edited_both_completed",
             [float(b.team_gap_edited) for b, _ in both_pairs],
             [float(c.team_gap_edited) for _, c in both_pairs],
         ),
+    }
+    ceil_deltas = {
+        "expected_best_1h_delta": round(cand_res.expected_best_1h - base_res.expected_best_1h, 3),
+        "expected_best_2h_delta": round(cand_res.expected_best_2h - base_res.expected_best_2h, 3),
+        "expected_best_4h_delta": round(cand_res.expected_best_4h - base_res.expected_best_4h, 3),
+        "p90_ceiling_dps_delta": round(cand_res.ceiling_dps_p90 - base_res.ceiling_dps_p90, 3),
+        "p95_ceiling_dps_delta": round(cand_res.ceiling_dps_p95 - base_res.ceiling_dps_p95, 3),
+        "p99_ceiling_dps_delta": round(cand_res.ceiling_dps_p99 - base_res.ceiling_dps_p99, 3),
     }
 
     return AblationResult(
@@ -573,6 +618,7 @@ def run_crn_ablation(
         candidate=cand_res,
         paired_deltas=paired,
         elapsed_wall_sec=round(time.perf_counter() - t0, 3),
+        ceiling_deltas=ceil_deltas,
     )
 
 
@@ -694,12 +740,12 @@ def format_benchmark_report(res: BenchmarkResult, fit: CalibrationFitReport | No
         f"Seed={res.seed} | Wall={res.elapsed_wall_sec:.2f}s ({res.runs_per_sec:.0f} runs/s)",
         f"Profile={res.profile_version} ({res.profile_source}) | Aborts: F2_650={res.aborted_f2_650}, F5_no650={res.aborted_f5_no650}, F12={res.aborted_f12}",
         "",
-        "Core KPIs (completed runs, 95% CI):",
-        f"  Rainbow >=9000 : {res.rainbow_9000_rate*100:6.2f}% [{res.rainbow_9000_ci95[0]*100:.2f}%, {res.rainbow_9000_ci95[1]*100:.2f}%] (per-attempt: {res.rainbow_9000_rate_all*100:.2f}%)",
-        f"  Core Grad Edit : {res.core_grad_rate*100:6.2f}% [{res.core_grad_ci95[0]*100:.2f}%, {res.core_grad_ci95[1]*100:.2f}%] (native: {res.core_grad_native_rate*100:.2f}%)",
+        "Primary Ceiling KPIs (1h / 2h / 4h session expected best & upper-tail quantiles):",
+        f"  Expected Best  : 1h={res.expected_best_1h:6.2f} | 2h={res.expected_best_2h:6.2f} | "
+        f"4h={res.expected_best_4h:6.2f} ({res.total_sim_hours:.1f} sim hrs)",
+        f"  Ceiling Quant  : P90={res.ceiling_dps_p90:6.2f} | P95={res.ceiling_dps_p95:6.2f} | "
+        f"P99={res.ceiling_dps_p99:6.2f} | Max={res.ceiling_dps_max:6.2f}",
         f"  Edited Score   : {res.edited_score_mean:7.1f} +/- {res.edited_score_std:.1f}  CI95=[{res.edited_score_ci95[0]:.1f}, {res.edited_score_ci95[1]:.1f}]",
-        f"  Edited DPS Idx : {res.edited_dps_proxy_mean:7.2f} +/- {res.edited_dps_proxy_std:.2f}  CI95=[{res.edited_dps_proxy_ci95[0]:.2f}, {res.edited_dps_proxy_ci95[1]:.2f}]",
-        f"  Throughput     : {res.grad_per_hour:6.2f} grad/hr | {res.rainbow_per_hour:6.2f} rainbow/hr ({res.total_sim_hours:.1f} sim hrs)",
         "",
         "Edited Score Distribution:",
         "  " + " | ".join(f"{k}: {v['rate']*100:.1f}%({v['count']})" for k, v in res.score_histogram.items()),
@@ -795,6 +841,13 @@ def main(argv: list[str] | None = None) -> int:
         print(format_benchmark_report(ab.baseline, fit))
         print("")
         print(f"=== Paired CRN Ablation: Baseline vs {args.compare} (N={args.runs}, wall={ab.elapsed_wall_sec:.2f}s) ===")
+        cd = ab.ceiling_deltas
+        print(
+            f"  [Session Best Deltas] Δ1h={cd['expected_best_1h_delta']:+.3f} | "
+            f"Δ2h={cd['expected_best_2h_delta']:+.3f} | Δ4h={cd['expected_best_4h_delta']:+.3f} | "
+            f"ΔP90={cd['p90_ceiling_dps_delta']:+.3f} | ΔP95={cd['p95_ceiling_dps_delta']:+.3f} | "
+            f"ΔP99={cd['p99_ceiling_dps_delta']:+.3f}"
+        )
         for k, d in ab.paired_deltas.items():
             sig = "*" if d.significant_95 else " "
             print(

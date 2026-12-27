@@ -343,18 +343,20 @@ def test_benchmark_schema_calibration_fit_and_speed():
 
     d = res.to_dict()
     for key in (
-        "rainbow_9000_rate",
-        "rainbow_9000_ci95",
-        "core_grad_rate",
-        "core_grad_ci95",
+        "ceiling_dps_p90",
+        "ceiling_dps_p95",
+        "ceiling_dps_p99",
+        "ceiling_dps_max",
+        "expected_best_1h",
+        "expected_best_2h",
+        "expected_best_4h",
         "edited_score_mean",
-        "edited_dps_proxy_mean",
-        "grad_per_hour",
         "score_histogram",
         "metrics",
         "invariant_checks",
     ):
         assert key in d
+    assert res.expected_best_1h <= res.expected_best_2h <= res.expected_best_4h <= res.ceiling_dps_max + 1e-6
     assert list(d["score_histogram"].keys()) == [lbl for lbl, _, _ in SCORE_HIST_BINS]
 
     # Calibration fit evaluator against synthetic empirical targets matching simulated settlement medians
