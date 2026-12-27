@@ -194,28 +194,41 @@ def lookup_rank_atk(score: float) -> float:
 
 def build_rank_white_dps_gain(score_before: float, score_after: float) -> float:
     """Exact %DPS gain from StarTowerBuildRank white-stat jumps (smoothly interpolated near cliffs)."""
-    full_white_atk = 16500.0
-    atk0 = lookup_rank_atk(score_before)
-    atk1 = lookup_rank_atk(score_after)
-    exact_jump = ((atk1 - atk0) / (full_white_atk + atk0)) * 100.0
+    i0 = bisect_right(_RANK_MIN_SCORES, score_before) - 1
+    atk0 = _RANK_ATK_BONUSES[i0 if i0 >= 0 else 0]
+    i1 = bisect_right(_RANK_MIN_SCORES, score_after) - 1
+    atk1 = _RANK_ATK_BONUSES[i1 if i1 >= 0 else 0]
+    exact_jump = ((atk1 - atk0) / (16500.0 + atk0)) * 100.0
 
     # Add smooth approach potential toward Lv.25 (7080) and Lv.31 Rainbow (9000) when not yet crossed
     smooth_val = 0.0
-    for cliff_score, cliff_pct, width in ((7080.0, 5.20, 900.0), (9000.0, 3.55, 720.0)):
-        if score_after < cliff_score:
-            p0 = 1.0 - (cliff_score - score_before) / width
-            if p0 < 0.0:
-                p0 = 0.0
-            p1 = 1.0 - (cliff_score - score_after) / width
-            if p1 < 0.0:
-                p1 = 0.0
-            smooth_val += cliff_pct * 0.82 * (p1 * p1 - p0 * p0)
-        elif score_before < cliff_score <= score_after:
-            # Subtract the already-credited approach potential so total jump equals true cliff
-            p0 = 1.0 - (cliff_score - score_before) / width
-            if p0 < 0.0:
-                p0 = 0.0
-            smooth_val -= cliff_pct * 0.82 * (p0 * p0)
+    if score_after < 7080.0:
+        p0 = 1.0 - (7080.0 - score_before) / 900.0
+        if p0 < 0.0:
+            p0 = 0.0
+        p1 = 1.0 - (7080.0 - score_after) / 900.0
+        if p1 < 0.0:
+            p1 = 0.0
+        smooth_val += 5.20 * 0.82 * (p1 * p1 - p0 * p0)
+    elif score_before < 7080.0 <= score_after:
+        p0 = 1.0 - (7080.0 - score_before) / 900.0
+        if p0 < 0.0:
+            p0 = 0.0
+        smooth_val -= 5.20 * 0.82 * (p0 * p0)
+
+    if score_after < 9000.0:
+        p0 = 1.0 - (9000.0 - score_before) / 720.0
+        if p0 < 0.0:
+            p0 = 0.0
+        p1 = 1.0 - (9000.0 - score_after) / 720.0
+        if p1 < 0.0:
+            p1 = 0.0
+        smooth_val += 3.55 * 0.82 * (p1 * p1 - p0 * p0)
+    elif score_before < 9000.0 <= score_after:
+        p0 = 1.0 - (9000.0 - score_before) / 720.0
+        if p0 < 0.0:
+            p0 = 0.0
+        smooth_val -= 3.55 * 0.82 * (p0 * p0)
 
     # Above 9000, small continuous slope (+15 ATK per 330 score ~ 0.091% per 330 = 0.000275%/pt)
     if score_after > 9000.0 and atk1 == atk0:
@@ -244,6 +257,7 @@ class RoleSpec:
     opt_weights: dict[str, float]
     pink_cores: tuple[str, ...] = ()
     card_kinds: dict[str, str] = field(default_factory=dict)
+    card_meta: dict[str, tuple[str, float]] = field(default_factory=dict)
     forbidden_cards: frozenset[str] = frozenset()
     rare_normals: tuple[str, ...] = ()
     common_normals: tuple[str, ...] = ()
@@ -352,6 +366,52 @@ def _get_compiled_dp_spec(
     return compiled
 _GLOBAL_ROLE_MAX3_LRU: OrderedDict[tuple[Any, ...], list[tuple[float, float]]] = OrderedDict()
 _LAMBDA_COIN_LRU: OrderedDict[tuple[Any, ...], float] = OrderedDict()
+_NOTE5_VAL_LRU: OrderedDict[tuple[Any, ...], float] = OrderedDict()
+_LAMBDA_BUCKETS_LRU: OrderedDict[tuple[Any, ...], tuple[tuple[float, float], ...]] = OrderedDict()
+
+
+_FREEZE_SPEC_LAST: list[Any] = [None, None]
+
+
+def _freeze_harmonies_spec(
+    harmonies_spec: list[tuple[str, list[tuple[int, dict[str, int]]]]]
+) -> tuple[Any, ...]:
+    """Fast, mutation-safe immutable snapshot of ``harmonies_spec`` via C-level deep equality."""
+    if not harmonies_spec:
+        return ()
+    if _FREEZE_SPEC_LAST[0] == harmonies_spec:
+        return _FREEZE_SPEC_LAST[1]
+    out: list[Any] = []
+    snap: list[Any] = []
+    for h_nm, rows in harmonies_spec:
+        if rows:
+            r_list: list[Any] = []
+            s_rows: list[Any] = []
+            for lv, need in rows:
+                if not need:
+                    r_list.append((lv, ()))
+                    s_rows.append((lv, {} if isinstance(need, dict) else need))
+                else:
+                    n_len = len(need)
+                    if n_len == 1:
+                        r_list.append((lv, tuple(need.items())))
+                    elif n_len == 2:
+                        it = iter(need.items())
+                        a = next(it)
+                        b = next(it)
+                        r_list.append((lv, (a, b) if a[0] <= b[0] else (b, a)))
+                    else:
+                        r_list.append((lv, tuple(sorted(need.items()))))
+                    s_rows.append((lv, dict(need)))
+            out.append((h_nm, tuple(r_list)))
+            snap.append((h_nm, s_rows))
+        else:
+            out.append((h_nm, ()))
+            snap.append((h_nm, list(rows) if isinstance(rows, list) else rows))
+    frozen = tuple(out)
+    _FREEZE_SPEC_LAST[0] = snap if isinstance(harmonies_spec, list) else tuple(snap)
+    _FREEZE_SPEC_LAST[1] = frozen
+    return frozen
 
 
 def _get_compiled_harmony_melody_rows(
@@ -369,20 +429,7 @@ def _get_compiled_harmony_melody_rows(
         bw_tuple = tuple(hw_tuple[i] if 0 <= hw_tuple[i] <= 3 else 1 for i in range(n_h))
 
     key = (
-        tuple(
-            (
-                h_nm,
-                len(rows),
-                (
-                    tuple(rows[0][1].items())
-                    if len(rows[0][1]) <= 1
-                    else tuple(sorted(rows[0][1].items()))
-                )
-                if rows
-                else (),
-            )
-            for h_nm, rows in harmonies_spec
-        ),
+        _freeze_harmonies_spec(harmonies_spec),
         hw_tuple,
         bw_tuple,
     )
@@ -490,6 +537,7 @@ class CeilingLedger:
         base_harmony_weights: list[int] | tuple[int, ...] | None = None,
         _owned_items_sig: tuple[tuple[tuple[str, str], int], ...] | None = None,
         _notes_items_sig: tuple[tuple[str, int], ...] | None = None,
+        _h_spec_imm_key: tuple[Any, ...] | None = None,
     ) -> None:
         self.decoded_preset = decoded_preset
         self.forbidden = (
@@ -542,6 +590,7 @@ class CeilingLedger:
         self.has_tier_split = bool(decoded_preset.get("has_lv6_tier_split", False))
         self._preset_sig = str(self.decoded_preset.get("code") or id(self.decoded_preset))
         self._owned_items_sig = _owned_items_sig
+        self._h_spec_imm_key_init = _h_spec_imm_key
 
         self.roles, self.role_by_name = self._build_roles()
         self._compute_summary_metrics()
@@ -609,18 +658,23 @@ class CeilingLedger:
             lv6_set_r = frozenset(lv6)
             must1_set_r = frozenset(must1)
             c_kinds: dict[str, str] = {}
+            c_meta: dict[str, tuple[str, float]] = {}
             forb_set_r: set[str] = set()
             for nm in all_norms:
                 if self.forbidden and any(bad in nm for bad in self.forbidden):
                     forb_set_r.add(nm)
                 if nm in lv6_set_r:
                     c_kinds[nm] = "lv6"
+                    c_meta[nm] = ("lv6", c_weights[nm])
                 elif nm in must1_set_r:
                     c_kinds[nm] = "must1"
+                    c_meta[nm] = ("must1", c_weights[nm])
                 elif nm in opts:
                     c_kinds[nm] = "opt"
+                    c_meta[nm] = ("opt", o_weights[nm])
                 else:
                     c_kinds[nm] = "junk"
+                    c_meta[nm] = ("junk", 0.0)
 
             rare_normals = tuple(nm for nm in all_norms if nm in rare_set)
             common_normals = tuple(nm for nm in all_norms if nm in common_set)
@@ -643,6 +697,7 @@ class CeilingLedger:
                     opt_weights=o_weights,
                     pink_cores=pinks,
                     card_kinds=c_kinds,
+                    card_meta=c_meta,
                     forbidden_cards=frozenset(forb_set_r),
                     rare_normals=rare_normals,
                     common_normals=common_normals,
@@ -909,12 +964,10 @@ class CeilingLedger:
         if notes_items_sig is None:
             notes_items_sig = tuple(sorted(self.note_counts.items()))
             self._notes_items_sig = notes_items_sig
-        h_spec_imm_key = tuple(
-            [
-                (h_nm, tuple([(lv, tuple(need.items())) for lv, need in rows]))
-                for h_nm, rows in self.harmonies_spec
-            ]
-        )
+        h_spec_imm_key = self._h_spec_imm_key_init
+        if h_spec_imm_key is None:
+            h_spec_imm_key = _freeze_harmonies_spec(self.harmonies_spec)
+        self._h_spec_imm_key = h_spec_imm_key
         note_stage_key = (
             self.master_note,
             self.core_note_ids,
@@ -1049,6 +1102,7 @@ class CeilingLedger:
         self._screen_ev_cache: dict[tuple[str, int | None, str, bool], float] = {}
         self._screen_dist_cache: dict[tuple[str, int | None, str, bool], list[tuple[float, float]]] = {}
         self._role_max3_cache: dict[tuple[int, str, bool], list[tuple[float, float]]] = {}
+        self._draw_reroll_cache: dict[tuple[str, int | None, str, int, float], float] = {}
 
     @property
     def pot_engine(self) -> PotentialEngine:
@@ -1134,18 +1188,21 @@ class CeilingLedger:
         lam_key = (
             self._preset_sig,
             self.forbidden,
+            self.has_tier_split,
             self.shop_visits,
             self.in_shop,
             self.shop_refresh_remaining,
-            tuple(self.role_reg_counts),
-            tuple(self.role_unopened_lv6),
-            tuple(self.role_unopened_must1),
-            tuple(self.role_opened_core_gap),
-            self.unmaxed_other_count,
+            self._owned_items_sig,
+            self.pink_core_count if self.shop_visits >= 4 else 6,
             self.plus3_used,
             self.enhance_plus2_used,
-            self.coins // 100,
-            sum(self.note_counts.get(m, 0) for m in self.core_note_ids) // 15,
+            self.enhance_streak_f,
+            self.coins,
+            self.master_note,
+            self.core_note_ids,
+            tuple(self.core_note_freq.items()),
+            self._notes_items_sig,
+            self._h_spec_imm_key,
             tuple(self.harmony_weights),
             tuple(self.base_harmony_weights),
         )
@@ -1161,98 +1218,180 @@ class CeilingLedger:
         )
         total_wealth = max(60.0, float(self.coins) + self.future_coins - 100.0 * float(self.shop_refresh_remaining))
 
-        # Query exact live screen, enhance, and note values on the identical Bellman utility scale used by shop/reroll decisions
-        pe = self.pot_engine
-        v_gen_raw = pe.expected_screen_value(role_mode="any", rarity_mode="regular", use_live_pity=False)
-        # Bootstrap c_reroll from raw screen value (~1/4.3 of a drink) before running Bellman drink valuation
-        self._lambda_coin = max(0.0040, v_gen_raw / 172.0)
-        v_gen = pe.expected_draw_with_rerolls_value(role_mode="any", rarity_mode="regular", avail_coins_after_buy=160)
-        v_main = pe.expected_draw_with_rerolls_value(role_mode="main", rarity_mode="regular", avail_coins_after_buy=160)
-        v_drink_base = max(0.25, 0.80 * v_gen + 0.20 * max(v_gen * 0.65, v_main))
-
-        ee = EconomyEngine(self, pe)
-        avg_p2 = 0.36 if self.enhance_plus2_used < 5 else 0.0
-        v_enh_base = max(0.25, ee.expected_enhance_value(plus2_prob_override=avg_p2))
-        if self.unmaxed_core_count + self.unmaxed_other_count < 2 and self.shop_visits <= 1:
-            # Early F1-F5 before cards are opened, future enhances will operate on opened cores (~1.25 * avg_core_upg_val)
-            v_enh_base = max(v_enh_base, self.avg_core_upg_val * 1.22)
-
-        if self.shop_visits >= 4:
-            v_note5_core = ee.random_notes_gain_value(5) * 1.12
+        ps = self.projected_build_score
+        g75 = build_rank_white_dps_gain(ps, ps + 75.0)
+        if self.shop_visits >= 4 or not self.core_note_ids:
+            note5_score_sig: Any = g75
         else:
-            core_note_vals = [ee.note_pack_value(m, 5) for m in self.core_note_ids] if self.core_note_ids else []
-            v_note5_core = (sum(core_note_vals) / len(core_note_vals)) if core_note_vals else ee.random_notes_gain_value(5)
+            nc_get = self.note_counts.get
+            if all(nc_get(m, 0) <= NOTE_COUNT_LIMIT - 5 for m in self.core_note_ids):
+                note5_score_sig = g75
+            else:
+                sig_list: list[float] = []
+                for m in self.core_note_ids:
+                    c = nc_get(m, 0)
+                    if c <= NOTE_COUNT_LIMIT - 5:
+                        sig_list.append(g75)
+                    elif c < NOTE_COUNT_LIMIT:
+                        sig_list.append(build_rank_white_dps_gain(ps, ps + (NOTE_COUNT_LIMIT - c) * 15.0))
+                    else:
+                        sig_list.append(0.0)
+                note5_score_sig = tuple(sig_list)
+        note5_key = (
+            self.master_note,
+            self.core_note_ids,
+            tuple(self.core_note_freq.items()),
+            self._notes_items_sig,
+            self.shop_visits,
+            self._h_spec_imm_key,
+            tuple(self.harmony_weights),
+            tuple(self.base_harmony_weights),
+            self._harm_lv_score_bonus,
+            note5_score_sig,
+        )
+        v_note5_core = _NOTE5_VAL_LRU.get(note5_key)
+        if v_note5_core is not None:
+            _NOTE5_VAL_LRU.move_to_end(note5_key)
+        else:
+            ee_note = EconomyEngine(self, self.pot_engine)
+            if self.shop_visits >= 4:
+                v_note5_core = ee_note.random_notes_gain_value(5) * 1.12
+            else:
+                core_note_vals = [ee_note.note_pack_value(m, 5) for m in self.core_note_ids] if self.core_note_ids else []
+                v_note5_core = (
+                    (sum(core_note_vals) / len(core_note_vals))
+                    if core_note_vals
+                    else ee_note.random_notes_gain_value(5)
+                )
+            _NOTE5_VAL_LRU[note5_key] = v_note5_core
+            if len(_NOTE5_VAL_LRU) > 512:
+                _NOTE5_VAL_LRU.popitem(last=False)
 
-        free_pot_lvs = self.rem_fixed_draws * 1.55 + (1.25 if self.shop_visits == 0 else 0.0)
-        rem_core_lvs = max(0.0, float(self.total_raw_core_gap - self.zero_loss_donor_pts) - free_pot_lvs * 0.72)
-        rem_opt_lvs = self._rem_opt_lvs
+        bucket_key = (
+            self._preset_sig,
+            self.forbidden,
+            self.has_tier_split,
+            self.shop_visits,
+            self.in_shop,
+            self.shop_refresh_remaining,
+            self._owned_items_sig,
+            self.plus3_used,
+            self.enhance_plus2_used,
+            self.enhance_streak_f,
+            self.p_core_needs_donor,
+            self.opt_retention_prob,
+            tuple(self.role_unopened_die_prob),
+            self.avg_core_upg_val,
+            self._pot_lv_score_bonus,
+            self._plus3_opp_cost,
+            len(self.core_note_ids),
+            v_note5_core,
+        )
+        buckets_tuple = _LAMBDA_BUCKETS_LRU.get(bucket_key)
+        if buckets_tuple is not None:
+            _LAMBDA_BUCKETS_LRU.move_to_end(bucket_key)
+        else:
+            # Query exact live screen, enhance, and note values on the identical Bellman utility scale used by shop/reroll decisions
+            pe = self.pot_engine
+            v_gen_raw = pe.expected_screen_value(role_mode="any", rarity_mode="regular", use_live_pity=False)
+            # Bootstrap c_reroll from raw screen value (~1/4.3 of a drink) before running Bellman drink valuation
+            boot_c_reroll = 40.0 * max(0.0040, v_gen_raw / 172.0)
+            v_gen = pe.expected_draw_with_rerolls_value(
+                role_mode="any",
+                rarity_mode="regular",
+                avail_coins_after_buy=160,
+                reroll_unit_cost=boot_c_reroll,
+            )
+            v_main = pe.expected_draw_with_rerolls_value(
+                role_mode="main",
+                rarity_mode="regular",
+                avail_coins_after_buy=160,
+                reroll_unit_cost=boot_c_reroll,
+            )
+            v_drink_base = max(0.25, 0.80 * v_gen + 0.20 * max(v_gen * 0.65, v_main))
 
-        p3_share = min(1.0, self.plus3_rem / max(1.0, eff_pages * 1.8))
-        p2_share = min(1.0, max(0, 5 - self.enhance_plus2_used) / max(1.0, float(rem_shops) * 2.0))
-        drink_lvs = 1.48 + 0.38 * p3_share
-        enh_lvs = 1.08 + 0.34 * p2_share
+            ee = EconomyEngine(self, pe)
+            avg_p2 = 0.36 if self.enhance_plus2_used < 5 else 0.0
+            v_enh_base = max(0.25, ee.expected_enhance_value(plus2_prob_override=avg_p2))
+            if self.unmaxed_core_count + self.unmaxed_other_count < 2 and self.shop_visits <= 1:
+                # Early F1-F5 before cards are opened, future enhances will operate on opened cores (~1.25 * avg_core_upg_val)
+                v_enh_base = max(v_enh_base, self.avg_core_upg_val * 1.22)
 
-        cum_lvs = 0.0
+            free_pot_lvs = self.rem_fixed_draws * 1.55 + (1.25 if self.shop_visits == 0 else 0.0)
+            rem_core_lvs = max(0.0, float(self.total_raw_core_gap - self.zero_loss_donor_pts) - free_pot_lvs * 0.72)
+            rem_opt_lvs = self._rem_opt_lvs
 
-        def _saturation_mult(unit_lvs: float, count: float) -> float:
-            nonlocal cum_lvs
-            if count <= 0.0:
-                return 0.0
-            mid = cum_lvs + 0.5 * count * unit_lvs
-            cum_lvs += count * unit_lvs
-            if mid <= max(3.0, rem_core_lvs):
-                return 1.00
-            if mid <= max(4.0, rem_core_lvs + rem_opt_lvs):
-                return 0.68
-            return 0.16
+            p3_share = min(1.0, self.plus3_rem / max(1.0, eff_pages * 1.8))
+            p2_share = min(1.0, max(0, 5 - self.enhance_plus2_used) / max(1.0, float(rem_shops) * 2.0))
+            drink_lvs = 1.48 + 0.38 * p3_share
+            enh_lvs = 1.08 + 0.34 * p2_share
 
-        buckets: list[tuple[float, float]] = []
+            cum_lvs = 0.0
 
-        def _add_bucket(unit_cost: float, count: float, unit_gain: float) -> None:
-            if count > 0.01 and unit_cost > 0.0 and unit_gain > 0.0:
-                buckets.append((unit_gain / unit_cost, count * unit_cost))
+            def _saturation_mult(unit_lvs: float, count: float) -> float:
+                nonlocal cum_lvs
+                if count <= 0.0:
+                    return 0.0
+                mid = cum_lvs + 0.5 * count * unit_lvs
+                cum_lvs += count * unit_lvs
+                if mid <= max(3.0, rem_core_lvs):
+                    return 1.00
+                if mid <= max(4.0, rem_core_lvs + rem_opt_lvs):
+                    return 0.68
+                return 0.16
 
-        if rem_shops > 0:
-            _add_bucket(60.0, float(rem_shops), v_enh_base * _saturation_mult(enh_lvs, float(rem_shops)))
-        if eff_pages > 0.0:
-            n_d100 = 0.74 * eff_pages
-            _add_bucket(100.0, n_d100, v_drink_base * _saturation_mult(drink_lvs, n_d100))
-        if rem_shops > 0:
-            _add_bucket(120.0, float(rem_shops), v_enh_base * 0.96 * _saturation_mult(enh_lvs, float(rem_shops)))
-        if eff_pages > 0.0:
-            n_d160 = 1.38 * eff_pages
-            _add_bucket(160.0, n_d160, v_drink_base * _saturation_mult(drink_lvs, n_d160))
-        if rem_shops > 0:
-            _add_bucket(180.0, float(rem_shops), v_enh_base * 0.92 * _saturation_mult(enh_lvs, float(rem_shops)))
-        if eff_pages > 0.0:
-            n_d200 = 2.13 * eff_pages
-            _add_bucket(200.0, n_d200, v_drink_base * 0.97 * _saturation_mult(drink_lvs, n_d200))
-        if rem_shops > 0:
-            _add_bucket(260.0, float(rem_shops), v_enh_base * 0.88 * _saturation_mult(enh_lvs, float(rem_shops)))
-            _add_bucket(340.0, float(rem_shops), v_enh_base * 0.84 * _saturation_mult(enh_lvs, float(rem_shops)))
+            buckets: list[tuple[float, float]] = []
 
-        if eff_pages > 0.0 and v_note5_core > 0.02:
-            core_share = min(0.75, max(0.25, len(self.core_note_ids) / 8.0))
-            n_core_slots = 3.75 * core_share * eff_pages
-            _add_bucket(45.0, 0.18 * n_core_slots, v_note5_core)
-            _add_bucket(72.0, 0.32 * n_core_slots, v_note5_core)
-            _add_bucket(90.0, 0.35 * n_core_slots, v_note5_core * 0.94)
-            _add_bucket(216.0, 0.15 * n_core_slots, v_note5_core * 2.50)
+            def _add_bucket(unit_cost: float, count: float, unit_gain: float) -> None:
+                if count > 0.01 and unit_cost > 0.0 and unit_gain > 0.0:
+                    buckets.append((unit_gain / unit_cost, count * unit_cost))
 
-        reroll_screens = self.rem_fixed_draws + eff_pages * 2.0
-        if reroll_screens > 0.5:
-            urg = 1.0 if self.total_unopened_lv6 >= 3 else (0.65 if self.total_unopened_lv6 >= 1 else 0.30)
-            _add_bucket(40.0, reroll_screens * 0.28, v_gen * 0.26 * urg)
-            _add_bucket(40.0, reroll_screens * 0.25, v_gen * 0.18 * urg)
+            if rem_shops > 0:
+                _add_bucket(60.0, float(rem_shops), v_enh_base * _saturation_mult(enh_lvs, float(rem_shops)))
+            if eff_pages > 0.0:
+                n_d100 = 0.74 * eff_pages
+                _add_bucket(100.0, n_d100, v_drink_base * _saturation_mult(drink_lvs, n_d100))
+            if rem_shops > 0:
+                _add_bucket(120.0, float(rem_shops), v_enh_base * 0.96 * _saturation_mult(enh_lvs, float(rem_shops)))
+            if eff_pages > 0.0:
+                n_d160 = 1.38 * eff_pages
+                _add_bucket(160.0, n_d160, v_drink_base * _saturation_mult(drink_lvs, n_d160))
+            if rem_shops > 0:
+                _add_bucket(180.0, float(rem_shops), v_enh_base * 0.92 * _saturation_mult(enh_lvs, float(rem_shops)))
+            if eff_pages > 0.0:
+                n_d200 = 2.13 * eff_pages
+                _add_bucket(200.0, n_d200, v_drink_base * 0.97 * _saturation_mult(drink_lvs, n_d200))
+            if rem_shops > 0:
+                _add_bucket(260.0, float(rem_shops), v_enh_base * 0.88 * _saturation_mult(enh_lvs, float(rem_shops)))
+                _add_bucket(340.0, float(rem_shops), v_enh_base * 0.84 * _saturation_mult(enh_lvs, float(rem_shops)))
 
-        if not buckets:
+            if eff_pages > 0.0 and v_note5_core > 0.02:
+                core_share = min(0.75, max(0.25, len(self.core_note_ids) / 8.0))
+                n_core_slots = 3.75 * core_share * eff_pages
+                _add_bucket(45.0, 0.18 * n_core_slots, v_note5_core)
+                _add_bucket(72.0, 0.32 * n_core_slots, v_note5_core)
+                _add_bucket(90.0, 0.35 * n_core_slots, v_note5_core * 0.94)
+                _add_bucket(216.0, 0.15 * n_core_slots, v_note5_core * 2.50)
+
+            reroll_screens = self.rem_fixed_draws + eff_pages * 2.0
+            if reroll_screens > 0.5:
+                urg = 1.0 if self.total_unopened_lv6 >= 3 else (0.65 if self.total_unopened_lv6 >= 1 else 0.30)
+                _add_bucket(40.0, reroll_screens * 0.28, v_gen * 0.26 * urg)
+                _add_bucket(40.0, reroll_screens * 0.25, v_gen * 0.18 * urg)
+
+            buckets.sort(key=lambda row: row[0], reverse=True)
+            buckets_tuple = tuple(buckets)
+            _LAMBDA_BUCKETS_LRU[bucket_key] = buckets_tuple
+            if len(_LAMBDA_BUCKETS_LRU) > 1024:
+                _LAMBDA_BUCKETS_LRU.popitem(last=False)
+
+        if not buckets_tuple:
             res_lam = 0.0025
         else:
-            buckets.sort(key=lambda row: row[0], reverse=True)
             acc = 0.0
-            prev_eff = buckets[0][0]
-            res_lam = max(0.0018, min(0.0180, buckets[-1][0] * 0.75))
-            for eff, cost in buckets:
+            prev_eff = buckets_tuple[0][0]
+            res_lam = max(0.0018, min(0.0180, buckets_tuple[-1][0] * 0.75))
+            for eff, cost in buckets_tuple:
                 if acc + cost >= total_wealth:
                     frac = max(0.0, min(1.0, (total_wealth - acc) / max(1.0, cost)))
                     lam = prev_eff * (1.0 - frac) + eff * frac
@@ -1587,6 +1726,7 @@ class PotentialEngine:
         self._screen_ev_cache = ledger._screen_ev_cache
         self._screen_dist_cache = ledger._screen_dist_cache
         self._role_max3_cache = ledger._role_max3_cache
+        self._draw_reroll_cache = ledger._draw_reroll_cache
 
     def score_offer(self, offer: ScreenOffer, *, is_enhance: bool) -> float:
         if offer.is_forbidden:
@@ -1701,38 +1841,52 @@ class PotentialEngine:
 
         spans = self.expected_new_card_spans(first_card=first_card)
         new_val_memo: dict[tuple[str, float], float] = {}
-        core_w_r = r.core_weights
-        opt_w_r = r.opt_weights
-        rf_r = r.role_factor
+        meta_r = r.card_meta
 
-        def _new_val(nm: str) -> float:
-            if nm in forb_r:
-                return -25.0
-            kind = kinds_r.get(nm, "junk")
-            if kind == "lv6" or kind == "must1":
-                mk = (kind, core_w_r.get(nm, rf_r))
-            elif kind == "opt":
-                mk = (kind, opt_w_r.get(nm, 0.45))
-            else:
-                mk = ("junk", 0.0)
-            cached_nv = new_val_memo.get(mk)
-            if cached_nv is not None:
-                return cached_nv
-            acc = 0.0
-            for sp, prob in spans:
-                acc += prob * ctv(r, nm, kind, 0, sp, is_enhance=False)
-            new_val_memo[mk] = acc
-            return acc
+        rare_new_vals: list[float] = []
+        if rarity_mode != "common":
+            for nm in r.rare_normals:
+                if nm in owned_r:
+                    continue
+                if nm in forb_r:
+                    rare_new_vals.append(-25.0)
+                    continue
+                mk = meta_r.get(nm, ("junk", 0.0))
+                nv = new_val_memo.get(mk)
+                if nv is None:
+                    kind = mk[0]
+                    acc = 0.0
+                    for sp, prob in spans:
+                        acc += prob * ctv(r, nm, kind, 0, sp, is_enhance=False)
+                    new_val_memo[mk] = acc
+                    nv = acc
+                rare_new_vals.append(nv)
+
+        comm_new_vals: list[float] = []
+        if rarity_mode != "rare":
+            for nm in r.common_normals:
+                if nm in owned_r:
+                    continue
+                if nm in forb_r:
+                    comm_new_vals.append(-25.0)
+                    continue
+                mk = meta_r.get(nm, ("junk", 0.0))
+                nv = new_val_memo.get(mk)
+                if nv is None:
+                    kind = mk[0]
+                    acc = 0.0
+                    for sp, prob in spans:
+                        acc += prob * ctv(r, nm, kind, 0, sp, is_enhance=False)
+                    new_val_memo[mk] = acc
+                    nv = acc
+                comm_new_vals.append(nv)
 
         if rarity_mode == "rare":
-            new_dist = _weighted_pool([_new_val(nm) for nm in r.rare_normals if nm not in owned_r], [])
+            new_dist = _weighted_pool(rare_new_vals, [])
         elif rarity_mode == "common":
-            new_dist = _weighted_pool([], [_new_val(nm) for nm in r.common_normals if nm not in owned_r])
+            new_dist = _weighted_pool([], comm_new_vals)
         else:
-            new_dist = _weighted_pool(
-                [_new_val(nm) for nm in r.rare_normals if nm not in owned_r],
-                [_new_val(nm) for nm in r.common_normals if nm not in owned_r],
-            )
+            new_dist = _weighted_pool(rare_new_vals, comm_new_vals)
 
         if not new_dist and not old_dist:
             return [(1.0, 0.0)]
@@ -1840,14 +1994,17 @@ class PotentialEngine:
             return cached
         L = self.ledger
         s_idx = r.slot
+        has_unop_mand = (L.role_unopened_lv6[s_idx] + L.role_unopened_must1[s_idx]) > 0
         gk = (
             L._preset_sig,
             L.forbidden,
+            L.has_tier_split,
             s_idx,
             L._role_owned_sigs[s_idx],
             L.role_reg_counts,
             L.role_unopened_lv6,
             L.role_unopened_must1,
+            L.role_opened_core_gap,
             L.unmaxed_core_count,
             L.unmaxed_other_count,
             L.rem_5pt_zero_loss_room,
@@ -1858,11 +2015,17 @@ class PotentialEngine:
             L.plus3_used,
             L.enhance_plus2_used,
             L.enhance_streak_f,
-            int(round(L.p_core_needs_donor * 20)),
-            int(round(L.opt_retention_prob * 20)),
-            int(round(L.role_unopened_die_prob[s_idx] * 25)),
-            int(round(L.avg_core_upg_val * 25)),
-            round(L._pot_lv_score_bonus, 3),
+            L.p_core_needs_donor,
+            L.opt_retention_prob if r.optionals else 0.0,
+            L.role_unopened_die_prob[s_idx] if has_unop_mand else 0.0,
+            L.avg_core_upg_val,
+            L._pot_lv_score_bonus,
+            L._plus3_opp_cost if L.plus3_rem > 0 else 0.0,
+            L._best_opt_w,
+            L._enh_dilute_add_factor,
+            L._enh_dilute_rem_factor,
+            L._enh_lv5_bonus,
+            L._enh_lv5_pen,
             rarity_mode,
             eff_pity,
             (L.obs_p, L.obs_q) if eff_pity else (False, False),
@@ -2014,26 +2177,39 @@ class PotentialEngine:
     ) -> float:
         """Exact backward Bellman optimal-stopping %DPS value of a draw over up to ``max_rerolls`` 40c rerolls."""
         L = self.ledger
+        rem_c = L.coins if avail_coins_after_buy is None else max(0, avail_coins_after_buy)
+        k_steps = min(max(0, int(max_rerolls)), rem_c // 40)
+        if k_steps <= 0:
+            return self.expected_screen_value(
+                role_mode=role_mode,
+                bound_slot=bound_slot,
+                rarity_mode=rarity_mode,
+                use_live_pity=False,
+            )
+        c_reroll = (40.0 * L.lambda_coin) if reroll_unit_cost is None else float(reroll_unit_cost)
+        dr_key = (role_mode, bound_slot, rarity_mode, k_steps, c_reroll)
+        cached_dr = self._draw_reroll_cache.get(dr_key)
+        if cached_dr is not None:
+            return cached_dr
         dist = self.screen_max_distribution(
             role_mode=role_mode,
             bound_slot=bound_slot,
             rarity_mode=rarity_mode,
             use_live_pity=False,
         )
-        val = 0.0
-        for w, v in dist:
-            val += w * v
-        rem_c = L.coins if avail_coins_after_buy is None else max(0, avail_coins_after_buy)
-        k_steps = min(max(0, int(max_rerolls)), rem_c // 40)
-        if k_steps <= 0:
-            return val
-        c_reroll = (40.0 * L.lambda_coin) if reroll_unit_cost is None else float(reroll_unit_cost)
+        val = self.expected_screen_value(
+            role_mode=role_mode,
+            bound_slot=bound_slot,
+            rarity_mode=rarity_mode,
+            use_live_pity=False,
+        )
         for _ in range(k_steps):
             thresh = val - c_reroll
             acc = 0.0
             for w, v in dist:
                 acc += w * (v if v >= thresh else thresh)
             val = acc
+        self._draw_reroll_cache[dr_key] = val
         return val
 
     def choose_on_screen(
@@ -3002,17 +3178,17 @@ class EconomyEngine:
             return False
         if L.shop_visits <= 1:
             return False
-        if L.shop_visits == 2 and not (
-            refresh_remaining >= 2 and coins_now - refresh_cost >= 1450 and L.total_unopened_lv6 >= 5
-        ):
+        if L.shop_visits == 2 and not (refresh_remaining >= 2 and coins_now - refresh_cost >= 540):
             return False
         if L.shop_visits == 3:
-            if coins_now - refresh_cost < 480:
-                return False
-            if f19_refreshes_done >= 1 and coins_now - refresh_cost < 1100:
-                return False
-            if refresh_remaining == 1 and coins_now - refresh_cost < 850:
-                return False
+            if refresh_remaining >= 2 and f19_refreshes_done == 0:
+                if coins_now - refresh_cost < 230:
+                    return False
+            else:
+                if f19_refreshes_done >= 1 and coins_now - refresh_cost < 950:
+                    return False
+                if refresh_remaining == 1 and coins_now - refresh_cost < 760:
+                    return False
 
         # Expected value of a fresh 8-slot page: ~4.35 drinks (2x 5-off 100c, 2x 8-off 160c) + ~3.65 note packs
         if self._refresh_eval_cache is not None and (coins_now - refresh_cost) >= 120:
@@ -3026,7 +3202,7 @@ class EconomyEngine:
             )
             spec_r = 0.36 if L.shop_visits == 1 else 0.14
             v_drink = (1.0 - spec_r) * v_gen + spec_r * max(v_gen * 0.5, v_main)
-            hurdle = max(0.0025, L.lambda_coin * (0.68 if L.shop_visits >= 4 else 0.88))
+            hurdle = max(0.0025, L.lambda_coin * (0.68 if L.shop_visits >= 4 else 0.85))
             avg_note_5 = self.random_notes_gain_value(5)
             page_surplus = (
                 1.10 * max(0.0, v_drink - 100.0 * hurdle)
@@ -3037,19 +3213,23 @@ class EconomyEngine:
             if (coins_now - refresh_cost) >= 120:
                 self._refresh_eval_cache = (v_drink, hurdle, page_surplus)
 
-        # At F20: if any mandatory core is still unopened, Enhance CANNOT open it (0% chance), so never block F20 refresh for enhance!
-        # Otherwise only reserve ultra-cheap F20 enhances (0c/60c) that beat a refreshed half-off 100c drink.
-        if L.shop_visits >= 4 and (L.total_unopened_lv6 + L.total_unopened_must1) > 0:
+        # Never let inferior mid-tower 120c/180c/260c enhances pre-emptively block a 100c shop refresh whose
+        # 5-off drink beats the enhance step (upcoming shops reset the enhance ladder back to [60, 120, 180]).
+        has_unopened_mand = (L.total_unopened_lv6 + L.total_unopened_must1) > 0
+        if L.shop_visits >= 4 and has_unopened_mand:
             enh_res = 0
+        elif L.shop_visits == 3 and has_unopened_mand:
+            enh_reserve_hurdle = max(hurdle, v_drink / 96.0)
+            enh_res, _ = self.planned_enhance_reserve(current_enh_cost, coins_now - refresh_cost, enh_reserve_hurdle)
         else:
-            enh_reserve_hurdle = max(hurdle, v_drink / 102.0) if L.shop_visits >= 4 else hurdle
+            enh_reserve_hurdle = max(hurdle, v_drink / (102.0 if L.shop_visits >= 4 else 110.0))
             enh_res, _ = self.planned_enhance_reserve(current_enh_cost, coins_now - refresh_cost, enh_reserve_hurdle)
         spendable_on_new_page = coins_now - refresh_cost - enh_res
         if spendable_on_new_page < 90:
             return False
 
         # Clamp page surplus by actual spendable coins after refresh
-        afford_scale = min(1.0, spendable_on_new_page / 420.0)
+        afford_scale = min(1.0, spendable_on_new_page / 400.0)
         net_page_gain = page_surplus * afford_scale - float(refresh_cost) * hurdle
 
         if L.shop_visits >= 4:
@@ -3057,18 +3237,18 @@ class EconomyEngine:
             return net_page_gain > 0.02
 
         if L.shop_visits == 3:
-            # F19: F19 refresh + F20 gives same total pages as saving both for F20, EXCEPT refreshing at F19
-            # requires already having surplus coins before F20 Boss (+700c)! Keep at least 1 refresh for F20
-            # unless wallet is overflowing (>= 950 spendable after F19 enhances!).
-            if f19_refreshes_done >= 1 and spendable_on_new_page < 1100:
+            # F19: first global refresh preserves 1 refresh (2 pages) for F20; last remaining refresh is
+            # protected for F20 unless the F19 wallet overflows past the higher spendable threshold.
+            if refresh_remaining >= 2 and f19_refreshes_done == 0:
+                return spendable_on_new_page >= 230 and net_page_gain > 0.05
+            if f19_refreshes_done >= 1 and spendable_on_new_page < 950:
                 return False
-            if refresh_remaining == 1 and spendable_on_new_page < 850:
-                return False
-            return spendable_on_new_page >= 480 and net_page_gain > 0.18
+            return spendable_on_new_page >= 760 and net_page_gain > 0.16
 
-        # F12 extreme core emergency check (already structurally gated above)
-        if L.shop_visits == 2 and refresh_remaining >= 2 and spendable_on_new_page >= 1450 and L.total_unopened_lv6 >= 5:
-            return net_page_gain > 0.45
+        # F12: allow spending only the first global refresh when sufficiently funded
+        if L.shop_visits == 2 and refresh_remaining >= 2:
+            min_f12 = 540 if L.total_unopened_lv6 >= 2 else 740
+            return spendable_on_new_page >= min_f12 and net_page_gain > 0.14
         return False
 
     # ------------------------------------------------------------------
@@ -3639,13 +3819,18 @@ def build_ledger_from_runtime_state(
     forb_fset = frozenset(st.forbidden_names) if st.forbidden_names else _EMPTY_FROZENSET
 
     owned_items_sig = tuple(sorted(owned_map.items()))
+    h_spec_imm_key = _freeze_harmonies_spec(st.harmonies_spec)
+    core_note_ids_sig = tuple(st.core_note_ids)
+    core_note_freq_sig = tuple(sorted(st.core_note_freq.items())) if st.core_note_freq else ()
     state_key = (
         str(st.decoded_preset.get("code") or id(st.decoded_preset)),
         forb_fset,
-        tuple([h[0] for h in st.harmonies_spec]),
+        h_spec_imm_key,
         tuple(st.harmony_weights),
         tuple(base_hw_raw) if base_hw_raw else (),
         st.master_note,
+        core_note_ids_sig,
+        core_note_freq_sig,
         owned_items_sig,
         pink_cnt,
         notes_items_sig,
@@ -3697,6 +3882,7 @@ def build_ledger_from_runtime_state(
         ignored_harmony_names=ign_h if ign_h else None,
         _owned_items_sig=owned_items_sig,
         _notes_items_sig=notes_items_sig,
+        _h_spec_imm_key=h_spec_imm_key,
     )
     _LEDGER_LRU_CACHE[state_key] = ledger
     if len(_LEDGER_LRU_CACHE) > 128:

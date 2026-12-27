@@ -2539,6 +2539,810 @@ def test_tw_recognition_overlays_bag_close_fallback_and_bag_disc_discovery(monke
     assert all(not h[0].startswith("协奏#") for h in Universal650State.harmonies_spec)
 
 
+def test_cross_shop_refresh_valuation_ground_truth():
+    """Locked ground-truth regression tests for cross-shop refresh valuation (F5/F12/F19/F20) and cherry-pick guard."""
+    setup_standalone_paths(PROJECT_ROOT)
+    from dataclasses import dataclass
+
+    from custom.climb_tower.auto_tower_ex import ceiling_core as cc
+    from sim.data_loader import encode_share_code, load_team_from_share_code
+
+    @dataclass
+    class _FakeShopItem:
+        internal_name: str
+        price: int
+        quantity: int = 0
+        trekker_specified: bool = False
+        bought: bool = False
+        grid_num: int = 1
+
+    # wind_top_3x981: 小禾（圣夜）/埃莉诺/杏子 (5/3/4), 3x981 main discs + 3 assist discs, heart_marks
+    wind_code = encode_share_code(
+        [166, 137, 123],
+        [
+            ([0, 1], [6, 6, 6, 0, 1, 0, 6, 0, 0, 0, 0, 6]),
+            ([0, 1], [1, 6, 1, 0, 0, 0, 6, 0, 6, 0, 0, 0]),
+            ([0, 1], [0, 6, 0, 6, 6, 0, 3, 0, 6, 0, 0, 0]),
+        ],
+        main_disc_ids=[214072, 214015, 214059],
+        assist_disc_ids=[214073, 214002, 214005],
+        heart_marks=[[0, 1, 2, 4, 6], [6, 8], [3, 4]],
+    )
+    team = load_team_from_share_code(wind_code, lang="cn")
+    assert [tk.name for tk in team.trekkers] == ["小禾（圣夜）", "埃莉诺", "杏子"]
+    assert team.shape == (5, 3, 4)
+
+    t0, t1, t2 = team.trekkers
+    owned_mid = {
+        (t0.name, t0.lv6_cores[0]): 3,
+        (t0.name, t0.lv6_cores[1]): 4,
+        (t1.name, t1.lv6_cores[0]): 3,
+        (t2.name, t2.lv6_cores[0]): 3,
+    }
+    owned_all_max: dict[tuple[str, str], int] = {}
+    for tk in team.trekkers:
+        for nm in tk.lv6_cores:
+            owned_all_max[(tk.name, nm)] = 6
+        for nm in tk.lv1_must_have:
+            owned_all_max[(tk.name, nm)] = 1
+
+    core_notes = {m: 25 for m in team.core_note_ids}
+
+    def _make_econ(
+        *,
+        shop_visits: int,
+        coins: int,
+        refresh_remaining: int,
+        owned: dict[tuple[str, str], int] = owned_mid,
+        pink_core_count: int = 4,
+        shop_type: str | None = None,
+    ) -> cc.EconomyEngine:
+        resolved_shop_type = shop_type if shop_type is not None else ("final" if shop_visits >= 4 else "regular")
+        ledger = cc.CeilingLedger(
+            decoded_preset=team.decoded_preset,
+            forbidden_names=set(),
+            harmonies_spec=list(team.harmonies_spec),
+            harmony_weights=list(team.harmony_weights),
+            base_harmony_weights=list(team.harmony_weights),
+            master_note=team.master_melody,
+            core_note_ids=list(team.core_note_ids),
+            core_note_freq=dict(team.core_note_freq),
+            owned_levels=dict(owned),
+            pink_core_count=pink_core_count,
+            note_counts=dict(core_notes),
+            coins=coins,
+            shop_visits=shop_visits,
+            in_shop=True,
+            shop_type=resolved_shop_type,
+            shop_refresh_remaining=refresh_remaining,
+            plus3_used=4,
+            plus3_reliable=True,
+            enhance_plus2_used=2,
+            enhance_streak_f=0,
+            obs_p=False,
+            obs_q=False,
+        )
+        return cc.EconomyEngine(ledger)
+
+    # 1. F5_never_refresh
+    assert (
+        _make_econ(shop_visits=1, coins=1200, refresh_remaining=2).should_refresh_shop(
+            coins_now=1200, refresh_cost=100, refresh_remaining=2, current_enh_cost=60, f19_refreshes_done=0
+        )
+        is False
+    )
+
+    # 2. F12_rich_unopened_first_ref
+    assert (
+        _make_econ(shop_visits=2, coins=900, refresh_remaining=2).should_refresh_shop(
+            coins_now=900, refresh_cost=100, refresh_remaining=2, current_enh_cost=120, f19_refreshes_done=0
+        )
+        is True
+    )
+
+    # 3. F12_rich_only_1_ref_left
+    assert (
+        _make_econ(shop_visits=2, coins=950, refresh_remaining=1).should_refresh_shop(
+            coins_now=950, refresh_cost=100, refresh_remaining=1, current_enh_cost=120, f19_refreshes_done=0
+        )
+        is False
+    )
+
+    # 4. F12_moderate_580c_hold
+    assert (
+        _make_econ(shop_visits=2, coins=580, refresh_remaining=2).should_refresh_shop(
+            coins_now=580, refresh_cost=100, refresh_remaining=2, current_enh_cost=120, f19_refreshes_done=0
+        )
+        is False
+    )
+
+    # 5. F12_all_opened_720c_hold
+    econ_f12_max = _make_econ(
+        shop_visits=2, coins=720, refresh_remaining=2, owned=owned_all_max, pink_core_count=6
+    )
+    assert econ_f12_max.ledger.total_unopened_lv6 == 0
+    assert (
+        econ_f12_max.should_refresh_shop(
+            coins_now=720, refresh_cost=100, refresh_remaining=2, current_enh_cost=120, f19_refreshes_done=0
+        )
+        is False
+    )
+
+    # 6. F19_520c_first_ref_symmetric
+    assert (
+        _make_econ(shop_visits=3, coins=520, refresh_remaining=2).should_refresh_shop(
+            coins_now=520, refresh_cost=100, refresh_remaining=2, current_enh_cost=120, f19_refreshes_done=0
+        )
+        is True
+    )
+
+    # 7. F19_300c_tight_hold
+    assert (
+        _make_econ(shop_visits=3, coins=300, refresh_remaining=2).should_refresh_shop(
+            coins_now=300, refresh_cost=100, refresh_remaining=2, current_enh_cost=120, f19_refreshes_done=0
+        )
+        is False
+    )
+
+    # 8. F19_650c_last_ref_protected_for_F20
+    assert (
+        _make_econ(shop_visits=3, coins=650, refresh_remaining=1).should_refresh_shop(
+            coins_now=650, refresh_cost=100, refresh_remaining=1, current_enh_cost=120, f19_refreshes_done=0
+        )
+        is False
+    )
+
+    # 9. F19_1150c_overflow_second_ref
+    assert (
+        _make_econ(shop_visits=3, coins=1150, refresh_remaining=1).should_refresh_shop(
+            coins_now=1150, refresh_cost=100, refresh_remaining=1, current_enh_cost=180, f19_refreshes_done=1
+        )
+        is True
+    )
+
+    # 10. F20_320c_final_ref
+    assert (
+        _make_econ(
+            shop_visits=4, shop_type="final", coins=320, refresh_remaining=1, pink_core_count=6
+        ).should_refresh_shop(
+            coins_now=320, refresh_cost=100, refresh_remaining=1, current_enh_cost=60, f19_refreshes_done=0
+        )
+        is True
+    )
+
+    # 11. F19_410c_cherry_pick_full_200c_drink
+    econ_cherry = _make_econ(shop_visits=3, coins=410, refresh_remaining=2)
+    shelf_full_drink = [_FakeShopItem("potential_drink", price=200, quantity=1, trekker_specified=False, grid_num=1)]
+    assert (
+        econ_cherry.select_best_shop_item(
+            shelf_full_drink,
+            coins_now=410,
+            current_enh_cost=120,
+            can_refresh_later=True,
+            refresh_cost=100,
+            f19_refreshes_done=0,
+        )
+        is None
+    )
+
+
+def test_regular_shop_refresh_reconciliation_f12_and_f19(monkeypatch):
+    """Regression suite for F12/F19 regular-shop refresh pending guard and 1->0 / OCR-miss / stopping reconciliation."""
+    setup_standalone_paths(PROJECT_ROOT)
+    import types
+
+    from custom.climb_tower.auto_tower_ex import shop as shop_mod
+    from custom.climb_tower.auto_tower_ex.preset import decode_share_code
+    from custom.climb_tower.auto_tower_ex.shop import Universal650ShopHandler
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
+    from custom.climb_tower.climb_tower_shop.handler import ShopHandler
+
+    decoded = decode_share_code(SAMPLE_LIGHT_721_SHARECODE, lang="cn")
+
+    sleep_calls: list[float] = []
+    save_calls: list[int] = []
+    monkeypatch.setattr(shop_mod.time, "sleep", lambda sec: sleep_calls.append(sec))
+    monkeypatch.setattr(
+        Universal650State,
+        "save_checkpoint",
+        classmethod(lambda cls: save_calls.append(cls.f19_refresh_pending) or True),
+    )
+
+    def _make_handler(
+        *,
+        shop_visits: int,
+        pending: int,
+        initial_remaining: int,
+        retry_reads: list[int],
+        page_index: int = 2,
+        f19_done: int = 0,
+        stop_on_read_idx: int | None = None,
+    ) -> Universal650ShopHandler:
+        Universal650State.reset_session(decoded_preset=decoded, forbidden_names=set())
+        Universal650State.shop_visits = shop_visits
+        Universal650State.f19_refresh_pending = pending
+        Universal650State.f19_refreshes_used = f19_done
+        Universal650State.shop_f19_refreshes_done = f19_done
+
+        reads_iter = iter(retry_reads)
+        read_counter = {"n": 0}
+        tasker = types.SimpleNamespace(stopping=False)
+
+        def _get_rem() -> int:
+            idx = read_counter["n"]
+            read_counter["n"] += 1
+            if stop_on_read_idx is not None and idx == stop_on_read_idx:
+                tasker.stopping = True
+            return next(reads_iter)
+
+        handler = Universal650ShopHandler.__new__(Universal650ShopHandler)
+        handler.interactor = types.SimpleNamespace(
+            context=types.SimpleNamespace(tasker=tasker),
+            screenshot=lambda: None,
+            get_refresh_remaining=_get_rem,
+        )
+        handler.data = types.SimpleNamespace(
+            shop_type="regular",
+            refresh_remaining=initial_remaining,
+            refresh_cost=100,
+            current_coin=1200,
+            current_enhancement_cost=60,
+            melodies={},
+        )
+        handler.page_index = page_index
+        handler.f19_refreshes_done = f19_done
+        handler._page_tier = 2
+        return handler
+
+    # 12a. F12 refresh() records f19_refresh_pending and saves checkpoint
+    monkeypatch.setattr(ShopHandler, "refresh", lambda self: None)
+    sleep_calls.clear()
+    save_calls.clear()
+    h_ref = _make_handler(shop_visits=2, pending=0, initial_remaining=2, retry_reads=[], page_index=1)
+    h_ref.refresh()
+    assert Universal650State.f19_refresh_pending == 2
+    assert save_calls == [2]
+    assert h_ref.can_afford_refresh() is False
+
+    # 12b. F12 (shop_visits=2) before=2 -> remaining=1: clears pending immediately without sleeping, f19_refreshes_used stays 0
+    sleep_calls.clear()
+    save_calls.clear()
+    h1 = _make_handler(shop_visits=2, pending=2, initial_remaining=1, retry_reads=[])
+    h1.reconcile_f19_refresh()
+    assert sleep_calls == []
+    assert h1.data.refresh_remaining == 1
+    assert Universal650State.f19_refresh_pending == 0
+    assert Universal650State.f19_refreshes_used == 0
+    assert h1.f19_refreshes_done == 0
+    assert save_calls == [0]
+
+    # 12c. F12 (shop_visits=2) before=2, initial remaining=0 (animation miss) then retry current=1: recovers 1 & clears pending
+    sleep_calls.clear()
+    save_calls.clear()
+    h2 = _make_handler(shop_visits=2, pending=2, initial_remaining=0, retry_reads=[1])
+    h2.reconcile_f19_refresh()
+    assert len(sleep_calls) == 1
+    assert h2.data.refresh_remaining == 1
+    assert Universal650State.f19_refresh_pending == 0
+    assert Universal650State.f19_refreshes_used == 0
+    assert h2.f19_refreshes_done == 0
+
+    # 12d. F12 (shop_visits=2) before=2, page_index=2, remaining=2 then retry current=2 (missed click): keeps pending=2 -> blocks refresh
+    sleep_calls.clear()
+    save_calls.clear()
+    h3 = _make_handler(shop_visits=2, pending=2, initial_remaining=2, retry_reads=[2], page_index=2)
+    h3.reconcile_f19_refresh()
+    assert h3.data.refresh_remaining == 2
+    assert Universal650State.f19_refresh_pending == 2
+    assert Universal650State.f19_refreshes_used == 0
+    assert h3.can_afford_refresh() is False
+    assert save_calls == []
+
+    # 12e. F19 (shop_visits=3) before=1 (1->0 last refresh), initial remaining=0 then retry current=0: confirms 1->0 & increments counters
+    sleep_calls.clear()
+    save_calls.clear()
+    h4 = _make_handler(shop_visits=3, pending=1, initial_remaining=0, retry_reads=[0], page_index=3, f19_done=1)
+    h4.reconcile_f19_refresh()
+    assert len(sleep_calls) == 1
+    assert h4.data.refresh_remaining == 0
+    assert h4.f19_refreshes_done == 2
+    assert Universal650State.f19_refreshes_used == 2
+    assert Universal650State.shop_f19_refreshes_done == 2
+    assert Universal650State.f19_refresh_pending == 0
+    assert save_calls == [0]
+
+    # 12f. F19 (shop_visits=3) before=1, page_index=3, initial remaining=0 (1-frame OCR miss) then retries [1, 1]: keeps pending=1, no increment
+    sleep_calls.clear()
+    save_calls.clear()
+    h5 = _make_handler(shop_visits=3, pending=1, initial_remaining=0, retry_reads=[1, 1], page_index=3, f19_done=1)
+    h5.reconcile_f19_refresh()
+    assert len(sleep_calls) == 2
+    assert h5.data.refresh_remaining == 1
+    assert Universal650State.f19_refresh_pending == 1
+    assert h5.f19_refreshes_done == 1
+    assert Universal650State.f19_refreshes_used == 1
+    assert h5.can_afford_refresh() is False
+    assert save_calls == []
+
+    # 12g. stopping=True mid-retry: aborts without clearing f19_refresh_pending or mutating f19_refreshes_done
+    sleep_calls.clear()
+    save_calls.clear()
+    h6 = _make_handler(
+        shop_visits=3,
+        pending=1,
+        initial_remaining=0,
+        retry_reads=[0, 0],
+        page_index=3,
+        f19_done=1,
+        stop_on_read_idx=0,
+    )
+    h6.reconcile_f19_refresh()
+    assert Universal650State.f19_refresh_pending == 1
+    assert h6.f19_refreshes_done == 1
+    assert Universal650State.f19_refreshes_used == 1
+    assert save_calls == []
+
+    # 12h. Unconfirmed oscillating reads on before=1 ([1, 0]) and persistent 0 on before=2 ([0, 0]) fail closed
+    h7 = _make_handler(shop_visits=3, pending=1, initial_remaining=0, retry_reads=[1, 0], page_index=3, f19_done=1)
+    h7.reconcile_f19_refresh()
+    assert h7.data.refresh_remaining == 0
+    assert Universal650State.f19_refresh_pending == 1
+    assert h7.f19_refreshes_done == 1
+    assert h7.can_afford_refresh() is False
+
+    h8 = _make_handler(shop_visits=2, pending=2, initial_remaining=0, retry_reads=[0, 0], page_index=2)
+    h8.reconcile_f19_refresh()
+    assert h8.data.refresh_remaining == 0
+    assert Universal650State.f19_refresh_pending == 2
+    assert h8.can_afford_refresh() is False
+
+
+def test_challenger_round1_defects_1_to_6_regression(tmp_path: Path, monkeypatch):
+    """Regression suite covering all 6 Round-1 Challenger defects (F12 checkpoint, buy-plan guard,
+    refresh_cost=-1, shop_refresh_remaining_last sync, exact lambda order-independence, and _LEDGER_LRU_CACHE).
+    """
+    setup_standalone_paths(PROJECT_ROOT)
+    import types
+    from dataclasses import dataclass
+
+    import numpy as np
+
+    from custom.climb_tower.auto_tower_ex import ceiling_core as cc
+    from custom.climb_tower.auto_tower_ex import shop as shop_mod
+    from custom.climb_tower.auto_tower_ex.shop import Universal650ShopHandler
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
+    from custom.climb_tower.climb_tower_potential.context import Trekker
+    from custom.climb_tower.climb_tower_potential.state import OwnedPotential, State
+    from sim.data_loader import encode_share_code, load_team_from_share_code
+
+    @dataclass
+    class _FakeShopItem:
+        internal_name: str
+        price: int
+        quantity: int = 1
+        trekker_specified: bool = False
+        bought: bool = False
+        grid_num: int = 1
+
+    wind_code = encode_share_code(
+        [166, 137, 123],
+        [
+            ([0, 1], [6, 6, 6, 0, 1, 0, 6, 0, 0, 0, 0, 6]),
+            ([0, 1], [1, 6, 1, 0, 0, 0, 6, 0, 6, 0, 0, 0]),
+            ([0, 1], [0, 6, 0, 6, 6, 0, 3, 0, 6, 0, 0, 0]),
+        ],
+        main_disc_ids=[214072, 214015, 214059],
+        assist_disc_ids=[214073, 214002, 214005],
+        heart_marks=[[0, 1, 2, 4, 6], [6, 8], [3, 4]],
+    )
+    team = load_team_from_share_code(wind_code, lang="cn")
+    t0, t1, t2 = team.trekkers
+
+    # Defect 1: F12 checkpoint save/reset/restore roundtrip preserves f19_refresh_pending == 2
+    cp_log = tmp_path / "f12_pending_cp.txt"
+    State.reset()
+    Universal650State.reset_session(
+        decoded_preset=team.decoded_preset,
+        forbidden_names=set(),
+        log_file_path=str(cp_log),
+        enable_ceiling_core=True,
+    )
+    Universal650State.shop_visits = 2
+    Universal650State.shop_stage = "in_shop"
+    Universal650State.shop_visit_type = "regular"
+    Universal650State.f19_refresh_pending = 2
+    assert Universal650State.save_checkpoint() is True
+
+    Universal650State.reset_run()
+    assert Universal650State.f19_refresh_pending == 0
+    assert Universal650State.try_restore_checkpoint() is True
+    assert Universal650State.shop_visits == 2
+    assert Universal650State.shop_stage == "in_shop"
+    assert Universal650State.f19_refresh_pending == 2
+
+    # Defect 2 & Defect 4: _buy_plan_generator respects f19_refresh_pending and un-clamped refresh_cost == -1
+    def _setup_wind_runtime(*, shop_visits: int, pending: int, f19_done: int = 0) -> None:
+        State.reset()
+        Universal650State.reset_session(
+            decoded_preset=team.decoded_preset,
+            forbidden_names=set(),
+            enable_ceiling_core=True,
+        )
+        Universal650State.set_discovered_concertos(
+            list(team.main_disc_names),
+            list(team.harmonies_spec),
+            disc_ids=list(team.main_disc_ids),
+        )
+        Universal650State.shop_visits = shop_visits
+        Universal650State.shop_stage = "in_shop"
+        Universal650State.shop_visit_type = "final" if shop_visits >= 4 else "regular"
+        Universal650State.f19_refresh_pending = pending
+        Universal650State.f19_refreshes_used = f19_done
+        Universal650State.shop_f19_refreshes_done = f19_done
+        Universal650State.new_plus3_count = 4
+        Universal650State.enhance_plus2_count = 2
+        Universal650State.note_counts = {m: 25 for m in team.core_note_ids}
+        empty_img = np.array([])
+        for si, tk in enumerate(team.trekkers):
+            t_obj = Trekker(index=si, image=empty_img, name=tk.name, is_main=(si == 0))
+            pink_n = 2 if si < 2 else 0
+            for p_nm in tk.pink_cores[:pink_n]:
+                State.owned_potentials.potentials.append(
+                    OwnedPotential(name=p_nm, level=1, recommended_level=-1, trekker=t_obj, rarity="core")
+                )
+        State.owned_potentials.potentials.extend(
+            [
+                OwnedPotential(t0.lv6_cores[0], 3, 6, Trekker(0, empty_img, t0.name, True), "common"),
+                OwnedPotential(t0.lv6_cores[1], 4, 6, Trekker(0, empty_img, t0.name, True), "common"),
+                OwnedPotential(t1.lv6_cores[0], 3, 6, Trekker(1, empty_img, t1.name, False), "common"),
+                OwnedPotential(t2.lv6_cores[0], 3, 6, Trekker(2, empty_img, t2.name, False), "common"),
+            ]
+        )
+
+    def _first_buy_target(
+        *,
+        shop_visits: int,
+        shop_type: str,
+        coins: int,
+        ref_rem: int,
+        ref_cost: int,
+        enh_cost: int,
+        pending: int,
+        f19_done: int = 0,
+    ):
+        _setup_wind_runtime(shop_visits=shop_visits, pending=pending, f19_done=f19_done)
+        drink = _FakeShopItem("potential_drink", price=200, quantity=1, trekker_specified=False, grid_num=1)
+        handler = Universal650ShopHandler.__new__(Universal650ShopHandler)
+        handler.interactor = types.SimpleNamespace(
+            context=types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=False))
+        )
+        handler.data = types.SimpleNamespace(
+            shop_type=shop_type,
+            current_coin=coins,
+            refresh_remaining=ref_rem,
+            refresh_cost=ref_cost,
+            current_enhancement_cost=enh_cost,
+            items=[drink],
+            melodies={},
+        )
+        handler.f19_refreshes_done = f19_done
+        plan = next(handler._buy_plan_generator(), None)
+        return plan.target_item if plan is not None else None
+
+    # F12 (720c): unblocked skips 200c drink to preserve refresh; pending>0 buys 200c drink
+    assert _first_buy_target(
+        shop_visits=2, shop_type="regular", coins=720, ref_rem=2, ref_cost=100, enh_cost=120, pending=0
+    ) is None
+    picked_f12 = _first_buy_target(
+        shop_visits=2, shop_type="regular", coins=720, ref_rem=2, ref_cost=100, enh_cost=120, pending=2
+    )
+    assert picked_f12 is not None and picked_f12.internal_name == "potential_drink"
+
+    # F19 (410c, 2 ref left) and F19 (920c, 1 ref left): unblocked skips 200c drink; pending>0 buys 200c drink
+    assert _first_buy_target(
+        shop_visits=3, shop_type="regular", coins=410, ref_rem=2, ref_cost=100, enh_cost=120, pending=0
+    ) is None
+    picked_f19_a = _first_buy_target(
+        shop_visits=3, shop_type="regular", coins=410, ref_rem=2, ref_cost=100, enh_cost=120, pending=2
+    )
+    assert picked_f19_a is not None and picked_f19_a.internal_name == "potential_drink"
+
+    assert _first_buy_target(
+        shop_visits=3, shop_type="regular", coins=920, ref_rem=1, ref_cost=100, enh_cost=120, pending=0
+    ) is None
+    picked_f19_b = _first_buy_target(
+        shop_visits=3, shop_type="regular", coins=920, ref_rem=1, ref_cost=100, enh_cost=120, pending=1
+    )
+    assert picked_f19_b is not None and picked_f19_b.internal_name == "potential_drink"
+
+    # F20 (200c, refresh_remaining=1, refresh_cost=-1): negative refresh_cost is NOT clamped to 0, enters final knapsack & buys 200c drink
+    # (Whereas a clamped refresh_cost=0 would trigger will_refresh=True and skip the 200c drink!)
+    assert _first_buy_target(
+        shop_visits=4, shop_type="final", coins=200, ref_rem=1, ref_cost=0, enh_cost=260, pending=0
+    ) is None
+    picked_f20 = _first_buy_target(
+        shop_visits=4, shop_type="final", coins=200, ref_rem=1, ref_cost=-1, enh_cost=260, pending=0
+    )
+    assert picked_f20 is not None and picked_f20.internal_name == "potential_drink"
+
+    # Defect 3: reconcile_f19_refresh syncs Universal650State.shop_refresh_remaining_last on all update paths
+    monkeypatch.setattr(shop_mod.time, "sleep", lambda _sec: None)
+    monkeypatch.setattr(Universal650State, "save_checkpoint", classmethod(lambda cls: True))
+
+    def _run_reconcile(*, shop_visits: int, pending: int, initial_rem: int, retries: list[int], start_last: int):
+        Universal650State.reset_session(decoded_preset=team.decoded_preset, forbidden_names=set())
+        Universal650State.shop_visits = shop_visits
+        Universal650State.f19_refresh_pending = pending
+        Universal650State.shop_refresh_remaining_last = start_last
+        reads = iter(retries)
+        h = Universal650ShopHandler.__new__(Universal650ShopHandler)
+        h.interactor = types.SimpleNamespace(
+            context=types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=False)),
+            screenshot=lambda: None,
+            get_refresh_remaining=lambda: next(reads),
+        )
+        h.data = types.SimpleNamespace(shop_type="regular", refresh_remaining=initial_rem)
+        h.page_index = 2
+        h.f19_refreshes_done = 0
+        h.reconcile_f19_refresh()
+        return h.data.refresh_remaining, Universal650State.shop_refresh_remaining_last
+
+    assert _run_reconcile(shop_visits=2, pending=2, initial_rem=0, retries=[1], start_last=0) == (1, 1)
+    assert _run_reconcile(shop_visits=3, pending=1, initial_rem=0, retries=[0], start_last=2) == (0, 0)
+    assert _run_reconcile(shop_visits=3, pending=1, initial_rem=0, retries=[1, 0], start_last=2) == (0, 0)
+    assert _run_reconcile(shop_visits=2, pending=2, initial_rem=0, retries=[0, 0], start_last=2) == (0, 0)
+
+    # Defect 6A: Exact bit-identical order-independence of CeilingLedger(...).lambda_coin (400 then 410 == cold 410)
+    owned_mid = {
+        (t0.name, t0.lv6_cores[0]): 3,
+        (t0.name, t0.lv6_cores[1]): 4,
+        (t1.name, t1.lv6_cores[0]): 3,
+        (t2.name, t2.lv6_cores[0]): 3,
+    }
+    core_notes = {m: 25 for m in team.core_note_ids}
+
+    def _build_direct_ledger(coins: int) -> cc.CeilingLedger:
+        return cc.CeilingLedger(
+            decoded_preset=team.decoded_preset,
+            forbidden_names=set(),
+            harmonies_spec=list(team.harmonies_spec),
+            harmony_weights=list(team.harmony_weights),
+            base_harmony_weights=list(team.harmony_weights),
+            master_note=team.master_melody,
+            core_note_ids=list(team.core_note_ids),
+            core_note_freq=dict(team.core_note_freq),
+            owned_levels=dict(owned_mid),
+            pink_core_count=4,
+            note_counts=dict(core_notes),
+            coins=coins,
+            shop_visits=3,
+            in_shop=True,
+            shop_type="regular",
+            shop_refresh_remaining=2,
+            plus3_used=4,
+            plus3_reliable=True,
+            enhance_plus2_used=2,
+            enhance_streak_f=0,
+            obs_p=False,
+            obs_q=False,
+        )
+
+    def _clear_all_cc_lru() -> None:
+        cc._GLOBAL_ROLE_MAX3_LRU.clear()
+        cc._LAMBDA_COIN_LRU.clear()
+        cc._NOTE5_VAL_LRU.clear()
+        cc._LAMBDA_BUCKETS_LRU.clear()
+
+    _clear_all_cc_lru()
+    _ = _build_direct_ledger(400).lambda_coin
+    lam_410_warm = _build_direct_ledger(410).lambda_coin
+    _clear_all_cc_lru()
+    lam_410_cold = _build_direct_ledger(410).lambda_coin
+    assert lam_410_warm == lam_410_cold
+
+    # Defect 6B: _LEDGER_LRU_CACHE distinguishes mutated harmonies_spec thresholds & core note metadata
+    cc._LEDGER_LRU_CACHE.clear()
+    _setup_wind_runtime(shop_visits=2, pending=0)
+    Universal650State.harmonies_spec = [
+        ("测试协奏A", [(1, {"melody_of_ventus": 10}), (2, {"melody_of_ventus": 30})]),
+    ]
+    Universal650State.harmony_weights = [3]
+    Universal650State.base_harmony_weights = [3]
+    Universal650State.core_note_ids = ["melody_of_ventus"]
+    Universal650State.core_note_freq = {"melody_of_ventus": 1}
+    Universal650State.note_counts = {"melody_of_ventus": 22}
+
+    L_thr1 = cc.build_ledger_from_runtime_state(coins=600, in_shop=True, shop_type="regular", shop_refresh_remaining=1)
+    val_thr1 = cc.EconomyEngine(L_thr1).note_pack_value("melody_of_ventus", 5)
+
+    # Mutate Lv.2 threshold in place (same harmony name, same Lv.1 threshold!)
+    Universal650State.harmonies_spec[0][1][1][1]["melody_of_ventus"] = 75
+    L_thr2 = cc.build_ledger_from_runtime_state(coins=600, in_shop=True, shop_type="regular", shop_refresh_remaining=1)
+    val_thr2 = cc.EconomyEngine(L_thr2).note_pack_value("melody_of_ventus", 5)
+    assert L_thr2 is not L_thr1
+    assert val_thr2 != val_thr1
+
+    # Mutate core_note_ids / core_note_freq with identical harmonies_spec -> distinct ledger entry
+    Universal650State.core_note_ids = ["melody_of_ventus", "melody_of_skill"]
+    Universal650State.core_note_freq = {"melody_of_ventus": 1, "melody_of_skill": 2}
+    L_meta = cc.build_ledger_from_runtime_state(coins=600, in_shop=True, shop_type="regular", shop_refresh_remaining=1)
+    assert L_meta is not L_thr2
+    assert L_meta.core_note_ids == ("melody_of_ventus", "melody_of_skill")
+    assert L_meta.core_note_freq["melody_of_skill"] == 2
+
+
+def test_challenger_round2_role_max_lru_exactness():
+    """Regression suite for Round-2 _GLOBAL_ROLE_MAX3_LRU exactness under rare/common cap draws and owned optionals."""
+    setup_standalone_paths(PROJECT_ROOT)
+    from custom.climb_tower.auto_tower_ex import ceiling_core as cc
+    from sim.data_loader import load_team_from_share_code
+
+    # Part A: balanced_444 with c_0 = 6 >= tau = 6, u_0 = 3 (all 3 upgradables common, 0 upgradable rare),
+    # plus3_used = 5, high notes = 99 -> rare/common draws still roll new 0->3 cards and depend on _plus3_opp_cost.
+    team_b = load_team_from_share_code("balanced_444", lang="cn")
+    t0_b = team_b.trekkers[0]
+    comm_0 = [nm for nm in t0_b.all_normals if nm not in t0_b.rare_normals]
+    assert len(comm_0) >= 6
+    owned_b: dict[tuple[str, str], int] = {}
+    for nm in comm_0[:3]:
+        owned_b[(t0_b.name, nm)] = 3
+    for nm in comm_0[3:6]:
+        owned_b[(t0_b.name, nm)] = 6
+    high_notes_b = {m: 99 for m in team_b.core_note_ids}
+
+    def _make_b_ledger(coins: int) -> cc.CeilingLedger:
+        return cc.CeilingLedger(
+            decoded_preset=team_b.decoded_preset,
+            forbidden_names=set(),
+            harmonies_spec=list(team_b.harmonies_spec),
+            harmony_weights=list(team_b.harmony_weights),
+            base_harmony_weights=list(team_b.harmony_weights),
+            master_note=team_b.master_melody,
+            core_note_ids=list(team_b.core_note_ids),
+            core_note_freq=dict(team_b.core_note_freq),
+            owned_levels=dict(owned_b),
+            pink_core_count=6,
+            note_counts=dict(high_notes_b),
+            coins=coins,
+            shop_visits=3,
+            in_shop=True,
+            shop_type="regular",
+            shop_refresh_remaining=1,
+            plus3_used=5,
+            plus3_reliable=True,
+            enhance_plus2_used=2,
+            enhance_streak_f=0,
+            obs_p=False,
+            obs_q=False,
+        )
+
+    L_b_lo = _make_b_ledger(100)
+    L_b_hi = _make_b_ledger(1800)
+    assert L_b_hi.role_reg_counts[0] == 6 and L_b_hi.role_upgradable_counts[0] == 3
+    assert L_b_lo._plus3_opp_cost != L_b_hi._plus3_opp_cost
+
+    for rmode in ("rare", "common"):
+        cc._GLOBAL_ROLE_MAX3_LRU.clear()
+        ev_lo = _make_b_ledger(100).pot_engine.expected_screen_value(
+            role_mode="main", rarity_mode=rmode, use_live_pity=False
+        )
+        ev_hi_warm = _make_b_ledger(1800).pot_engine.expected_screen_value(
+            role_mode="main", rarity_mode=rmode, use_live_pity=False
+        )
+        cc._GLOBAL_ROLE_MAX3_LRU.clear()
+        ev_hi_cold = _make_b_ledger(1800).pot_engine.expected_screen_value(
+            role_mode="main", rarity_mode=rmode, use_live_pity=False
+        )
+        assert ev_hi_warm == ev_hi_cold
+        if rmode == "rare":
+            assert ev_hi_cold != ev_lo
+
+    # Symmetric check for rarity_mode="common": c_0 = 6, u_0 = 3 (2 upgradable rare + 1 upgradable common -> n_old_comm=1 < 3)
+    rare_0 = list(t0_b.rare_normals)
+    assert len(rare_0) == 3
+    owned_b_comm: dict[tuple[str, str], int] = {
+        (t0_b.name, rare_0[0]): 3,
+        (t0_b.name, rare_0[1]): 3,
+        (t0_b.name, comm_0[0]): 3,
+        (t0_b.name, comm_0[1]): 6,
+        (t0_b.name, comm_0[2]): 6,
+        (t0_b.name, comm_0[3]): 6,
+    }
+
+    def _make_b_comm_ledger(coins: int) -> cc.CeilingLedger:
+        return cc.CeilingLedger(
+            decoded_preset=team_b.decoded_preset,
+            forbidden_names=set(),
+            harmonies_spec=list(team_b.harmonies_spec),
+            harmony_weights=list(team_b.harmony_weights),
+            base_harmony_weights=list(team_b.harmony_weights),
+            master_note=team_b.master_melody,
+            core_note_ids=list(team_b.core_note_ids),
+            core_note_freq=dict(team_b.core_note_freq),
+            owned_levels=dict(owned_b_comm),
+            pink_core_count=6,
+            note_counts=dict(high_notes_b),
+            coins=coins,
+            shop_visits=3,
+            in_shop=True,
+            shop_type="regular",
+            shop_refresh_remaining=1,
+            plus3_used=5,
+            plus3_reliable=True,
+            enhance_plus2_used=2,
+            enhance_streak_f=0,
+            obs_p=False,
+            obs_q=False,
+        )
+
+    cc._GLOBAL_ROLE_MAX3_LRU.clear()
+    ev_c_lo = _make_b_comm_ledger(100).pot_engine.expected_screen_value(
+        role_mode="main", rarity_mode="common", use_live_pity=False
+    )
+    ev_c_warm = _make_b_comm_ledger(1800).pot_engine.expected_screen_value(
+        role_mode="main", rarity_mode="common", use_live_pity=False
+    )
+    cc._GLOBAL_ROLE_MAX3_LRU.clear()
+    ev_c_cold = _make_b_comm_ledger(1800).pot_engine.expected_screen_value(
+        role_mode="main", rarity_mode="common", use_live_pity=False
+    )
+    assert ev_c_warm == ev_c_cold
+    assert ev_c_cold != ev_c_lo
+
+    # Part B: Role owning an optional with ShareCode target Lv.2 already at Lv.3 (< 6, still upgradeable 3->4)
+    team_d = load_team_from_share_code("dark_5note", lang="cn")
+    t0_d = team_d.trekkers[0]
+    assert t0_d.optionals and t0_d.optionals[0][1] == 2
+    opt_d_nm = t0_d.optionals[0][0]
+    owned_d: dict[tuple[str, str], int] = {(t0_d.name, nm): 6 for nm in t0_d.lv6_cores}
+    owned_d[(t0_d.name, opt_d_nm)] = 3
+    high_notes_d = {m: 99 for m in team_d.core_note_ids}
+
+    def _make_d_ledger(coins: int) -> cc.CeilingLedger:
+        return cc.CeilingLedger(
+            decoded_preset=team_d.decoded_preset,
+            forbidden_names=set(),
+            harmonies_spec=list(team_d.harmonies_spec),
+            harmony_weights=list(team_d.harmony_weights),
+            base_harmony_weights=list(team_d.harmony_weights),
+            master_note=team_d.master_melody,
+            core_note_ids=list(team_d.core_note_ids),
+            core_note_freq=dict(team_d.core_note_freq),
+            owned_levels=dict(owned_d),
+            pink_core_count=6,
+            note_counts=dict(high_notes_d),
+            coins=coins,
+            shop_visits=3,
+            in_shop=True,
+            shop_type="regular",
+            shop_refresh_remaining=1,
+            plus3_used=4,
+            plus3_reliable=True,
+            enhance_plus2_used=2,
+            enhance_streak_f=0,
+            obs_p=False,
+            obs_q=False,
+        )
+
+    L_d_lo = _make_d_ledger(100)
+    L_d_hi = _make_d_ledger(1800)
+    assert L_d_lo.opt_retention_prob != L_d_hi.opt_retention_prob
+
+    cc._GLOBAL_ROLE_MAX3_LRU.clear()
+    ev_d_lo = _make_d_ledger(100).pot_engine.expected_screen_value(
+        role_mode="main", rarity_mode="regular", use_live_pity=False
+    )
+    ev_d_warm = _make_d_ledger(1800).pot_engine.expected_screen_value(
+        role_mode="main", rarity_mode="regular", use_live_pity=False
+    )
+    cc._GLOBAL_ROLE_MAX3_LRU.clear()
+    ev_d_cold = _make_d_ledger(1800).pot_engine.expected_screen_value(
+        role_mode="main", rarity_mode="regular", use_live_pity=False
+    )
+    assert ev_d_warm == ev_d_cold
+    assert ev_d_cold != ev_d_lo
+
+
 
 
 

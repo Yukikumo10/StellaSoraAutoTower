@@ -268,7 +268,7 @@ class Universal650ShopHandler(ShopHandler):
         return False
 
     def can_afford_refresh(self) -> bool:
-        if Universal650State.shop_visits == 3 and Universal650State.f19_refresh_pending:
+        if Universal650State.shop_visits in (2, 3) and Universal650State.f19_refresh_pending:
             return False
         if Universal650State.enable_ceiling_core:
             self._sync_notes_to_state()
@@ -309,7 +309,7 @@ class Universal650ShopHandler(ShopHandler):
 
     def refresh(self):
         st = Universal650State
-        if self.data.shop_type == "regular" and st.shop_visits == 3:
+        if self.data.shop_type == "regular" and st.shop_visits in (2, 3):
             # 父类刷新成功和中途停止都返回 None。点击前落盘，下一页读到真实余次后再结算。
             st.f19_refresh_pending = self.data.refresh_remaining
             st.save_checkpoint()
@@ -318,20 +318,42 @@ class Universal650ShopHandler(ShopHandler):
         Universal650State.shop_tier_locked_on_page = False
 
     def reconcile_f19_refresh(self) -> None:
-        """在下一页或重入后的第一页核对刷新扣次，绝不根据 stopping 猜测点击结果。"""
+        """在下一页或重入后的第一页核对 12F/19F 常规商店刷新扣次，绝不根据 stopping 猜测点击结果。"""
         st = Universal650State
         before = st.f19_refresh_pending
-        if not before or st.shop_visits != 3 or self.data.shop_type != "regular":
+        if not before or st.shop_visits not in (2, 3) or self.data.shop_type != "regular":
             return
+        floor_tag = "12层" if st.shop_visits == 2 else "19层"
         remaining = self.data.refresh_remaining
-        # 本体 OCR 未命中时也返回 0。余次未变也需复核，避免用刷新前的旧帧再点一次。
-        if not 0 < remaining < before:
+        # 本体 OCR 未命中时也返回 0。余次未变或 1->0 末次扣次均需复核，避免旧帧/漏读误判。
+        if before == 1:
             for _ in range(2):
                 if self.interactor.context.tasker.stopping:
                     return
                 time.sleep(0.2)
                 self.interactor.screenshot()
                 current = self.interactor.get_refresh_remaining()
+                if self.interactor.context.tasker.stopping:
+                    return
+                if (current == 0 and remaining == 0) or (current == 1 and remaining == 1):
+                    remaining = current
+                    break
+                remaining = current
+            else:
+                # 未能连续确认 0 或 1 时禁止再次刷新。保留待核对记录供中断重入时复查。
+                self.data.refresh_remaining = 0
+                st.shop_refresh_remaining_last = max(0, int(self.data.refresh_remaining))
+                logger.info(f"[通用650] {floor_tag}刷新余次未能核实，本店暂停追加刷新")
+                return
+        elif not 0 < remaining < before:
+            for _ in range(2):
+                if self.interactor.context.tasker.stopping:
+                    return
+                time.sleep(0.2)
+                self.interactor.screenshot()
+                current = self.interactor.get_refresh_remaining()
+                if self.interactor.context.tasker.stopping:
+                    return
                 if 0 < current < before or current == remaining == before:
                     remaining = current
                     break
@@ -339,14 +361,16 @@ class Universal650ShopHandler(ShopHandler):
             else:
                 # 持续读到 0 或矛盾值时禁止再次刷新。保留待核对记录供中断重入时复查。
                 self.data.refresh_remaining = 0
-                logger.info("[通用650] 19层刷新余次未能核实，本店暂停追加刷新")
+                st.shop_refresh_remaining_last = max(0, int(self.data.refresh_remaining))
+                logger.info(f"[通用650] {floor_tag}刷新余次未能核实，本店暂停追加刷新")
                 return
         self.data.refresh_remaining = remaining
+        st.shop_refresh_remaining_last = max(0, int(self.data.refresh_remaining))
         if remaining == before and self.page_index > 1:
             # 同一次购物中，父类可能将动画漏读的 0 当成成功。只在重入首页允许重试。
-            logger.info("[通用650] 19层刷新后余次未变，保留待核对记录，停止本次追加刷新")
+            logger.info(f"[通用650] {floor_tag}刷新后余次未变，保留待核对记录，停止本次追加刷新")
             return
-        if remaining < before:
+        if remaining < before and st.shop_visits == 3:
             self.f19_refreshes_done += 1
             st.f19_refreshes_used = self.f19_refreshes_done
             st.shop_f19_refreshes_done = self.f19_refreshes_done
@@ -747,6 +771,10 @@ class Universal650ShopHandler(ShopHandler):
                 self._sync_notes_to_state()
                 coins_now = max(0, int(self.data.current_coin))
                 ref_rem = max(0, int(self.data.refresh_remaining))
+                refresh_blocked = (
+                    Universal650State.shop_visits in (2, 3)
+                    and bool(Universal650State.f19_refresh_pending)
+                )
                 ledger = build_ledger_from_runtime_state(
                     coins=coins_now,
                     in_shop=True,
@@ -757,8 +785,8 @@ class Universal650ShopHandler(ShopHandler):
                     list(self.data.items),
                     coins_now=coins_now,
                     current_enh_cost=int(self.data.current_enhancement_cost),
-                    can_refresh_later=(ref_rem > 0),
-                    refresh_cost=max(0, int(self.data.refresh_cost)),
+                    can_refresh_later=(ref_rem > 0 and not refresh_blocked),
+                    refresh_cost=int(self.data.refresh_cost),
                     f19_refreshes_done=int(self.f19_refreshes_done),
                 )
                 if best_it is None:

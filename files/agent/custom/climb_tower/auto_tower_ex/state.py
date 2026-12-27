@@ -734,7 +734,7 @@ class Universal650State:
         cls._restore_shop_visit(data)
         pending = data.get("f19_refresh_pending")
         cls.f19_refresh_pending = (
-            pending if cls.shop_stage == "in_shop" and cls.shop_visits == 3
+            pending if cls.shop_stage == "in_shop" and cls.shop_visits in (2, 3)
             and type(pending) is int and pending > 0 else 0
         )
         # 首店定向特例与额外 260 尝试状态：旧快照已在第 1 店 in_shop 且缺字段时保守跳过，未进店则允许触发
