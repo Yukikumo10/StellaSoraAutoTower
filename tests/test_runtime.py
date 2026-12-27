@@ -3343,6 +3343,201 @@ def test_challenger_round2_role_max_lru_exactness():
     assert ev_d_cold != ev_d_lo
 
 
+def test_persistent_arena_watermark_per_preset_and_top1_mode(tmp_path: Path):
+    """Verify cross-session arena watermark persistence, K=1 single-god-roll mode, per-preset isolation, and reset."""
+    setup_standalone_paths(PROJECT_ROOT)
+    import json
+
+    from custom.climb_tower.auto_tower_ex.preset import decode_share_code
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
+    from runtime.maa_engine import RunConfig, build_pipeline_override
+    from sim.data_loader import BENCHMARK_PRESETS
+
+    fire_code = str(BENCHMARK_PRESETS["balanced_444"]["code"])
+    water_code = str(BENCHMARK_PRESETS["water_553"]["code"])
+    dec_fire = decode_share_code(fire_code, lang="cn")
+    dec_water = decode_share_code(water_code, lang="cn")
+    wm_file = tmp_path / "user_data" / "arena_watermarks.json"
+
+    # 1. Default RunConfig keeps persist_arena_watermark=False and clamps keep_top_k to 1..15
+    cfg0 = RunConfig(preset_code=fire_code, keep_top_k=1)
+    assert cfg0.persist_arena_watermark is False
+    ov0 = build_pipeline_override(cfg0, PROJECT_ROOT)
+    att0 = ov0["星塔_入口_agent"]["attach"]
+    assert att0["persist_arena_watermark"] is False
+    assert att0["keep_top_k"] == 1
+
+    cfg1 = RunConfig(
+        preset_code=fire_code,
+        keep_top_k=1,
+        persist_arena_watermark=True,
+        arena_watermark_path=str(wm_file),
+    )
+    att1 = build_pipeline_override(cfg1, PROJECT_ROOT)["星塔_入口_agent"]["attach"]
+    assert att1["persist_arena_watermark"] is True
+    assert att1["arena_watermark_path"] == str(wm_file)
+
+    def _q(u: float, *, reliable: bool = True, missing_pinks: int = 0) -> dict:
+        return {
+            "reliable_for_cull": reliable,
+            "missing_pinks": missing_pinks,
+            "post_edit_utility": u,
+        }
+
+    # 2. Session 1 with persist=True & K=1: first record sets #1, weaker run decomposes, stronger run replaces #1
+    Universal650State.reset_session(
+        decoded_preset=dec_fire,
+        forbidden_names=set(),
+        enable_auto_decompose=True,
+        keep_top_k=1,
+        enable_auto_favorite=True,
+        enable_auto_unlock_ordinary=True,
+        persist_arena_watermark=True,
+        arena_watermark_path=str(wm_file),
+    )
+    assert Universal650State.session_kept_utilities == []
+    assert Universal650State.session_best_utility is None
+
+    d1 = Universal650State.decide_settlement_action(_q(108.5))
+    assert d1["action"] == "keep" and d1["is_new_best"] is True and d1["should_favorite"] is True
+    assert "历史首张" in d1["reason"]
+    Universal650State.commit_kept_settlement(_q(108.5))
+
+    d2 = Universal650State.decide_settlement_action(_q(106.0))
+    assert d2["action"] == "decompose" and "历史前1水线" in d2["reason"]
+
+    # Unreliable run must NOT decompose or pollute persisted watermark
+    d_bad = Universal650State.decide_settlement_action(_q(150.0, reliable=False))
+    assert d_bad["action"] == "keep" and d_bad["should_favorite"] is False
+    Universal650State.commit_kept_settlement(_q(150.0, reliable=False))
+    assert Universal650State.session_best_utility == 108.5
+
+    # 3. Session 2 restarts fresh process state with persist=True -> inherits #1=108.5 immediately!
+    Universal650State.reset_session(
+        decoded_preset=dec_fire,
+        forbidden_names=set(),
+        enable_auto_decompose=True,
+        keep_top_k=1,
+        enable_auto_favorite=True,
+        persist_arena_watermark=True,
+        arena_watermark_path=str(wm_file),
+    )
+    assert Universal650State.session_kept_utilities == [108.5]
+    assert Universal650State.session_best_utility == 108.5
+
+    # First run of Session 2 below 108.5 is decomposed (no free filler slots!)
+    assert Universal650State.decide_settlement_action(_q(108.0))["action"] == "decompose"
+    # New record breaking 108.5 is kept, favorited, and persisted
+    d_break = Universal650State.decide_settlement_action(_q(114.2))
+    assert d_break["action"] == "keep" and d_break["is_new_best"] is True and d_break["should_favorite"] is True
+    assert "刷新历史最佳" in d_break["reason"]
+    Universal650State.commit_kept_settlement(_q(114.2))
+
+    # Switching K=1 -> K=3 loads both kept records [114.2, 108.5]
+    Universal650State.reset_session(
+        decoded_preset=dec_fire,
+        forbidden_names=set(),
+        enable_auto_decompose=True,
+        keep_top_k=3,
+        persist_arena_watermark=True,
+        arena_watermark_path=str(wm_file),
+    )
+    assert Universal650State.session_kept_utilities == [114.2, 108.5]
+    assert Universal650State.session_best_utility == 114.2
+
+    # 4. Per-preset isolation: different ShareCode, forbidden list, or harmony override starts fresh
+    Universal650State.reset_session(
+        decoded_preset=dec_water,
+        forbidden_names=set(),
+        enable_auto_decompose=True,
+        keep_top_k=1,
+        persist_arena_watermark=True,
+        arena_watermark_path=str(wm_file),
+    )
+    assert Universal650State.session_kept_utilities == []
+    Universal650State.commit_kept_settlement(_q(99.0))
+
+    Universal650State.reset_session(
+        decoded_preset=dec_fire,
+        forbidden_names=set(),
+        harmony_overrides={"红枫漫舞": "boost"},
+        enable_auto_decompose=True,
+        keep_top_k=1,
+        persist_arena_watermark=True,
+        arena_watermark_path=str(wm_file),
+    )
+    assert Universal650State.session_kept_utilities == []
+
+    # 5. persist=False resets Top-K culling per session, while auto-favorite ALWAYS compares against historical #1!
+    Universal650State.reset_session(
+        decoded_preset=dec_fire,
+        forbidden_names=set(),
+        enable_auto_decompose=True,
+        keep_top_k=3,
+        enable_auto_favorite=True,
+        enable_auto_unlock_ordinary=True,
+        persist_arena_watermark=False,
+        arena_watermark_path=str(wm_file),
+    )
+    assert Universal650State.session_kept_utilities == []
+    assert Universal650State.session_best_utility == 114.2
+
+    # Run 1 below historical #1 (110.0 < 114.2): kept by fresh session Top-3, NOT favorited, unlocked, disk unchanged
+    d_sub = Universal650State.decide_settlement_action(_q(110.0))
+    assert d_sub["action"] == "keep"
+    assert d_sub["is_new_best"] is False
+    assert d_sub["should_favorite"] is False
+    assert d_sub["should_unlock"] is True
+    assert "未破历史#1" in d_sub["reason"]
+    Universal650State.commit_kept_settlement(_q(110.0))
+
+    fire_key = Universal650State.build_arena_preset_key(fire_code, set(), {})
+    water_key = Universal650State.build_arena_preset_key(water_code, set(), {})
+    loaded_fire = Universal650State.load_arena_watermark_entry(wm_file, fire_key)
+    assert loaded_fire is not None
+    assert loaded_fire["best_utility"] == 114.2
+    assert loaded_fire["kept_utilities"] == [114.2, 108.5]  # persist=False did NOT alter persisted Top-K list!
+
+    # Run 2 beating historical #1 (119.5 > 114.2): favorited, stays locked, updates persisted historical #1!
+    d_new = Universal650State.decide_settlement_action(_q(119.5))
+    assert d_new["action"] == "keep"
+    assert d_new["is_new_best"] is True
+    assert d_new["should_favorite"] is True
+    assert d_new["should_unlock"] is False
+    assert "刷新历史最佳" in d_new["reason"]
+    Universal650State.commit_kept_settlement(_q(119.5))
+    loaded_fire2 = Universal650State.load_arena_watermark_entry(wm_file, fire_key)
+    assert loaded_fire2 is not None
+    assert loaded_fire2["best_utility"] == 119.5
+    assert loaded_fire2["kept_utilities"] == [114.2, 108.5]
+
+    # Switching back to persist=True with K=1 enforces the updated historical #1 (119.5) immediately
+    Universal650State.reset_session(
+        decoded_preset=dec_fire,
+        forbidden_names=set(),
+        enable_auto_decompose=True,
+        keep_top_k=1,
+        persist_arena_watermark=True,
+        arena_watermark_path=str(wm_file),
+    )
+    assert Universal650State.session_kept_utilities == [119.5]
+    assert Universal650State.session_best_utility == 119.5
+    assert Universal650State.decide_settlement_action(_q(118.0))["action"] == "decompose"
+
+    # 6. Clear fire preset only -> water preset stays intact
+    assert Universal650State.clear_arena_watermark_entry(wm_file, fire_key) is True
+    assert Universal650State.load_arena_watermark_entry(wm_file, fire_key) is None
+    loaded_water = Universal650State.load_arena_watermark_entry(wm_file, water_key)
+    assert loaded_water is not None and loaded_water["best_utility"] == 99.0
+
+    # 7. Incompatible utility_version is ignored safely
+    raw_store = json.loads(wm_file.read_text(encoding="utf-8"))
+    raw_store["presets"][water_key]["utility_version"] = 999
+    wm_file.write_text(json.dumps(raw_store), encoding="utf-8")
+    assert Universal650State.load_arena_watermark_entry(wm_file, water_key) is None
+
+
+
 
 
 

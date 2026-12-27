@@ -345,6 +345,8 @@ class RunConfig:
     keep_top_k: int = 5
     enable_auto_favorite: bool = False
     enable_auto_unlock_ordinary: bool = False
+    persist_arena_watermark: bool = False
+    arena_watermark_path: str = "user_data/arena_watermarks.json"
     record_log_path: str = "logs/auto_tower_ex/爬塔纪录日志.txt"
     min_potential_count: int = 0
     min_record_level: int = 0
@@ -389,9 +391,11 @@ def build_pipeline_override(config: RunConfig, project_root: Path | None = None)
         "target_party": int(config.party_index),
         "enable_telemetry_upload": bool(config.enable_telemetry),
         "enable_auto_decompose": bool(config.enable_auto_decompose),
-        "keep_top_k": max(2, min(15, int(config.keep_top_k))),
+        "keep_top_k": max(1, min(15, int(config.keep_top_k))),
         "enable_auto_favorite": bool(config.enable_auto_favorite),
         "enable_auto_unlock_ordinary": bool(config.enable_auto_unlock_ordinary),
+        "persist_arena_watermark": bool(config.persist_arena_watermark),
+        "arena_watermark_path": str(config.arena_watermark_path or "user_data/arena_watermarks.json"),
         "record_log_path": str(config.record_log_path or "logs/auto_tower_ex/爬塔纪录日志.txt"),
     }
     if config.telemetry_endpoint is not None:

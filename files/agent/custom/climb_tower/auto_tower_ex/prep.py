@@ -101,11 +101,13 @@ class Universal650PreparationAction(CustomAction):
         log_path = str(attach.get("record_log_path", U650_DEFAULT_LOG_PATH) or U650_DEFAULT_LOG_PATH)
         enable_auto_decompose = bool(attach.get("enable_auto_decompose", False))
         try:
-            keep_top_k = max(2, min(15, int(attach.get("keep_top_k", 5))))
+            keep_top_k = max(1, min(15, int(attach.get("keep_top_k", 5))))
         except (TypeError, ValueError):
             keep_top_k = 5
         enable_auto_favorite = bool(attach.get("enable_auto_favorite", False))
         enable_auto_unlock_ordinary = bool(attach.get("enable_auto_unlock_ordinary", False))
+        persist_arena_watermark = bool(attach.get("persist_arena_watermark", False))
+        arena_watermark_path = str(attach.get("arena_watermark_path", "") or "").strip()
 
         Universal650State.reset_session(
             decoded_preset=decoded,
@@ -140,6 +142,8 @@ class Universal650PreparationAction(CustomAction):
             keep_top_k=keep_top_k,
             enable_auto_favorite=enable_auto_favorite,
             enable_auto_unlock_ordinary=enable_auto_unlock_ordinary,
+            persist_arena_watermark=persist_arena_watermark,
+            arena_watermark_path=arena_watermark_path,
         )
 
         Universal650State.generated_priority_list = list(priority_list)

@@ -80,6 +80,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "keep_top_k": 5,
     "enable_auto_favorite": False,
     "enable_auto_unlock_ordinary": False,
+    "persist_arena_watermark": False,
     "enable_telemetry": False,
     "auto_check_update": True,
     "auto_install_update": False,
@@ -206,9 +207,10 @@ class SettingsStore:
             top_k = int(data.get("keep_top_k", 5))
         except (TypeError, ValueError):
             top_k = 5
-        data["keep_top_k"] = max(2, min(15, top_k))
+        data["keep_top_k"] = max(1, min(15, top_k))
         data["enable_auto_favorite"] = bool(data.get("enable_auto_favorite", False))
         data["enable_auto_unlock_ordinary"] = bool(data.get("enable_auto_unlock_ordinary", False))
+        data["persist_arena_watermark"] = bool(data.get("persist_arena_watermark", False))
         data["enable_telemetry"] = bool(data.get("enable_telemetry", False))
         data["auto_check_update"] = bool(data.get("auto_check_update", True))
         data["auto_install_update"] = bool(data.get("auto_install_update", False))
@@ -348,6 +350,18 @@ class SettingsStore:
     @enable_auto_unlock_ordinary.setter
     def enable_auto_unlock_ordinary(self, value: bool) -> None:
         self.set("enable_auto_unlock_ordinary", bool(value))
+
+    @property
+    def persist_arena_watermark(self) -> bool:
+        return bool(self._data.get("persist_arena_watermark", False))
+
+    @persist_arena_watermark.setter
+    def persist_arena_watermark(self, value: bool) -> None:
+        self.set("persist_arena_watermark", bool(value))
+
+    @property
+    def arena_watermark_path(self) -> Path:
+        return self.user_data_dir / "arena_watermarks.json"
 
     @property
     def auto_check_update(self) -> bool:
@@ -537,4 +551,6 @@ class SettingsStore:
             keep_top_k=int(self._data.get("keep_top_k", 5)),
             enable_auto_favorite=bool(self._data.get("enable_auto_favorite", False)),
             enable_auto_unlock_ordinary=bool(self._data.get("enable_auto_unlock_ordinary", False)),
+            persist_arena_watermark=bool(self._data.get("persist_arena_watermark", False)),
+            arena_watermark_path=str(self.arena_watermark_path),
         )

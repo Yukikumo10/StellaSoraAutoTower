@@ -1473,21 +1473,32 @@ def test_launch_page_74b_share_code_with_note_targets_renders_lv1_must_and_t0_ch
 def test_launch_page_settlement_toggles_default_off_and_persistence(
     qapp: QApplication, tmp_path: Path
 ) -> None:
-    """All 3 settlement toggles default OFF, keep_top_k defaults to 5, and changes persist to RunConfig."""
+    """All settlement toggles default OFF, keep_top_k supports 1..15, and cross-session watermark UI resets cleanly."""
     from gui.pages.launch_page import LaunchPage
     from gui.pages.live_page import LivePage
     from runtime.state_bridge import StateBridge
+    from sim.adapter import bootstrap_auto_tower_ex
+    from sim.data_loader import BENCHMARK_PRESETS
+
+    bootstrap_auto_tower_ex()
+    from custom.climb_tower.auto_tower_ex.preset import decode_share_code
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
 
     store = SettingsStore(project_root=tmp_path)
     assert store.enable_auto_decompose is False
     assert store.keep_top_k == 5
     assert store.enable_auto_favorite is False
     assert store.enable_auto_unlock_ordinary is False
+    assert store.persist_arena_watermark is False
 
     lp = LaunchPage(settings_store=store, tokens=LIGHT_TOKENS)
     try:
         assert lp._sw_auto_decompose.isChecked() is False
         assert lp._keep_top_k_spin.value() == 5
+        assert lp._keep_top_k_spin.minimum() == 1
+        assert lp._sw_persist_arena.isChecked() is False
+        assert lp._reset_arena_btn.isVisible() is False
+        assert lp._arena_status_lbl.isVisible() is False
         assert lp._sw_auto_favorite.isChecked() is False
         assert lp._sw_auto_unlock.isChecked() is False
 
@@ -1496,30 +1507,85 @@ def test_launch_page_settlement_toggles_default_off_and_persistence(
         assert cfg0.keep_top_k == 5
         assert cfg0.enable_auto_favorite is False
         assert cfg0.enable_auto_unlock_ordinary is False
+        assert cfg0.persist_arena_watermark is False
 
+        fire_code = str(BENCHMARK_PRESETS["balanced_444"]["code"])
+        water_code = str(BENCHMARK_PRESETS["water_553"]["code"])
+        lp._code_edit.setText(fire_code)
         lp._sw_auto_decompose.setChecked(True)
-        lp._keep_top_k_spin.setValue(3)
+        lp._keep_top_k_spin.setValue(1)
+        lp._sw_persist_arena.setChecked(True)
         lp._sw_auto_favorite.setChecked(True)
         lp._sw_auto_unlock.setChecked(True)
         qapp.processEvents()
 
         cfg1 = lp.build_run_config(resume=False)
         assert cfg1.enable_auto_decompose is True
-        assert cfg1.keep_top_k == 3
+        assert cfg1.keep_top_k == 1
+        assert cfg1.persist_arena_watermark is True
+        assert cfg1.arena_watermark_path == str(store.arena_watermark_path)
         assert cfg1.enable_auto_favorite is True
         assert cfg1.enable_auto_unlock_ordinary is True
+        assert lp._reset_arena_btn.isHidden() is False
+        assert lp._reset_arena_btn.isEnabled() is False
+        assert "暂无历史水线" in lp._arena_status_lbl.text()
+
+        # Seed persisted watermarks for both fire & water presets, then verify UI status & per-preset reset
+        for code_i, u_val in ((fire_code, 114.6), (water_code, 102.4)):
+            Universal650State.reset_session(
+                decoded_preset=decode_share_code(code_i, lang="cn"),
+                forbidden_names=set(),
+                keep_top_k=3,
+                persist_arena_watermark=True,
+                arena_watermark_path=str(store.arena_watermark_path),
+            )
+            Universal650State.commit_kept_settlement(
+                {"reliable_for_cull": True, "missing_pinks": 0, "post_edit_utility": u_val}
+            )
+
+        lp.refresh_arena_watermark_status()
+        assert lp._reset_arena_btn.isEnabled() is True
+        assert "114.6" in lp._arena_status_lbl.text()
+
+        # Even with persist_arena_watermark OFF, auto-favorite ON still shows historical best & reset button!
+        lp._sw_persist_arena.setChecked(False)
+        qapp.processEvents()
+        assert lp._reset_arena_btn.isHidden() is False
+        assert lp._reset_arena_btn.isEnabled() is True
+        assert lp._arena_status_lbl.text() == "历史最佳 114.6"
+
+        lp._sw_persist_arena.setChecked(True)
+        qapp.processEvents()
+
+        # While running, reset button is disabled
+        lp.set_running_state(True)
+        assert lp._reset_arena_btn.isEnabled() is False
+        lp.set_running_state(False)
+        assert lp._reset_arena_btn.isEnabled() is True
+
+        # Clicking reset clears ONLY fire preset, leaving water preset intact
+        lp._reset_arena_btn.click()
+        qapp.processEvents()
+        assert "暂无历史水线" in lp._arena_status_lbl.text()
+        assert lp._reset_arena_btn.isEnabled() is False
+
+        lp._code_edit.setText(water_code)
+        qapp.processEvents()
+        assert "102.4" in lp._arena_status_lbl.text()
+        assert lp._reset_arena_btn.isEnabled() is True
     finally:
         lp.close()
 
     reloaded = SettingsStore(project_root=tmp_path)
     assert reloaded.enable_auto_decompose is True
-    assert reloaded.keep_top_k == 3
+    assert reloaded.keep_top_k == 1
+    assert reloaded.persist_arena_watermark is True
     assert reloaded.enable_auto_favorite is True
     assert reloaded.enable_auto_unlock_ordinary is True
     reloaded.set("keep_top_k", 99)
     assert reloaded.keep_top_k == 15
     reloaded.set("keep_top_k", 0)
-    assert reloaded.keep_top_k == 2
+    assert reloaded.keep_top_k == 1
 
     live = LivePage(state_bridge=StateBridge(), tokens=DARK_TOKENS)
     try:
@@ -1634,6 +1700,7 @@ def test_launch_page_expanded_drawer_never_squashes_at_default_or_min_window(
         )
         win.show()
         lp._drawer_toggle_btn.setChecked(True)
+        lp._sw_persist_arena.setChecked(True)
         qapp.processEvents()
 
         for theme in ("light", "dark"):
@@ -1666,9 +1733,24 @@ def test_launch_page_expanded_drawer_never_squashes_at_default_or_min_window(
                 r3_top = min(
                     lp._sw_auto_decompose.geometry().top(),
                     lp._keep_top_k_spin.geometry().top(),
+                    lp._sw_auto_favorite.geometry().top(),
+                    lp._sw_auto_unlock.geometry().top(),
+                )
+                r3_bottom = max(
+                    lp._sw_auto_decompose.geometry().bottom(),
+                    lp._keep_top_k_spin.geometry().bottom(),
+                    lp._sw_auto_favorite.geometry().bottom(),
+                    lp._sw_auto_unlock.geometry().bottom(),
+                )
+                r4_top = min(
+                    lp._sw_persist_arena.geometry().top(),
+                    lp._reset_arena_btn.geometry().top(),
                 )
                 assert r2_top > r1_bottom, f"Row 1/2 overlap at {size} ({theme}): {r1_bottom} vs {r2_top}"
                 assert r3_top > r2_bottom, f"Row 2/3 overlap at {size} ({theme}): {r2_bottom} vs {r3_top}"
+                assert r4_top > r3_bottom, f"Row 3/4 overlap at {size} ({theme}): {r3_bottom} vs {r4_top}"
+                assert lp._arena_status_lbl.geometry().right() <= lp._drawer.width()
+                assert lp._reset_arena_btn.geometry().right() < lp._arena_status_lbl.geometry().left()
 
                 assert lp._trekker_cards[0].height() >= 140
                 assert lp._notes_card.height() >= 170

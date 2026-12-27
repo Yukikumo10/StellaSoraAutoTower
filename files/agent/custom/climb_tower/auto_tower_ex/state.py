@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import os
 import threading
 import time
@@ -47,6 +49,9 @@ U650_SCRIPT_VERSION = "1.1.0"
 U650_TELEMETRY_ENDPOINT = "https://logs.yukikumo.top"
 U650_DEFAULT_LOG_PATH = "logs/auto_tower_ex/爬塔纪录日志.txt"
 U650_SHOP_ABORT_NODE = "通用650_商店早退触发"
+ARENA_WATERMARK_SCHEMA_VERSION = 1
+ARENA_UTILITY_VERSION = 1
+ARENA_WATERMARK_MAX_SLOTS = 15
 # 秘纹组合（点「开始战斗」前）界面 1280×720 下 3 张主位秘纹白色名称条精确 ROI
 SETUP_MAIN_DISC_ROIS: tuple[list[int], ...] = (
     [28, 498, 290, 44],
@@ -203,6 +208,9 @@ class Universal650State:
     keep_top_k: int = 5
     enable_auto_favorite: bool = False
     enable_auto_unlock_ordinary: bool = False
+    persist_arena_watermark: bool = False
+    arena_watermark_path: str = ""
+    arena_preset_key: str = ""
     session_kept_utilities: list[float] = []
     session_best_utility: float | None = None
     enable_harmony_floor: bool = False
@@ -249,6 +257,8 @@ class Universal650State:
         keep_top_k: int = 5,
         enable_auto_favorite: bool = False,
         enable_auto_unlock_ordinary: bool = False,
+        persist_arena_watermark: bool = False,
+        arena_watermark_path: str = "",
     ) -> None:
         from .discs import _build_harmonies_spec_from_disc_ids, parse_harmony_overrides
         from .progress import _compute_base_note_tier, _compute_hypercarry_mode
@@ -350,11 +360,41 @@ class Universal650State:
             k_val = int(keep_top_k)
         except (TypeError, ValueError):
             k_val = 5
-        cls.keep_top_k = max(2, min(15, k_val))
+        cls.keep_top_k = max(1, min(ARENA_WATERMARK_MAX_SLOTS, k_val))
         cls.enable_auto_favorite = bool(enable_auto_favorite)
         cls.enable_auto_unlock_ordinary = bool(enable_auto_unlock_ordinary)
+        cls.persist_arena_watermark = bool(persist_arena_watermark)
+        cls.arena_watermark_path = str(arena_watermark_path or "").strip()
+        cls.arena_preset_key = cls.build_arena_preset_key(
+            cls.share_code,
+            cls.forbidden_names,
+            cls.harmony_overrides,
+        )
         cls.session_kept_utilities = []
         cls.session_best_utility = None
+        has_wm_store = bool(cls.arena_preset_key) and (
+            cls.persist_arena_watermark or bool(cls.arena_watermark_path)
+        )
+        if has_wm_store:
+            wm_path = cls.resolve_arena_watermark_path()
+            entry = cls.load_arena_watermark_entry(wm_path, cls.arena_preset_key)
+            if entry:
+                cls.session_best_utility = entry["best_utility"]
+                if cls.persist_arena_watermark:
+                    kept = list(entry["kept_utilities"])
+                    if entry["best_utility"] is not None and (
+                        not kept or entry["best_utility"] > kept[0] + 1e-6
+                    ):
+                        kept = [entry["best_utility"], *kept][:ARENA_WATERMARK_MAX_SLOTS]
+                    cls.session_kept_utilities = kept[: cls.keep_top_k]
+                    logger.info(
+                        f"[通用650] 已载入当前预设历史水线({len(cls.session_kept_utilities)}/{cls.keep_top_k}档, "
+                        f"历史#1={cls.session_best_utility:.2f}) <- {wm_path}"
+                    )
+                elif cls.session_best_utility is not None:
+                    logger.info(
+                        f"[通用650] 已载入当前预设历史最佳(#1={cls.session_best_utility:.2f}) <- {wm_path}"
+                    )
         cls.completed_runs = 0
         cls.aborted_runs = 0
         cls.decomposed_runs = 0
@@ -371,8 +411,180 @@ class Universal650State:
         cls.reset_run()
 
     @classmethod
+    def build_arena_preset_key(
+        cls,
+        share_code: str,
+        forbidden_names: Any = None,
+        harmony_overrides: Any = None,
+    ) -> str:
+        """Compute deterministic per-preset key (ShareCode + forbidden + normalized concerto overrides)."""
+        code = str(share_code or "").strip()
+        if not code:
+            return ""
+        from .discs import normalize_harmony_key, parse_harmony_overrides
+        from .preset import parse_forbidden_list
+
+        if isinstance(forbidden_names, str):
+            forb_sorted = sorted(parse_forbidden_list(forbidden_names))
+        elif forbidden_names:
+            forb_sorted = sorted({str(x).strip() for x in forbidden_names if str(x).strip()})
+        else:
+            forb_sorted = []
+
+        parsed_ov = parse_harmony_overrides(harmony_overrides)
+        ov_pairs = sorted(
+            (normalize_harmony_key(k), v)
+            for k, v in parsed_ov.items()
+            if normalize_harmony_key(k)
+        )
+        canonical = json.dumps(
+            {"code": code, "forbidden": forb_sorted, "overrides": ov_pairs},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
+
+    @classmethod
+    def resolve_arena_watermark_path(
+        cls,
+        custom_path: str | Path | None = None,
+        *,
+        log_file_path: str | None = None,
+    ) -> Path:
+        raw = str(custom_path if custom_path is not None else cls.arena_watermark_path or "").strip()
+        if raw:
+            return Path(raw)
+        base = Path(log_file_path or cls.log_file_path or U650_DEFAULT_LOG_PATH)
+        return base.with_name("u650_arena_watermarks.json")
+
+    @classmethod
+    def _read_arena_watermark_store(cls, path: Path) -> dict[str, Any]:
+        empty: dict[str, Any] = {
+            "schema_version": ARENA_WATERMARK_SCHEMA_VERSION,
+            "presets": {},
+        }
+        if not path.is_file():
+            return empty
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return empty
+        if (
+            not isinstance(raw, dict)
+            or raw.get("schema_version") != ARENA_WATERMARK_SCHEMA_VERSION
+            or not isinstance(raw.get("presets"), dict)
+        ):
+            return empty
+        return {
+            "schema_version": ARENA_WATERMARK_SCHEMA_VERSION,
+            "presets": dict(raw["presets"]),
+        }
+
+    @classmethod
+    def _write_arena_watermark_store(cls, path: Path, payload: dict[str, Any]) -> bool:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = path.with_suffix(".json.tmp")
+            tmp_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, path)
+            return True
+        except Exception as exc:
+            logger.debug(f"[自动毕业爬塔] 写入跨轮水线失败(不影响运行): {exc}")
+            return False
+
+    @classmethod
+    def load_arena_watermark_entry(cls, path: str | Path, preset_key: str) -> dict[str, Any] | None:
+        key = str(preset_key or "").strip()
+        if not key:
+            return None
+        store = cls._read_arena_watermark_store(Path(path))
+        raw_entry = store["presets"].get(key)
+        if not isinstance(raw_entry, dict):
+            return None
+        if raw_entry.get("utility_version") != ARENA_UTILITY_VERSION:
+            return None
+        raw_kept = raw_entry.get("kept_utilities")
+        kept: list[float] = []
+        if isinstance(raw_kept, list):
+            for val in raw_kept:
+                try:
+                    fv = float(val)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(fv):
+                    kept.append(fv)
+        kept.sort(reverse=True)
+        kept = kept[:ARENA_WATERMARK_MAX_SLOTS]
+
+        best_val: float | None = None
+        raw_best = raw_entry.get("best_utility")
+        if raw_best is not None:
+            try:
+                fb = float(raw_best)
+                if math.isfinite(fb):
+                    best_val = fb
+            except (TypeError, ValueError):
+                best_val = None
+        if kept and (best_val is None or kept[0] > best_val):
+            best_val = kept[0]
+        if not kept and best_val is None:
+            return None
+        return {
+            "kept_utilities": kept,
+            "best_utility": best_val,
+            "team": str(raw_entry.get("team") or ""),
+            "element": str(raw_entry.get("element") or ""),
+            "updated_at": str(raw_entry.get("updated_at") or ""),
+        }
+
+    @classmethod
+    def clear_arena_watermark_entry(cls, path: str | Path, preset_key: str) -> bool:
+        key = str(preset_key or "").strip()
+        if not key:
+            return False
+        wm_path = Path(path)
+        store = cls._read_arena_watermark_store(wm_path)
+        if key not in store["presets"]:
+            return False
+        store["presets"].pop(key, None)
+        return cls._write_arena_watermark_store(wm_path, store)
+
+    @classmethod
+    def _persist_kept_utility(cls, u: float, *, persist_top_k: bool) -> bool:
+        has_wm_store = bool(cls.arena_preset_key) and (
+            cls.persist_arena_watermark or bool(cls.arena_watermark_path)
+        )
+        if not has_wm_store or not math.isfinite(u):
+            return False
+        wm_path = cls.resolve_arena_watermark_path()
+        store = cls._read_arena_watermark_store(wm_path)
+        existing = cls.load_arena_watermark_entry(wm_path, cls.arena_preset_key)
+        prev_kept = list(existing["kept_utilities"]) if existing else []
+        prev_best = existing["best_utility"] if existing else None
+        if persist_top_k:
+            merged = sorted((*prev_kept, float(u)), reverse=True)[:ARENA_WATERMARK_MAX_SLOTS]
+            new_best = float(u) if (prev_best is None or float(u) > prev_best) else float(prev_best)
+        else:
+            if prev_best is not None and float(u) <= prev_best + 1e-6:
+                return False
+            merged = prev_kept
+            new_best = float(u)
+        store["presets"][cls.arena_preset_key] = {
+            "utility_version": ARENA_UTILITY_VERSION,
+            "kept_utilities": [round(x, 6) for x in merged],
+            "best_utility": round(new_best, 6),
+            "team": "+".join(cls.trekker_order),
+            "element": cls.element,
+            "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        return cls._write_arena_watermark_store(wm_path, store)
+
+    @classmethod
     def decide_settlement_action(cls, quality: dict[str, Any]) -> dict[str, Any]:
-        """Evaluate post-F20 record disposition against the session Top-K sliding arena.
+        """Evaluate post-F20 record disposition against Top-K arena and historical #1 watermark.
 
         Does not mutate ``session_kept_utilities`` / ``session_best_utility`` directly;
         call :meth:`commit_kept_settlement` once the record is confirmed kept on-screen.
@@ -380,9 +592,14 @@ class Universal650State:
         reliable = bool(quality.get("reliable_for_cull", False))
         missing_pinks = int(quality.get("missing_pinks", 0) or 0)
         u = float(quality.get("post_edit_utility", 0.0) or 0.0)
-        k_cap = max(2, min(15, int(cls.keep_top_k or 5)))
+        k_cap = max(1, min(ARENA_WATERMARK_MAX_SLOTS, int(cls.keep_top_k or 5)))
         n_kept = len(cls.session_kept_utilities)
         kth_floor = cls.session_kept_utilities[k_cap - 1] if n_kept >= k_cap else None
+        has_history_best = bool(cls.arena_preset_key) and (
+            cls.persist_arena_watermark or bool(cls.arena_watermark_path)
+        )
+        cull_scope = "历史" if cls.persist_arena_watermark else "本轮"
+        best_scope = "历史" if has_history_best else "本轮"
 
         if not reliable or missing_pinks > 0:
             reason = (
@@ -413,20 +630,23 @@ class Universal650State:
                 "is_new_best": False,
                 "qualifies_top_k": False,
                 "kth_floor": kth_floor,
-                "reason": f"未进本轮前{k_cap}水线({u:.2f} <= #{k_cap} {floor_txt})",
+                "reason": f"未进{cull_scope}前{k_cap}水线({u:.2f} <= #{k_cap} {floor_txt})",
             }
 
         if is_new_best and prev_best is None:
-            reason = "本轮首张基准档(#1)"
+            reason = f"{best_scope}首张基准档(#1)"
         elif is_new_best:
-            reason = f"刷新本轮最佳(#1, {u:.2f} > 原{prev_best:.2f})"
+            reason = f"刷新{best_scope}最佳(#1, {u:.2f} > 原{prev_best:.2f})"
         elif n_kept < k_cap:
-            reason = f"本轮前{k_cap}保底留存(第{n_kept + 1}/{k_cap}张)"
+            if best_scope == "历史" and cull_scope == "本轮" and prev_best is not None:
+                reason = f"本轮前{k_cap}保底留存(第{n_kept + 1}/{k_cap}张，未破历史#1 {prev_best:.2f})"
+            else:
+                reason = f"{cull_scope}前{k_cap}保底留存(第{n_kept + 1}/{k_cap}张)"
         elif qualifies_top_k and kth_floor is not None:
-            reason = f"晋级本轮前{k_cap}({u:.2f} > 原#{k_cap} {kth_floor:.2f})"
+            reason = f"晋级{cull_scope}前{k_cap}({u:.2f} > 原#{k_cap} {kth_floor:.2f})"
         else:
             floor_txt = f"{kth_floor:.2f}" if kth_floor is not None else "--"
-            reason = f"低于本轮前{k_cap}水线({u:.2f} <= #{k_cap} {floor_txt}，未开启自动销毁)"
+            reason = f"低于{cull_scope}前{k_cap}水线({u:.2f} <= #{k_cap} {floor_txt}，未开启自动销毁)"
 
         return {
             "action": "keep",
@@ -440,17 +660,21 @@ class Universal650State:
 
     @classmethod
     def commit_kept_settlement(cls, quality: dict[str, Any]) -> None:
-        """Update session Top-K watermark after a reliable full-pink record is kept."""
+        """Update Top-K arena and persist historical #1 (plus Top-K when enabled) after a reliable record is kept."""
         if not bool(quality.get("reliable_for_cull", False)):
             return
         if int(quality.get("missing_pinks", 0) or 0) > 0:
             return
         u = float(quality.get("post_edit_utility", 0.0) or 0.0)
-        k_cap = max(2, min(15, int(cls.keep_top_k or 5)))
+        if not math.isfinite(u):
+            return
+        k_cap = max(1, min(ARENA_WATERMARK_MAX_SLOTS, int(cls.keep_top_k or 5)))
         merged = sorted((*cls.session_kept_utilities, u), reverse=True)
         cls.session_kept_utilities = merged[:k_cap]
         if cls.session_best_utility is None or u > cls.session_best_utility:
             cls.session_best_utility = u
+        if cls.persist_arena_watermark or cls.arena_watermark_path:
+            cls._persist_kept_utility(u, persist_top_k=cls.persist_arena_watermark)
 
     @classmethod
     def experiment_settings_text(cls) -> str:

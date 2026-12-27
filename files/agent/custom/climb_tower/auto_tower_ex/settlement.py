@@ -444,7 +444,12 @@ class Universal650RecordLogAction(CustomAction):
             threshold=0.52,
         )
         target_box = list(pref_hits[0].box) if pref_hits else [250, 637, 76, 32]
-        logger.info(f"[通用650] 本局刷新本轮最佳纪录(#1)，自动点亮结算页「偏好」 {target_box}")
+        scope = (
+            "历史"
+            if (Universal650State.persist_arena_watermark or Universal650State.arena_watermark_path)
+            else "本轮"
+        )
+        logger.info(f"[通用650] 本局刷新{scope}最佳纪录(#1)，自动点亮结算页「偏好」 {target_box}")
         click_box_center(context, target_box)
         time.sleep(0.28)
         return True

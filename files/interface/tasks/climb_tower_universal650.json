@@ -50,6 +50,8 @@
                         "f12_max_junk_cards": 1,
                         "target_party": 0,
                         "enable_telemetry_upload": false,
+                        "persist_arena_watermark": false,
+                        "arena_watermark_path": "user_data/arena_watermarks.json",
                         "record_log_path": "logs/auto_tower_ex/爬塔纪录日志.txt"
                     }
                 },

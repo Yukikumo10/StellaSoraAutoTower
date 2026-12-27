@@ -1094,10 +1094,11 @@ class LaunchPage(QWidget):
 
         settle_lbl = QLabel("结算留档", self._drawer)
         settle_lbl.setObjectName("SmallMutedLabel")
+        settle_lbl.setFixedWidth(52)
         dr_row3.addWidget(settle_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
         decomp_tip = (
-            "默认关闭。开启后：本轮前 K 把通关 100% 保底全留；\n"
+            "默认关闭。开启后：前 K 把通关 100% 保底全留；\n"
             "第 K+1 把起若改档后综合战力低于当前第 K 名，则在结算页自动解锁并销毁，防止 100 张上限爆仓。\n"
             "内置防误删安全阀：但凡潜能追踪（含粉核完整性）或结算 OCR 有一项存疑，一律保守留存绝不销毁。"
         )
@@ -1117,12 +1118,15 @@ class LaunchPage(QWidget):
         topk_wrap.setSpacing(5)
         lbl_topk = QLabel("保底前", self._drawer)
         lbl_topk.setObjectName("SmallMutedLabel")
-        lbl_topk.setToolTip("本轮滑动擂台名额（2～15）：前 K 把保底全留，后续仅淘汰进不了当前前 K 名的纪录")
+        lbl_topk.setToolTip(
+            "滑动擂台名额（1～15）：前 K 把保底全留，后续仅淘汰进不了当前前 K 名的纪录；\n"
+            "设为 1 名并开启「跨轮继承水线 + 自动销毁淘汰档 + 破纪录自动点偏好」即为单神档大逃杀。"
+        )
         topk_wrap.addWidget(lbl_topk, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._keep_top_k_spin = QSpinBox(self._drawer)
         self._keep_top_k_spin.setObjectName("CompactSpinBox")
-        self._keep_top_k_spin.setRange(2, 15)
+        self._keep_top_k_spin.setRange(1, 15)
         self._keep_top_k_spin.setValue(5)
         self._keep_top_k_spin.setSuffix(" 名")
         self._keep_top_k_spin.setFixedSize(68, 24)
@@ -1134,8 +1138,8 @@ class LaunchPage(QWidget):
         dr_row3.addSpacing(6)
 
         fav_tip = (
-            "默认关闭。开启后：每当新通关纪录刷新本轮改档后战力第 1 名时，\n"
-            "在结算页自动点亮左下角「偏好」，回游戏仓库按偏好筛选置顶的那张即为本轮最强档。"
+            "默认关闭。开启后：固定对比当前预设的历史最佳水位，\n"
+            "仅当新通关纪录打破该预设的历史第 1 名时自动点亮左下角「偏好」（按预设独立记录，可用下方「重置水线」清空）。"
         )
         self._sw_auto_favorite = _create_toggle_switch(False, self._drawer)
         self._connect_toggle(self._sw_auto_favorite, self._on_auto_favorite_toggled)
@@ -1149,7 +1153,7 @@ class LaunchPage(QWidget):
         dr_row3.addSpacing(6)
 
         unlock_tip = (
-            "默认关闭。开启后：留存但未刷新本轮第 1 名的普通候选档，\n"
+            "默认关闭。开启后：留存但未刷新当前预设历史第 1 名的普通候选档，\n"
             "在结算保存前自动单次解除 5800+ 系统锁，方便后续在游戏仓库内一键勾选批量分解。"
         )
         self._sw_auto_unlock = _create_toggle_switch(False, self._drawer)
@@ -1163,6 +1167,42 @@ class LaunchPage(QWidget):
 
         dr_row3.addStretch(1)
         dr_lay.addLayout(dr_row3)
+
+        dr_row4 = QHBoxLayout()
+        dr_row4.setSpacing(8)
+        dr_row4.addSpacing(60)
+
+        persist_tip = (
+            "默认关闭（淘汰名额按每次启动本轮独立计算；破纪录点偏好始终对比当前预设历史最佳）。\n"
+            "开启后：淘汰用的前 K 水线也按当前预设（预设码 + 禁用潜能 + 协奏调权）跨轮持久继承，\n"
+            "断断续续分次挂机也能接着上次前 K 淘汰弱档；切换预设或改配置会自动走独立水线。"
+        )
+        self._sw_persist_arena = _create_toggle_switch(False, self._drawer)
+        self._connect_toggle(self._sw_persist_arena, self._on_persist_arena_toggled)
+        self._sw_persist_arena.setToolTip(persist_tip)
+        lbl_persist = QLabel("跨轮继承水线", self._drawer)
+        lbl_persist.setObjectName("MutedLabel")
+        lbl_persist.setToolTip(persist_tip)
+        dr_row4.addWidget(self._sw_persist_arena, 0, Qt.AlignmentFlag.AlignVCenter)
+        dr_row4.addWidget(lbl_persist, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._reset_arena_btn = QPushButton("重置水线", self._drawer)
+        self._reset_arena_btn.setObjectName("SecondaryButton")
+        self._reset_arena_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._reset_arena_btn.setFixedHeight(24)
+        self._reset_arena_btn.setStyleSheet("padding: 1px 10px; font-size: 11px; border-radius: 7px;")
+        self._reset_arena_btn.setToolTip("仅清空当前预设保存的跨轮历史水线，不影响其他预设和纪录日志")
+        self._reset_arena_btn.clicked.connect(self._on_reset_arena_watermark_clicked)
+        self._reset_arena_btn.setVisible(False)
+        dr_row4.addWidget(self._reset_arena_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._arena_status_lbl = QLabel("", self._drawer)
+        self._arena_status_lbl.setObjectName("SmallMutedLabel")
+        self._arena_status_lbl.setVisible(False)
+        dr_row4.addWidget(self._arena_status_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        dr_row4.addStretch(1)
+        dr_lay.addLayout(dr_row4)
         ac_lay.addWidget(self._drawer)
 
         root.addWidget(action_card)
@@ -1319,6 +1359,7 @@ class LaunchPage(QWidget):
             self._set_toggle_checked(self._sw_650, bool(self._store.get("enable_650_abort", True)))
             self._set_toggle_checked(self._sw_12f, bool(self._store.get("enable_12f_abort", True)))
             self._set_toggle_checked(self._sw_auto_decompose, bool(self._store.get("enable_auto_decompose", False)))
+            self._set_toggle_checked(self._sw_persist_arena, bool(self._store.get("persist_arena_watermark", False)))
             self._set_toggle_checked(self._sw_auto_favorite, bool(self._store.get("enable_auto_favorite", False)))
             self._set_toggle_checked(self._sw_auto_unlock, bool(self._store.get("enable_auto_unlock_ordinary", False)))
         finally:
@@ -1335,6 +1376,7 @@ class LaunchPage(QWidget):
         self._rebuild_preset_bar()
         self._validate_and_render_preset(emit_signal=False)
         self.refresh_admin_badge()
+        self.refresh_arena_watermark_status()
 
     def refresh_admin_badge(self) -> None:
         """Show the clickable non-admin elevation pill only when Win32 mode is active without admin."""
@@ -1397,6 +1439,7 @@ class LaunchPage(QWidget):
         self._preset_scroll.updateGeometry()
         self._on_preset_overflow_changed(self._preset_scroll.is_overflowing())
         self._sync_quick_preset_chips(self._code_edit.text(), self._forbidden_edit.text())
+        self.refresh_arena_watermark_status()
 
     def _on_preset_overflow_changed(self, overflowing: bool) -> None:
         count = len(self._store.saved_presets)
@@ -1724,6 +1767,7 @@ class LaunchPage(QWidget):
             self._clear_team_preview()
             self._sim_foot_hint.setText("粘贴预设码后自动解析队伍与协奏目标")
             self.refresh_checkpoint_badge()
+            self.refresh_arena_watermark_status()
             return
 
         try:
@@ -1739,6 +1783,7 @@ class LaunchPage(QWidget):
             self._clear_team_preview()
             self._sim_foot_hint.setText("预设码格式有误，请重新从游戏内复制完整预设码")
             self.refresh_checkpoint_badge()
+            self.refresh_arena_watermark_status()
             return
 
         self._team = team
@@ -2019,6 +2064,7 @@ class LaunchPage(QWidget):
         overrides = self._store.harmony_overrides
         self._reset_harmony_btn.setVisible(bool(overrides))
         self._sync_quick_preset_chips(self._code_edit.text(), self._forbidden_edit.text())
+        self.refresh_arena_watermark_status()
 
         if self._team is None:
             return
@@ -2438,6 +2484,7 @@ class LaunchPage(QWidget):
             self._start_btn.setEnabled(has_team)
             self._resume_btn.setEnabled(has_team)
             self.refresh_checkpoint_badge()
+        self.refresh_arena_watermark_status()
 
     def current_team_spec(self) -> SimTeamSpec | None:
         return self._team
@@ -2482,12 +2529,105 @@ class LaunchPage(QWidget):
 
     def _on_keep_top_k_changed(self, val: int) -> None:
         self._store.set("keep_top_k", int(val), auto_save=True)
+        self.refresh_arena_watermark_status()
+
+    def _on_persist_arena_toggled(self, checked: bool) -> None:
+        self._store.set("persist_arena_watermark", bool(checked), auto_save=True)
+        self.refresh_arena_watermark_status()
+
+    def _current_arena_preset_key(self) -> str:
+        code = self._code_edit.text().strip()
+        if not code:
+            return ""
+        from sim.adapter import bootstrap_auto_tower_ex
+
+        bootstrap_auto_tower_ex()
+        from custom.climb_tower.auto_tower_ex.state import Universal650State
+
+        return Universal650State.build_arena_preset_key(
+            code,
+            self._forbidden_edit.text().strip(),
+            self._store.harmony_overrides,
+        )
+
+    def refresh_arena_watermark_status(self) -> None:
+        """Show persisted watermark status and per-preset reset button when cross-session or historical-best features are ON."""
+        persist_on = bool(self._store.persist_arena_watermark)
+        fav_or_unlock_on = bool(self._store.enable_auto_favorite) or bool(self._store.enable_auto_unlock_ordinary)
+        show_bar = persist_on or fav_or_unlock_on
+        self._reset_arena_btn.setVisible(show_bar)
+        self._arena_status_lbl.setVisible(show_bar)
+        if not show_bar:
+            return
+
+        key = self._current_arena_preset_key()
+        if not key:
+            self._arena_status_lbl.setText("待填入预设码")
+            self._arena_status_lbl.setToolTip("填入有效预设码后可查看或重置该预设的历史水线")
+            self._reset_arena_btn.setEnabled(False)
+            return
+
+        from sim.adapter import bootstrap_auto_tower_ex
+
+        bootstrap_auto_tower_ex()
+        from custom.climb_tower.auto_tower_ex.state import Universal650State
+
+        entry = Universal650State.load_arena_watermark_entry(self._store.arena_watermark_path, key)
+        if not entry:
+            self._arena_status_lbl.setText("暂无历史水线" if persist_on else "暂无历史最佳")
+            self._arena_status_lbl.setToolTip("当前预设新通关的可靠纪录会自动更新历史最佳水位")
+            self._reset_arena_btn.setEnabled(False)
+            return
+
+        kept = list(entry["kept_utilities"])
+        best = entry["best_utility"]
+        if best is not None and (not kept or best > kept[0] + 1e-6):
+            kept = [best, *kept]
+        k_cap = max(1, min(15, int(self._keep_top_k_spin.value())))
+        cnt = min(len(kept), k_cap)
+        updated_at = entry.get("updated_at") or "未知"
+        if best is not None:
+            if persist_on:
+                if k_cap > 1 and len(kept) >= k_cap:
+                    self._arena_status_lbl.setText(
+                        f"已记 {cnt}/{k_cap} 档 · #1 {best:.1f} / #{k_cap} {kept[k_cap - 1]:.1f}"
+                    )
+                else:
+                    self._arena_status_lbl.setText(f"已记 {cnt}/{k_cap} 档 · 最佳 {best:.1f}")
+                self._arena_status_lbl.setToolTip(
+                    f"当前预设历史水线：累计记录 {len(kept)} 档，历史第 1 名 {best:.2f}\n最近更新：{updated_at}"
+                )
+            else:
+                self._arena_status_lbl.setText(f"历史最佳 {best:.1f}")
+                self._arena_status_lbl.setToolTip(
+                    f"当前预设历史第 1 名：{best:.2f}（破纪录自动点偏好将仅在超过此值时触发）\n最近更新：{updated_at}"
+                )
+        else:
+            self._arena_status_lbl.setText("暂无历史水线" if persist_on else "暂无历史最佳")
+            self._arena_status_lbl.setToolTip("")
+        self._reset_arena_btn.setEnabled(not self._is_running)
+
+    def _on_reset_arena_watermark_clicked(self) -> None:
+        if self._is_running:
+            return
+        key = self._current_arena_preset_key()
+        if not key:
+            return
+        from sim.adapter import bootstrap_auto_tower_ex
+
+        bootstrap_auto_tower_ex()
+        from custom.climb_tower.auto_tower_ex.state import Universal650State
+
+        Universal650State.clear_arena_watermark_entry(self._store.arena_watermark_path, key)
+        self.refresh_arena_watermark_status()
 
     def _on_auto_favorite_toggled(self, checked: bool) -> None:
         self._store.set("enable_auto_favorite", bool(checked), auto_save=True)
+        self.refresh_arena_watermark_status()
 
     def _on_auto_unlock_toggled(self, checked: bool) -> None:
         self._store.set("enable_auto_unlock_ordinary", bool(checked), auto_save=True)
+        self.refresh_arena_watermark_status()
 
     def _on_drawer_toggled(self, expanded: bool) -> None:
         self._drawer.setVisible(expanded)
@@ -2513,6 +2653,7 @@ class LaunchPage(QWidget):
             self._sw_650,
             self._sw_12f,
             self._sw_auto_decompose,
+            self._sw_persist_arena,
             self._sw_auto_favorite,
             self._sw_auto_unlock,
         ):
