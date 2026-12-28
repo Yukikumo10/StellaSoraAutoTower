@@ -3745,6 +3745,484 @@ def test_runtime_stall_fixes_dialogue_choice_and_explore_regex_and_decompose_coo
     assert state["confirm_clicks"] == 2
 
 
+def test_settlement_popup_stall_prevention_and_self_healing(tmp_path: Path, monkeypatch):
+    """Regression test for the BlueStacks 20F settlement potential-detail modal hang:
+    1) 星塔_点击空白处关闭_agent keeps post_delay >= 400ms in override & task JSON.
+    2) _safe_popup_dismiss_box clamps higher y=567 pre-settlement popup clicks below the potential grid (y >= 665).
+    3) u650_record_log auto-dismisses an accidental 点击空白处关闭 modal before reading level/notes/score
+       and keeps [JumpBack]星塔_点击空白处关闭_agent in next alongside 星塔_保存记录_agent.
+    """
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    setup_standalone_paths(PROJECT_ROOT)
+    from custom.climb_tower.auto_tower_ex import abort as abort_mod
+    from custom.climb_tower.auto_tower_ex import settlement as settle_mod
+    from custom.climb_tower.auto_tower_ex.preset import decode_share_code
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
+    from custom.climb_tower.climb_tower_potential.state import State
+    from sim.data_loader import BENCHMARK_PRESETS
+
+    # 1. Pipeline timing & JumpBack safety net checks
+    ov = build_pipeline_override(RunConfig(), project_root=PROJECT_ROOT)
+    assert ov["星塔_点击空白处关闭_agent"]["post_delay"] >= 400
+
+    task_json = json.loads(
+        (PROJECT_ROOT / "files" / "interface" / "tasks" / "climb_tower_universal650.json").read_text(encoding="utf-8")
+    )
+    assert task_json["task"][0]["pipeline_override"]["星塔_点击空白处关闭_agent"]["post_delay"] >= 400
+
+    base_raw = (PROJECT_ROOT / "resources" / "base" / "pipeline" / "climb_tower" / "climb_tower_agent.json").read_text(
+        encoding="utf-8"
+    )
+    base_json = json.loads(re.sub(r"(?m)^\s*//.*$", "", base_raw))
+    assert base_json["星塔_记录界面_读取数值_agent"]["next"] == [
+        "星塔_保存记录_agent",
+        "[JumpBack]星塔_点击空白处关闭_agent",
+    ]
+    assert base_json["星塔_默契提升_agent"]["post_delay"] >= 400
+
+    # 2. Safe coordinate clamping on real maa.define.Rect (which has __getitem__/__iter__ but NO __len__!)
+    from maa.define import Rect
+
+    clamped = abort_mod._safe_popup_dismiss_box(Rect(565, 567, 149, 21))
+    cx = clamped[0] + clamped[2] // 2
+    cy = clamped[1] + clamped[3] // 2
+    assert 540 <= cx <= 740
+    assert cy >= abort_mod.SAFE_POPUP_DISMISS_MIN_Y
+    # Already-safe Rect(564, 655, 150, 21) (cy=665) stays untouched
+    assert abort_mod._safe_popup_dismiss_box(Rect(564, 655, 150, 21)) == [564, 655, 150, 21]
+    assert abort_mod._safe_popup_dismiss_box(None) == [620, abort_mod.SAFE_POPUP_DISMISS_MIN_Y - 5, 40, 20]
+
+    # Universal650PopupClickAction clicks clamped safe box on real Rect instead of raw (639, 577)
+    popup_clicks: list[list[int]] = []
+    monkeypatch.setattr(abort_mod, "click_box_center", lambda _ctx, box: popup_clicks.append(list(box)))
+    Universal650State.gamble_650_triggered = False
+    Universal650State.gamble_650_resolved = False
+    assert abort_mod.Universal650PopupClickAction().run(
+        SimpleNamespace(tasker=SimpleNamespace(stopping=False)),
+        SimpleNamespace(box=Rect(565, 567, 149, 21)),
+    ) is True
+    assert len(popup_clicks) == 1
+    assert popup_clicks[0][1] + popup_clicks[0][3] // 2 >= abort_mod.SAFE_POPUP_DISMISS_MIN_Y
+
+    # 3. u650_record_log self-heals when an accidental potential-detail modal covers settlement
+    fire_code = str(BENCHMARK_PRESETS["balanced_444"]["code"])
+    dec = decode_share_code(fire_code, lang="cn")
+    log_file = tmp_path / "records_self_heal.txt"
+    State.reset()
+    Universal650State.reset_session(
+        decoded_preset=dec,
+        forbidden_names=set(),
+        log_file_path=str(log_file),
+    )
+
+    modal_img = np.full((720, 1280, 3), 1, dtype=np.uint8)
+    clean_img = np.full((720, 1280, 3), 2, dtype=np.uint8)
+    ui_state = {"modal_open": True}
+    settle_clicks: list[list[int]] = []
+
+    class _ModalSettleCtx:
+        def __init__(self) -> None:
+            self.tasker = SimpleNamespace(stopping=False)
+            self.nodes: dict[str, dict] = {
+                "星塔_循环用节点_agent": {"attach": {"loop_count": 2, "min_record_level": 0, "min_potential_count": 0}}
+            }
+
+        def get_node_data(self, name: str) -> dict:
+            return self.nodes.get(name, {})
+
+        def override_pipeline(self, data: dict) -> None:
+            for k, v in data.items():
+                self.nodes.setdefault(k, {}).update(v)
+
+        def run_recognition(self, node_name: str, img, _override=None):
+            is_clean = int(img[0, 0, 0]) == 2
+            if node_name == "星塔_保存记录_agent":
+                return SimpleNamespace(hit=is_clean, best_result=None, filtered_results=[])
+            if node_name == "星塔_点击空白处关闭_agent":
+                if not is_clean:
+                    return SimpleNamespace(
+                        hit=True,
+                        best_result=SimpleNamespace(box=Rect(565, 625, 150, 22)),
+                        filtered_results=[],
+                    )
+            return SimpleNamespace(hit=False, best_result=None, filtered_results=[])
+
+    def _fake_settle_capture(_ctx):
+        return modal_img if ui_state["modal_open"] else clean_img
+
+    def _fake_settle_click(_ctx, box):
+        b = list(box)
+        settle_clicks.append(b)
+        if b[1] + b[3] // 2 >= abort_mod.SAFE_POPUP_DISMISS_MIN_Y:
+            ui_state["modal_open"] = False
+
+    read_img_markers: list[int] = []
+    monkeypatch.setattr(settle_mod, "capture", _fake_settle_capture)
+    monkeypatch.setattr(settle_mod, "click_box_center", _fake_settle_click)
+    monkeypatch.setattr(settle_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(settle_mod, "_ocr_region", lambda *_a, **_kw: [])
+    monkeypatch.setattr(
+        settle_mod.RecordScanAction,
+        "_read_record_level",
+        staticmethod(lambda _ctx, img, _node: (read_img_markers.append(int(img[0, 0, 0])), 32)[1]),
+    )
+    monkeypatch.setattr(
+        settle_mod.RecordScanAction,
+        "_read_potential_counts",
+        staticmethod(lambda *_a: [26, 26, 27]),
+    )
+    monkeypatch.setattr(
+        settle_mod.Universal650RecordLogAction,
+        "_read_settlement_notes_and_concertos",
+        staticmethod(lambda *_a, **_kw: ({m: 35 for m in Universal650State.core_note_ids}, [], 9375)),
+    )
+
+    modal_ctx = _ModalSettleCtx()
+    ok = settle_mod.Universal650RecordLogAction().run(
+        modal_ctx, SimpleNamespace(node_name="星塔_记录界面_读取数值_agent")
+    )
+    assert ok is True
+    assert ui_state["modal_open"] is False
+    assert len(settle_clicks) == 1
+    assert settle_clicks[0][1] + settle_clicks[0][3] // 2 >= abort_mod.SAFE_POPUP_DISMISS_MIN_Y
+    # Record level scan MUST see the clean unblurred frame (marker=2), never the modal frame (marker=1)
+    assert read_img_markers == [2]
+    assert modal_ctx.nodes["星塔_记录界面_读取数值_agent"]["next"] == [
+        "星塔_保存记录_agent",
+        "[JumpBack]星塔_点击空白处关闭_agent",
+    ]
+    assert "Lv.32 | 9375分" in log_file.read_text(encoding="utf-8")
+
+
+def test_refresh_cost_coin_icon_filter_self_calibration_and_low_coin_fallback(monkeypatch):
+    """Regression test for the BlueStacks shop-drink coin-icon '4' misread & 8-coin fatal abort:
+    1) _parse_refresh_cost_ocr filters left coin-icon ghost ('4') and extracts real cost ('40' / '100') on real Rects.
+    2) _preload_data & Universal650ShopHandler._update_refresh_info ignore coin-icon '4' and read 40 / 100.
+    3) Universal650PriorityHandler.refresh() self-calibrates refresh_cost from actual spent coins and
+       refuses to click when current_coin < refresh_cost.
+    4) Universal650ChoosePotentialRecognition.analyze falls back to picking on-screen card instead of post_stop()
+       when refresh fails while the selection screen is still present.
+    """
+    from types import SimpleNamespace
+
+    from maa.define import Rect
+
+    setup_standalone_paths(PROJECT_ROOT)
+    from custom.climb_tower.auto_tower_ex import potential_handler as ph_mod
+    from custom.climb_tower.auto_tower_ex.preset import decode_share_code
+    from custom.climb_tower.auto_tower_ex.screen import _parse_refresh_cost_ocr
+    from custom.climb_tower.auto_tower_ex.shop import Universal650ShopHandler
+    from custom.climb_tower.auto_tower_ex.state import Universal650State
+    from custom.climb_tower.climb_tower_potential.context import (
+        DEFAULT_POTENTIAL_LAYOUTS,
+        Parameters,
+        Potential,
+        PotentialContext,
+        PotentialLayout,
+    )
+    from custom.climb_tower.climb_tower_potential.state import State
+    from sim.data_loader import BENCHMARK_PRESETS
+
+    # 1. Exact BlueStacks OCR logs with real maa.define.Rect (no __len__)
+    drink_hits = [
+        SimpleNamespace(text="4", box=Rect(1192, 578, 14, 12), score=0.932798),
+        SimpleNamespace(text="40", box=Rect(1213, 573, 35, 24), score=0.999986),
+    ]
+    assert _parse_refresh_cost_ocr(drink_hits) == 40
+
+    shop_hits = [
+        SimpleNamespace(text="4", box=Rect(1192, 578, 14, 12), score=0.96),
+        SimpleNamespace(text="100", box=Rect(1165, 562, 88, 41), score=0.838916),
+    ]
+    assert _parse_refresh_cost_ocr(shop_hits) == 100
+
+    # Coin-icon-only noise without real price -> -1 (unrefreshable)
+    assert _parse_refresh_cost_ocr([SimpleNamespace(text="4", box=Rect(1192, 578, 14, 12), score=0.93)]) == -1
+    assert _parse_refresh_cost_ocr([]) == -1
+
+    # 2. _preload_data reads 40 (not 4) from real-shaped interactor._recognize results
+    fire_code = str(BENCHMARK_PRESETS["balanced_444"]["code"])
+    dec = decode_share_code(fire_code, lang="cn")
+    State.reset()
+    Universal650State.reset_session(decoded_preset=dec, forbidden_names=set(), enable_ceiling_core=True)
+
+    params = Parameters(
+        potential_source="drink",
+        max_refresh_count=8,
+        reserved_coin=0,
+        priority_list=[],
+        handler="json",
+        environment="tower_8",
+        threshold_coef_str="0.8",
+        threshold_decay_str="0.05",
+        last_consequence="",
+        lang="cn",
+    )
+    data = PotentialContext(params=params)
+
+    class _FakePotInteractor:
+        def __init__(self) -> None:
+            self.image = object()
+            self.context = SimpleNamespace(
+                tasker=SimpleNamespace(stopping=False),
+                run_recognition=lambda *_a, **_kw: SimpleNamespace(hit=False, best_result=None),
+            )
+
+        def check_core_potential(self) -> bool:
+            return False
+
+        def get_current_coin(self) -> int:
+            return 128
+
+        def _recognize(self, node_name: str, **_kw):
+            if node_name == "星塔_通用_识别刷新花费_agent":
+                return drink_hits
+            return []
+
+        def _valid_ocr(self, _node: str, _res) -> bool:
+            return True
+
+        def get_select_button(self):
+            return [Rect(902, 585, 164, 38)]
+
+    fake_inter = _FakePotInteractor()
+    ph_mod.Universal650ChoosePotentialRecognition._preload_data(fake_inter, data)
+    assert data.refresh_cost == 40
+    assert data.refresh_limit == 3  # 128 // 40 == 3 (NOT 128 // 4 == 8!)
+
+    # Shop handler _update_refresh_info also filters coin-icon '4' -> 100
+    shop_data = SimpleNamespace(refresh_remaining=0, refresh_cost=0)
+    shop_rem_hits = [SimpleNamespace(text="2", box=Rect(1101, 621, 85, 22), score=0.9997)]
+    shop_inter = SimpleNamespace(
+        get_refresh_remaining=lambda: 2,
+        _recognize=lambda n: shop_rem_hits if "可刷新次数" in n else shop_hits,
+        _valid_ocr=lambda _n, _r: True,
+    )
+    shop_handler = Universal650ShopHandler.__new__(Universal650ShopHandler)
+    shop_handler.interactor = shop_inter
+    shop_handler.data = shop_data
+    shop_handler._update_refresh_info()
+    assert shop_data.refresh_remaining == 2
+    assert shop_data.refresh_cost == 100
+
+    # 3. Universal650PriorityHandler.refresh() self-calibrates misread cost (20 -> 40) and blocks 8 < 40
+    data_cal = PotentialContext(params=params, initial_coin=128, current_coin=128, refresh_cost=20)
+    layouts = [PotentialLayout(**l) for l in DEFAULT_POTENTIAL_LAYOUTS[3]]
+    data_cal.potentials = [
+        Potential(layout=layouts[0], index=0, rarity="common", name="多重弹跳", old_level=0, new_level=1),
+        Potential(layout=layouts[1], index=1, rarity="common", name="诅咒降临", old_level=0, new_level=2),
+        Potential(layout=layouts[2], index=2, rarity="rare", name="优势火力", old_level=4, new_level=5, selected=True),
+    ]
+    coin_seq = iter([88])
+    clicks_sent: list[list[int]] = []
+    cal_screen = SimpleNamespace(
+        image=object(),
+        context=SimpleNamespace(
+            tasker=SimpleNamespace(stopping=False),
+            run_recognition=lambda _n, _img: SimpleNamespace(
+                hit=True, best_result=SimpleNamespace(box=Rect(1199, 609, 45, 41))
+            ),
+        ),
+        screenshot=lambda: None,
+        get_current_coin=lambda: next(coin_seq, 88),
+        get_select_button=lambda: [Rect(902, 585, 164, 38)],
+    )
+    monkeypatch.setattr(ph_mod, "click_box_center", lambda _ctx, box: clicks_sent.append(list(box)))
+    monkeypatch.setattr(ph_mod.time, "sleep", lambda _s: None)
+    h_cal = ph_mod.Universal650PriorityHandler(cal_screen, data_cal)
+    assert h_cal.refresh() is True
+    assert data_cal.current_coin == 88
+    assert data_cal.refresh_cost == 40  # self-calibrated from actual 128 - 88 = 40!
+    assert len(clicks_sent) == 1
+
+    # With 8 coins remaining (< 40), refresh() refuses to click and clears refresh_cost
+    data_cal.current_coin = 8
+    assert h_cal.refresh() is False
+    assert data_cal.refresh_cost == -1
+    assert len(clicks_sent) == 1  # zero extra clicks on red refresh button!
+
+    # 4. analyze() graceful fallback: if refresh() fails while cards are still visible, pick fallback card & NEVER post_stop()
+    stopped_flag = {"called": False}
+
+    class _FakeAnalyzeCtx:
+        def __init__(self) -> None:
+            self.tasker = SimpleNamespace(
+                stopping=False,
+                post_stop=lambda: stopped_flag.__setitem__("called", True),
+                controller=SimpleNamespace(cached_image=None),
+            )
+
+        def get_node_data(self, _name: str):
+            return {
+                "attach": {
+                    "potential_source": "drink",
+                    "max_refresh_count": 8,
+                    "reserved_coin": 0,
+                    "priority_list": [],
+                    "handler": "json",
+                    "environment": "tower_8",
+                    "threshold_coef_str": "0.8",
+                    "threshold_decay_str": "0.05",
+                }
+            }
+
+    picked_names: list[str] = []
+
+    class _FakeFailingRefreshHandler:
+        def __init__(self, _inter, d) -> None:
+            self.data = d
+            self.data.initial_coin = 48
+            self.data.current_coin = 48
+            self.data.refresh_cost = 40
+            self.data.potential_rarities = ["common", "common", "rare"]
+            self.screen = SimpleNamespace(get_select_button=lambda: [Rect(902, 585, 164, 38)])
+
+        def wait_for_item_list_gone(self):
+            return None
+
+        def initialize_potentials(self):
+            self.data.potentials = [
+                Potential(layout=layouts[0], index=0, rarity="common", name="多重弹跳", old_level=0, new_level=1),
+                Potential(layout=layouts[1], index=1, rarity="common", name="诅咒降临", old_level=0, new_level=2),
+                Potential(layout=layouts[2], index=2, rarity="rare", name="优势火力", old_level=4, new_level=5, selected=True),
+            ]
+
+        def read_potentials_info(self):
+            return None
+
+        def choose_potential(self):
+            return None  # requests a refresh
+
+        def handle_draw_data(self, _p):
+            return None
+
+        def refresh(self) -> bool:
+            return False  # simulated failed refresh (e.g. button disabled / no coin deduction)
+
+        def choose_fallback_potential(self):
+            return self.data.potentials[2]
+
+        def pick(self, p) -> bool:
+            picked_names.append(p.name)
+            return True
+
+        def cache_potential_data(self, _p):
+            return None
+
+    reco = ph_mod.Universal650ChoosePotentialRecognition()
+    monkeypatch.setattr(ph_mod, "PotentialInteractor", lambda _ctx: SimpleNamespace())
+    monkeypatch.setattr(reco, "_preload_data", staticmethod(lambda _i, _d: None))
+    monkeypatch.setattr(reco, "_load_handler", staticmethod(lambda i, d: _FakeFailingRefreshHandler(i, d)))
+
+    res = reco.analyze(_FakeAnalyzeCtx(), SimpleNamespace(node_name="星塔_节点_选择潜能_agent", image=None))
+    assert stopped_flag["called"] is False
+    assert picked_names == ["优势火力"]
+    assert res.box == layouts[2].general_potential_roi
+
+
+def test_shop_ocr_hardening_enhance_cost_price_suffix_and_refresh_remaining():
+    """Real BlueStacks 2026-12-27 log regressions:
+    1) Enhance cost OCR background noise ('2' at 0.82 > '强化(120)' at 0.78) must NOT hijack enhance cost.
+    2) Shop discounted price missing-zero glitches ('945' -> 45, '972' -> 72, '2160' -> 160, '4320' -> 320).
+    3) Shop refresh remaining rejects out-of-range '3', tiny 14x13 noise, low-score 0.51, and fixes JSON threshold.
+    """
+    setup_standalone_paths(PROJECT_ROOT)
+    from types import SimpleNamespace
+
+    from maa.define import Rect
+
+    from custom.climb_tower.auto_tower_ex.screen import (
+        _parse_enhancement_cost_ocr,
+        _parse_refresh_remaining_ocr,
+        _sanitize_shop_item_price,
+    )
+    from custom.climb_tower.auto_tower_ex.shop import Universal650ShopHandler
+
+    # 1. Enhance cost OCR filtering (exact 2026-12-27 22:45:29 log case + 260/free/noise-only cases)
+    enh_120_vs_2 = [
+        SimpleNamespace(text="120", box=Rect(383, 392, 169, 27), score=0.779568),
+        SimpleNamespace(text="2", box=Rect(527, 432, 17, 17), score=0.819954),
+    ]
+    assert _parse_enhancement_cost_ocr(enh_120_vs_2) == 120
+
+    enh_260_vs_1 = [
+        SimpleNamespace(text="260", box=Rect(383, 392, 173, 27), score=0.801444),
+        SimpleNamespace(text="1", box=Rect(580, 389, 12, 16), score=0.92),
+    ]
+    assert _parse_enhancement_cost_ocr(enh_260_vs_1) == 260
+
+    enh_free = [SimpleNamespace(text="0", box=Rect(384, 392, 175, 27), score=0.930393)]
+    assert _parse_enhancement_cost_ocr(enh_free) == 0
+
+    enh_noise_only = [SimpleNamespace(text="2", box=Rect(527, 432, 17, 17), score=0.82)]
+    assert _parse_enhancement_cost_ocr(enh_noise_only) == -1
+
+    # Wired into Universal650ShopHandler._update_enhancement_cost
+    sh = Universal650ShopHandler.__new__(Universal650ShopHandler)
+    sh.data = SimpleNamespace(current_enhancement_cost=-1, refresh_remaining=0, refresh_cost=0)
+    sh.interactor = SimpleNamespace(
+        _recognize=lambda n: enh_120_vs_2 if "强化所需金币" in n else [],
+        _valid_ocr=lambda _n, _r: True,
+    )
+    sh._update_enhancement_cost()
+    assert sh.data.current_enhancement_cost == 120
+
+    # 2. Shop price suffix sanitization (exact 2026-12-27 23:11:20 '945' -> 45 + all missing-zero variants)
+    cases = [
+        ("melody_of_aqua", 5, 945, 45),
+        ("melody_of_burst", 5, 9045, 45),
+        ("melody_of_focus", 5, 972, 72),
+        ("melody_of_focus", 5, 9072, 72),
+        ("melody_of_luck", 5, 490, 90),
+        ("melody_of_pummel", 15, 4320, 320),
+        ("melody_of_pummel", 15, 40320, 320),
+        ("melody_of_pummel", 15, 4200, 200),
+        ("melody_of_pummel", 15, 4400, 400),
+        ("potential_drink", 1, 2160, 160),
+        ("potential_drink", 1, 20160, 160),
+        ("potential_drink", 1, 2100, 100),
+        ("potential_drink", 1, 4200, 200),
+        # Valid prices untouched
+        ("melody_of_aqua", 5, 45, 45),
+        ("melody_of_aqua", 5, 90, 90),
+        ("melody_of_pummel", 15, 320, 320),
+        ("potential_drink", 1, 160, 160),
+    ]
+    for iname, qty, raw_p, expected_p in cases:
+        it = SimpleNamespace(grid_num=3, internal_name=iname, quantity=qty, price=raw_p, display_name=iname)
+        _sanitize_shop_item_price(it)
+        assert it.price == expected_p, f"{iname} x{qty}: {raw_p} -> {it.price} != {expected_p}"
+
+    # 3. Shop refresh remaining OCR filtering (exact 2026-12-27 23:36:54 '3' & 23:46:27 low-score '1')
+    assert _parse_refresh_remaining_ocr([SimpleNamespace(text="3", box=Rect(1166, 646, 14, 13), score=0.638966)]) == 0
+    assert _parse_refresh_remaining_ocr([SimpleNamespace(text="1", box=Rect(1166, 646, 14, 13), score=0.72)]) == 0
+    assert _parse_refresh_remaining_ocr([SimpleNamespace(text="1", box=Rect(1090, 610, 100, 50), score=0.513423)]) == 0
+    assert _parse_refresh_remaining_ocr([SimpleNamespace(text="2", box=Rect(1101, 621, 85, 22), score=0.9997)]) == 2
+    assert _parse_refresh_remaining_ocr([SimpleNamespace(text="1", box=Rect(1103, 621, 84, 22), score=0.9995)]) == 1
+
+    # Cross-check in _update_refresh_info: narrow '1' when refresh_cost == 0 is zeroed, wide '2' kept
+    narrow_noise = [SimpleNamespace(text="1", box=Rect(1166, 615, 14, 22), score=0.68)]
+    sh.interactor = SimpleNamespace(
+        _recognize=lambda n: narrow_noise if "可刷新次数" in n else [],
+        _valid_ocr=lambda _n, _r: True,
+    )
+    sh._update_refresh_info()
+    assert sh.data.refresh_remaining == 0
+    assert sh.data.refresh_cost == 0
+
+    # Verify climb_tower_agent_sub_shop.json places threshold inside recognition.param
+    shop_json_path = PROJECT_ROOT / "resources" / "base" / "pipeline" / "climb_tower" / "climb_tower_agent_sub_shop.json"
+    raw_shop_txt = re.sub(r"//[^\n]*", "", shop_json_path.read_text(encoding="utf-8"))
+    shop_nodes = json.loads(raw_shop_txt)
+    rem_node = shop_nodes["星塔_节点_商店_购物_识别可刷新次数_agent"]["recognition"]
+    assert "threshold" not in rem_node
+    assert rem_node["param"]["threshold"] == 0.6
+
+
+
 
 
 

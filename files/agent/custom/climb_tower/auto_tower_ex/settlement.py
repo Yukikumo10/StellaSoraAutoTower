@@ -39,6 +39,9 @@ logger = get_u650_logger()
 
 SETTLEMENT_READ_NODE = "星塔_记录界面_读取数值_agent"
 SETTLEMENT_SAVE_NODE = "星塔_保存记录_agent"
+SETTLEMENT_DISMISS_NODE = "星塔_点击空白处关闭_agent"
+SETTLEMENT_TACIT_NODE = "星塔_默契提升_agent"
+SETTLEMENT_DEFAULT_NEXT = [SETTLEMENT_SAVE_NODE, f"[JumpBack]{SETTLEMENT_DISMISS_NODE}"]
 
 # 官方 CN StarTowerBuildRank.json: 纪录等级 -> (最小评分, 最大评分; Lv.40 无上限)
 BUILD_RANK_SCORE_BOUNDS: dict[int, tuple[int, int | None]] = {
@@ -145,8 +148,12 @@ class Universal650RecordLogAction(CustomAction):
         if context.tasker.stopping:
             return False
 
-        # 默认恢复「读取数值 -> 保存记录」标准链路；仅当自动销毁确认退回塔外时改跳循环节点
-        context.override_pipeline({SETTLEMENT_READ_NODE: {"next": [SETTLEMENT_SAVE_NODE]}})
+        # 默认恢复「读取数值 -> 保存记录（带弹窗跳回兜底）」链路；仅当自动销毁确认退回塔外时改跳循环节点
+        context.override_pipeline({SETTLEMENT_READ_NODE: {"next": list(SETTLEMENT_DEFAULT_NEXT)}})
+
+        image = self._ensure_settlement_unobstructed(context, image)
+        if context.tasker.stopping:
+            return False
 
         # 1) 兼容原生爬塔目标判断
         rec_level = RecordScanAction._read_record_level(context, image, LEVEL_NODE)
@@ -428,6 +435,38 @@ class Universal650RecordLogAction(CustomAction):
             },
         )
         return True
+
+    @staticmethod
+    def _ensure_settlement_unobstructed(context: Context, image):
+        """若进入结算页瞬间被滞后点击误弹出潜能详情窗（点击空白处关闭），先关闭弹窗再重截清晰结算页."""
+        from .abort import _safe_popup_dismiss_box
+
+        cur_img = image
+        for attempt in range(4):
+            if context.tasker.stopping:
+                return cur_img
+            save_hit = context.run_recognition(SETTLEMENT_SAVE_NODE, cur_img)
+            if save_hit and save_hit.hit:
+                return cur_img
+            dismiss_hit = context.run_recognition(SETTLEMENT_DISMISS_NODE, cur_img)
+            if dismiss_hit and dismiss_hit.hit and dismiss_hit.best_result:
+                target_box = _safe_popup_dismiss_box(dismiss_hit.best_result.box)
+                logger.info(
+                    f"[通用650] 结算页检测到遮挡弹窗（第{attempt + 1}次），先点击安全空白处关闭 {target_box}"
+                )
+                click_box_center(context, target_box)
+                time.sleep(0.45)
+                cur_img = capture(context)
+                continue
+            tacit_hit = context.run_recognition(SETTLEMENT_TACIT_NODE, cur_img)
+            if tacit_hit and tacit_hit.hit and tacit_hit.best_result:
+                logger.info(f"[通用650] 结算页检测到默契提升弹窗（第{attempt + 1}次），先关闭再读取数值")
+                click_box_center(context, tacit_hit.best_result.box)
+                time.sleep(0.45)
+                cur_img = capture(context)
+                continue
+            break
+        return cur_img
 
     @staticmethod
     def _click_settlement_favorite_once(context: Context) -> bool:

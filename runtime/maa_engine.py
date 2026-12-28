@@ -457,7 +457,7 @@ def build_pipeline_override(config: RunConfig, project_root: Path | None = None)
         },
         "星塔_点击空白处关闭_agent": {
             "action": {"type": "Custom", "param": {"custom_action": "u650_popup_click"}},
-            "post_delay": 0,
+            "post_delay": 450,
         },
         "星塔_节点_商店_商店主流程_agent": {
             "action": {"type": "Custom", "param": {"custom_action": "u650_shop_action"}},

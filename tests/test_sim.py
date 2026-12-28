@@ -1697,3 +1697,260 @@ def test_ceiling_core_pity_trackers_knapsack_4star_discs_and_5lang_events():
     assert prog_s.retained_optional_levels == 5
 
 
+def test_ceiling_core_shared_5pt_donor_cap_and_enhance_dominance():
+    """Locked ground-truth regression tests for 2-stage shared 5-pt donor cap and Enhance dominance."""
+    import copy
+
+    bootstrap_auto_tower_ex()
+    from custom.climb_tower.auto_tower_ex.ceiling_core import (
+        CeilingLedger,
+        ScreenOffer,
+    )
+
+    share_code = "AAAAfQAAAKAAAABrMCgYG4BdhsAABsGGGGAAtwADRAoAA0QnAANELgADRCgAA0QFAANEDwMAAV+bPAABX6A8AAFfojzFBU2BQAA="
+    team = load_team_from_share_code(share_code, forbidden=())
+
+    def _make_ledger(
+        *,
+        decoded_preset=None,
+        owned_levels: dict[tuple[str, str], int],
+        note_counts: dict[str, int],
+        coins: int,
+        shop_visits: int,
+        in_shop: bool,
+        shop_type: str,
+        shop_refresh_remaining: int,
+        pink_core_count: int,
+        plus3_used: int,
+        enhance_plus2_used: int,
+    ) -> CeilingLedger:
+        return CeilingLedger(
+            decoded_preset=team.decoded_preset if decoded_preset is None else decoded_preset,
+            forbidden_names=set(),
+            harmonies_spec=team.harmonies_spec,
+            harmony_weights=team.harmony_weights,
+            master_note=team.master_melody,
+            core_note_ids=team.core_note_ids,
+            core_note_freq=team.core_note_freq,
+            owned_levels=owned_levels,
+            pink_core_count=pink_core_count,
+            note_counts=note_counts,
+            coins=coins,
+            shop_visits=shop_visits,
+            in_shop=in_shop,
+            shop_type=shop_type,
+            shop_refresh_remaining=shop_refresh_remaining,
+            plus3_used=plus3_used,
+            plus3_reliable=True,
+            enhance_plus2_used=enhance_plus2_used,
+            enhance_streak_f=0,
+            obs_p=False,
+            obs_q=False,
+        )
+
+    def _make_offer(ledger: CeilingLedger, idx: int, slot: int, name: str, old_lv: int, new_lv: int) -> ScreenOffer:
+        r = ledger.roles[slot]
+        kind = r.card_kinds.get(name, "junk")
+        rarity = "rare" if name in r.rare_set else "common"
+        return ScreenOffer(
+            index=idx,
+            slot=r.slot,
+            role=r.name,
+            name=name,
+            old_lv=old_lv,
+            new_lv=new_lv,
+            span=new_lv - old_lv,
+            rarity=rarity,
+            is_core_pink=False,
+            is_forbidden=False,
+            kind=kind,
+        )
+
+    # GT Case 1: Enhance 3->5 anti-inversion
+    gt1_owned = {
+        ("苍兰", "灵魂萃取"): 3,
+        ("薇洛（盛夏）", "海风执纪"): 3,
+        ("薇洛（盛夏）", "劝诫依旧"): 3,
+        ("苍兰", "冰蚀漩涡"): 4,
+        ("缇莉娅", "绝妙接力"): 3,
+    }
+    gt1_notes = {m: 15 for m in team.core_note_ids}
+    L1 = _make_ledger(
+        owned_levels=gt1_owned,
+        note_counts=gt1_notes,
+        coins=425,
+        shop_visits=1,
+        in_shop=True,
+        shop_type="regular",
+        shop_refresh_remaining=0,
+        pink_core_count=1,
+        plus3_used=3,
+        enhance_plus2_used=0,
+    )
+    assert L1.card_transition_value(L1.roles[0], "灵魂萃取", "opt", 3, 5, is_enhance=True) == pytest.approx(2.70915777, abs=1e-6)
+    assert L1.card_transition_value(L1.roles[2], "绝妙接力", "lv6", 3, 5, is_enhance=True) == pytest.approx(2.70393505, abs=1e-6)
+    assert L1.card_transition_value(L1.roles[1], "海风执纪", "lv6", 3, 5, is_enhance=True) == pytest.approx(2.76486267, abs=1e-6)
+
+    chosen1a, score1a, _ = L1.pot_engine.choose_on_screen(
+        [
+            _make_offer(L1, 0, 0, "灵魂萃取", 3, 5),
+            _make_offer(L1, 1, 2, "绝妙接力", 3, 5),
+            _make_offer(L1, 2, 1, "海风执纪", 3, 5),
+        ],
+        source="enhance",
+        can_refresh=False,
+        refresh_cost=-1,
+        coins_now=425,
+    )
+    assert chosen1a is not None and chosen1a.name == "海风执纪"
+    assert score1a == pytest.approx(2.76486267, abs=1e-6)
+
+    chosen1b, score1b, _ = L1.pot_engine.choose_on_screen(
+        [
+            _make_offer(L1, 0, 0, "灵魂萃取", 3, 5),
+            _make_offer(L1, 1, 2, "绝妙接力", 3, 5),
+            _make_offer(L1, 2, 0, "寒冰礼物", 1, 3),
+        ],
+        source="enhance",
+        can_refresh=False,
+        refresh_cost=-1,
+        coins_now=425,
+    )
+    assert chosen1b is not None and chosen1b.name == "绝妙接力"
+    assert score1b == pytest.approx(2.70393505, abs=1e-6)
+
+    # GT Case 2: Enhance 5->6 dilution double-count fix
+    gt2_owned = dict(gt1_owned)
+    gt2_owned[("苍兰", "灵魂萃取")] = 5
+    L2 = _make_ledger(
+        owned_levels=gt2_owned,
+        note_counts=gt1_notes,
+        coins=365,
+        shop_visits=1,
+        in_shop=True,
+        shop_type="regular",
+        shop_refresh_remaining=0,
+        pink_core_count=1,
+        plus3_used=3,
+        enhance_plus2_used=1,
+    )
+    assert L2.card_transition_value(L2.roles[1], "劝诫依旧", "lv6", 3, 4, is_enhance=True) == pytest.approx(1.48873273, abs=1e-6)
+    assert L2.card_transition_value(L2.roles[0], "灵魂萃取", "opt", 5, 6, is_enhance=True) == pytest.approx(1.72851325, abs=1e-6)
+
+    chosen2, score2, _ = L2.pot_engine.choose_on_screen(
+        [
+            _make_offer(L2, 0, 1, "劝诫依旧", 3, 4),
+            _make_offer(L2, 1, 1, "海风执纪", 3, 4),
+            _make_offer(L2, 2, 0, "灵魂萃取", 5, 6),
+        ],
+        source="enhance",
+        can_refresh=False,
+        refresh_cost=-1,
+        coins_now=365,
+    )
+    assert chosen2 is not None and chosen2.name == "劝诫依旧"
+    assert score2 == pytest.approx(1.48873273, abs=1e-6)
+
+    # GT Case 3: Shared 5-point donor cap live reroll
+    gt3_owned = {
+        ("苍兰", "灵魂萃取"): 6,
+        ("苍兰", "冰蚀漩涡"): 6,
+        ("苍兰", "晶霜结界"): 3,
+        ("苍兰", "针锋相对"): 3,
+        ("薇洛（盛夏）", "海风执纪"): 6,
+        ("薇洛（盛夏）", "劝诫依旧"): 4,
+        ("薇洛（盛夏）", "巨浪吞城"): 3,
+        ("缇莉娅", "绝妙接力"): 4,
+        ("缇莉娅", "奇招馈能"): 3,
+        ("缇莉娅", "强光致盲"): 6,
+        ("缇莉娅", "护卫决心"): 3,
+    }
+    gt3_notes = {m: 35 for m in team.core_note_ids}
+    L3 = _make_ledger(
+        owned_levels=gt3_owned,
+        note_counts=gt3_notes,
+        coins=1400,
+        shop_visits=2,
+        in_shop=False,
+        shop_type="",
+        shop_refresh_remaining=0,
+        pink_core_count=5,
+        plus3_used=8,
+        enhance_plus2_used=3,
+    )
+    assert L3.zero_loss_donor_pts == 2
+    assert L3.opt_donor_pts == 7
+    assert L3.rem_5pt_total_room == 0
+    assert L3.card_transition_value(L3.roles[0], "晶霜结界", "must1", 3, 4, is_enhance=False) == pytest.approx(0.74037250, abs=1e-6)
+    assert L3.card_transition_value(L3.roles[0], "针锋相对", "opt", 3, 4, is_enhance=False) == pytest.approx(0.74066526, abs=1e-6)
+
+    # Repeat ledger build to exercise _INVENTORY_SUMMARY_LRU unpack alignment
+    L3_cached = _make_ledger(
+        owned_levels=gt3_owned,
+        note_counts=gt3_notes,
+        coins=1400,
+        shop_visits=2,
+        in_shop=False,
+        shop_type="",
+        shop_refresh_remaining=0,
+        pink_core_count=5,
+        plus3_used=8,
+        enhance_plus2_used=3,
+    )
+    assert L3_cached.total_opt_gap == L3.total_opt_gap
+    assert L3_cached._best_owned_opt_donor_w == pytest.approx(L3._best_owned_opt_donor_w, abs=1e-12)
+
+    chosen3, score3, _ = L3.pot_engine.choose_on_screen(
+        [
+            _make_offer(L3, 0, 0, "末日祝福", 0, 1),
+            _make_offer(L3, 1, 0, "晶霜结界", 3, 4),
+            _make_offer(L3, 2, 0, "针锋相对", 3, 4),
+        ],
+        source="default",
+        can_refresh=True,
+        refresh_cost=40,
+        coins_now=1400,
+        rem_refreshes_after=5,
+        refresh_count=0,
+    )
+    assert chosen3 is None
+    assert score3 == pytest.approx(0.74066526, abs=1e-6)
+
+    # GT Case 4: Heart-marked opt + ♥ sub-core exemption on Enhance
+    preset_heart_opt = copy.deepcopy(team.decoded_preset)
+    preset_heart_opt["code"] = f"{team.code}#heart_opt_exempt"
+    preset_heart_opt["trekkers"][0]["heart_marked"] = list(preset_heart_opt["trekkers"][0]["heart_marked"]) + ["灵魂萃取"]
+    L4 = _make_ledger(
+        decoded_preset=preset_heart_opt,
+        owned_levels=gt1_owned,
+        note_counts=gt1_notes,
+        coins=425,
+        shop_visits=1,
+        in_shop=True,
+        shop_type="regular",
+        shop_refresh_remaining=0,
+        pink_core_count=1,
+        plus3_used=3,
+        enhance_plus2_used=0,
+    )
+    assert "灵魂萃取" in L4.roles[0].heart_set
+    sc_opt_heart = L4.card_transition_value(L4.roles[0], "灵魂萃取", "opt", 3, 5, is_enhance=True)
+    sc_core_t1 = L4.card_transition_value(L4.roles[2], "绝妙接力", "lv6", 3, 5, is_enhance=True)
+    assert sc_opt_heart > sc_core_t1
+
+    chosen4, score4, _ = L4.pot_engine.choose_on_screen(
+        [
+            _make_offer(L4, 0, 0, "灵魂萃取", 3, 5),
+            _make_offer(L4, 1, 2, "绝妙接力", 3, 5),
+            _make_offer(L4, 2, 0, "寒冰礼物", 1, 3),
+        ],
+        source="enhance",
+        can_refresh=False,
+        refresh_cost=-1,
+        coins_now=425,
+    )
+    assert chosen4 is not None and chosen4.name == "灵魂萃取"
+    assert score4 == pytest.approx(sc_opt_heart, abs=1e-6)
+
+
+

@@ -31,7 +31,13 @@ from .progress import (
     _resolve_effective_note_tier,
     _role_can_supply_levels,
 )
-from .screen import _sanitize_shop_item_price, capture
+from .screen import (
+    _parse_enhancement_cost_ocr,
+    _parse_refresh_cost_ocr,
+    _parse_refresh_remaining_ocr,
+    _sanitize_shop_item_price,
+    capture,
+)
 from .shop_strategy import (
     U650_DRINK_BUY_STRATEGY,
     U650_HC_F20_SPEC_DRINK_STRATEGY,
@@ -332,7 +338,7 @@ class Universal650ShopHandler(ShopHandler):
                     return
                 time.sleep(0.2)
                 self.interactor.screenshot()
-                current = self.interactor.get_refresh_remaining()
+                current = self._read_refresh_remaining()
                 if self.interactor.context.tasker.stopping:
                     return
                 if (current == 0 and remaining == 0) or (current == 1 and remaining == 1):
@@ -351,7 +357,7 @@ class Universal650ShopHandler(ShopHandler):
                     return
                 time.sleep(0.2)
                 self.interactor.screenshot()
-                current = self.interactor.get_refresh_remaining()
+                current = self._read_refresh_remaining()
                 if self.interactor.context.tasker.stopping:
                     return
                 if 0 < current < before or current == remaining == before:
@@ -508,6 +514,43 @@ class Universal650ShopHandler(ShopHandler):
             Universal650State.effective_note_tier = self._page_tier
             Universal650State.shop_f19_refreshes_done = self.f19_refreshes_done
             Universal650State.shop_tier_locked_on_page = True
+
+    def _update_enhancement_cost(self) -> None:
+        if hasattr(self.interactor, "_recognize"):
+            node = "星塔_节点_商店_识别强化所需金币_agent"
+            ocr_hits = self.interactor._recognize(node)
+            if hasattr(self.interactor, "_valid_ocr") and not self.interactor._valid_ocr(node, ocr_hits):
+                ocr_hits = []
+            self.data.current_enhancement_cost = _parse_enhancement_cost_ocr(ocr_hits)
+            return
+        super()._update_enhancement_cost()
+
+    def _read_refresh_remaining(self, *, return_box_width: bool = False) -> int | tuple[int, int]:
+        if hasattr(self.interactor, "_recognize"):
+            node = "星塔_节点_商店_购物_识别可刷新次数_agent"
+            ocr_hits = self.interactor._recognize(node)
+            if hasattr(self.interactor, "_valid_ocr") and not self.interactor._valid_ocr(node, ocr_hits):
+                ocr_hits = []
+            return _parse_refresh_remaining_ocr(ocr_hits, return_box_width=return_box_width)
+        val = int(self.interactor.get_refresh_remaining() or 0)
+        val = val if 0 <= val <= 2 else 0
+        return (val, 0) if return_box_width else val
+
+    def _update_refresh_info(self) -> None:
+        rem, rem_bw = self._read_refresh_remaining(return_box_width=True)
+        if hasattr(self.interactor, "_recognize"):
+            node = "星塔_通用_识别刷新花费_agent"
+            ocr_hits = self.interactor._recognize(node)
+            if hasattr(self.interactor, "_valid_ocr") and not self.interactor._valid_ocr(node, ocr_hits):
+                ocr_hits = []
+            parsed_cost = _parse_refresh_cost_ocr(ocr_hits)
+            cost = parsed_cost if parsed_cost > 0 else 0
+        else:
+            cost = int(self.interactor.get_refresh_cost() or 0)
+        if cost <= 0 and rem > 0 and 0 < rem_bw < 40:
+            rem = 0
+        self.data.refresh_remaining = rem
+        self.data.refresh_cost = cost
 
     def read_goods_page_info(self) -> None:
         entered = self.interactor.enter_shopping()

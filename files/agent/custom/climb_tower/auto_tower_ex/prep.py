@@ -168,7 +168,9 @@ class Universal650PreparationAction(CustomAction):
         # 绝不能用 overrides.update(FAST_POTENTIAL_PIPELINE_OVERRIDES) 浅覆盖把 priority_list 冲掉！
         overrides: dict[str, Any] = {k: dict(v) for k, v in FAST_POTENTIAL_PIPELINE_OVERRIDES.items()}
         overrides[U650_SHOP_ABORT_NODE] = {"enabled": False}
-        overrides["星塔_记录界面_读取数值_agent"] = {"next": ["星塔_保存记录_agent"]}
+        overrides["星塔_记录界面_读取数值_agent"] = {
+            "next": ["星塔_保存记录_agent", "[JumpBack]星塔_点击空白处关闭_agent"]
+        }
         pot_node_override = dict(overrides.get("星塔_节点_选择潜能_agent") or {})
         pot_node_override["attach"] = {
             "priority_list": priority_list,

@@ -9,8 +9,10 @@ from maa.agent.agent_server import AgentServer
 from maa.context import Context
 from maa.custom_recognition import CustomRecognition
 
-from custom.climb_tower.climb_tower_potential.context import Potential
+from custom.climb_tower.climb_tower_potential.context import Potential, PotentialContext
 from custom.climb_tower.climb_tower_potential.handler_json import AssistantPriorityHandler
+from custom.climb_tower.climb_tower_potential.interactor import PotentialInteractor
+from custom.climb_tower.climb_tower_potential.korean_level import KoreanPotentialInteractor
 from custom.climb_tower.climb_tower_potential.main import ChoosePotentialRecognition
 from custom.climb_tower.climb_tower_potential.state import State
 
@@ -39,7 +41,7 @@ from .progress import (
     _potential_edit_inventory,
     _potential_identity,
 )
-from .screen import _ocr_region, capture, click_box_center, read_wallet_coins
+from .screen import _ocr_region, _parse_refresh_cost_ocr, capture, click_box_center, read_wallet_coins
 from .state import SHOP_POTENTIAL_SOURCES, Universal650State
 
 logger = get_u650_logger()
@@ -199,6 +201,17 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
                     self.data.potentials[i].old_level, self.data.potentials[i].new_level = self.screen.get_potential_level(adj_level_rois[i])
 
     def refresh(self) -> bool:
+        reserved = max(0, int(getattr(self.data.params, "reserved_coin", 0)))
+        if (
+            self.data.refresh_cost > 0
+            and 0 <= self.data.current_coin < self.data.refresh_cost + reserved
+        ):
+            logger.warning(
+                f"[通用650] 潜能刷新前复核余额不足（当前={self.data.current_coin}币 < 刷新费={self.data.refresh_cost}+保留={reserved}），放弃本次刷新"
+            )
+            self.data.refresh_cost = -1
+            return False
+
         self._prev_roll_sig = tuple((p.name, p.old_level, p.new_level) for p in self.data.potentials)
         Universal650State.trace_add(
             "pot_refresh",
@@ -214,7 +227,11 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
         if not (btn and btn.hit and btn.best_result):
             refreshed = super().refresh()
             if refreshed and 0 <= self.data.current_coin < coin_before:
-                self._log_paid_potential_refresh(coin_before - self.data.current_coin)
+                spent = coin_before - self.data.current_coin
+                if spent > 0 and spent != self.data.refresh_cost:
+                    logger.info(f"[通用650] 校准潜能刷新花费: OCR={self.data.refresh_cost} -> 实付={spent}币")
+                    self.data.refresh_cost = spent
+                self._log_paid_potential_refresh(spent)
             return refreshed
         click_box_center(self.screen.context, btn.best_result.box)
         time.sleep(0.22)
@@ -235,7 +252,11 @@ class Universal650PriorityHandler(AssistantPriorityHandler):
                     self._cached_select_boxes = boxes
                     self.data.current_coin = new_coin
                     self.data.refresh_count += 1
-                    self._log_paid_potential_refresh(coin_before - new_coin)
+                    spent = coin_before - new_coin
+                    if spent > 0 and spent != self.data.refresh_cost:
+                        logger.info(f"[通用650] 校准潜能刷新花费: OCR={self.data.refresh_cost} -> 实付={spent}币")
+                        self.data.refresh_cost = spent
+                    self._log_paid_potential_refresh(spent)
                     return True
             time.sleep(0.12)
         return False
@@ -944,7 +965,60 @@ class Universal650ChoosePotentialRecognition(ChoosePotentialRecognition):
                         pass
                     return CustomRecognition.AnalyzeResult(box=None, detail={})
 
-        return super().analyze(context, argv)
+        params = self._get_params(context, argv.node_name)
+        data = PotentialContext(params=params)
+        interactor = KoreanPotentialInteractor(context) if params.lang == "kr" else PotentialInteractor(context)
+
+        self._preload_data(interactor, data)
+        handler = self._load_handler(interactor, data)
+        handler.wait_for_item_list_gone()
+
+        while True:
+            handler.initialize_potentials()
+            handler.read_potentials_info()
+            potential = handler.choose_potential()
+            handler.handle_draw_data(potential)
+
+            if potential:
+                break
+            reserved = max(0, int(getattr(handler.data.params, "reserved_coin", 0)))
+            live_affordable = (
+                handler.data.refreshable
+                and handler.data.refresh_cost > 0
+                and (
+                    handler.data.current_coin < 0
+                    or handler.data.current_coin >= handler.data.refresh_cost + reserved
+                )
+            )
+            if not live_affordable:
+                logger.info(
+                    "$agent.custom.reco.climb_tower_potential.main.analyze.no_matching_potential"
+                )
+                potential = handler.choose_fallback_potential()
+                break
+            logger.info(
+                "$agent.custom.reco.climb_tower_potential.main.analyze.potential_no_matching_potential"
+            )
+            if not handler.refresh():
+                if context.tasker.stopping:
+                    return CustomRecognition.AnalyzeResult(box=None, detail={})
+                if handler.data.potentials and handler.screen.get_select_button():
+                    logger.warning(
+                        "[通用650] 潜能刷新未扣币（余额不足或按钮不可用）且选牌界面仍在，改按当前屏直接兜底拿牌"
+                    )
+                    handler.data.refresh_cost = -1
+                    potential = handler.choose_fallback_potential()
+                    break
+                return self._handle_fatal_error(context, "$agent.custom.reco.climb_tower_potential.main.refresh_failed")
+
+        if not potential:
+            return self._handle_fatal_error(context, "$agent.custom.reco.climb_tower_potential.main.selection_failed")
+
+        if not handler.pick(potential):
+            return self._handle_fatal_error(context, "$agent.custom.reco.climb_tower_potential.main.pick_failed")
+
+        handler.cache_potential_data(potential)
+        return CustomRecognition.AnalyzeResult(box=potential.box, detail={})
 
     @staticmethod
     def _get_params(context: Context, node_name: str):
@@ -977,7 +1051,13 @@ class Universal650ChoosePotentialRecognition(ChoosePotentialRecognition):
         if can_refresh:
             data.initial_coin = interactor.get_current_coin()
             data.current_coin = data.initial_coin
-            data.refresh_cost = interactor.get_refresh_cost()
+            if hasattr(interactor, "_recognize"):
+                ocr_hits = interactor._recognize("星塔_通用_识别刷新花费_agent")
+                if hasattr(interactor, "_valid_ocr") and not interactor._valid_ocr("星塔_通用_识别刷新花费_agent", ocr_hits):
+                    ocr_hits = []
+                data.refresh_cost = _parse_refresh_cost_ocr(ocr_hits)
+            else:
+                data.refresh_cost = interactor.get_refresh_cost()
             if data.refresh_cost == 0:
                 logger.warning("[通用650] 刷新费用识别为0，本轮按不可刷新处理")
                 data.refresh_cost = -1  # 本体用负值表示不可刷新，避免以零作除数。

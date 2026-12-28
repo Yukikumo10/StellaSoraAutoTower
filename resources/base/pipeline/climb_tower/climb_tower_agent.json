@@ -336,7 +336,8 @@
             }
         },
         "next": [
-            "星塔_保存记录_agent"
+            "星塔_保存记录_agent",
+            "[JumpBack]星塔_点击空白处关闭_agent"
         ]
     },
     "星塔_保存记录_agent": {
@@ -399,7 +400,8 @@
         },
         "action": {
             "type": "Click"
-        }
+        },
+        "post_delay": 500
     },
     "星塔_点击空白处关闭_agent": {
         "description": "不能使用通用节点代替，因为roi不一样，可能会因为识别到潜能内容导致误点",

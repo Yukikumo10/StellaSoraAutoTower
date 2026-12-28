@@ -765,6 +765,8 @@ class CeilingLedger:
                 self._cur_reg_lvs,
                 self._role_has_unmaxed_normal,
                 self._rem_opt_lvs,
+                self.total_opt_gap,
+                self._best_owned_opt_donor_w,
             ) = inv_cached
             self.owned_by_role = tuple(d.copy() for d in cached_role_dicts)
         else:
@@ -861,6 +863,7 @@ class CeilingLedger:
             self.total_unopened_lv6 = sum(self.role_unopened_lv6)
             self.total_unopened_must1 = sum(self.role_unopened_must1)
             self.total_opened_core_gap = sum(self.role_opened_core_gap)
+            self.total_opt_gap = sum(self.role_opt_gap)
             self.total_raw_core_gap = self.total_unopened_lv6 * 6 + self.total_unopened_must1 + self.total_opened_core_gap
             self.avg_core_upg_val = (
                 sum(self.opened_core_upg_weights) / len(self.opened_core_upg_weights)
@@ -897,6 +900,13 @@ class CeilingLedger:
                     if ow > best_ow:
                         best_ow = ow
             self._best_opt_w = best_ow
+            best_owned_opt_dw = 0.0
+            for rk in self.roles:
+                owned_rk = self.owned_by_role[rk.slot]
+                for onm, ow_v in rk.opt_weights.items():
+                    if owned_rk.get(onm, 0) > 1 and ow_v > best_owned_opt_dw:
+                        best_owned_opt_dw = ow_v
+            self._best_owned_opt_donor_w = best_owned_opt_dw
             self._role_base_weights = tuple(
                 r4_role_weight(self.role_reg_counts[i], i) for i in range(len(self.roles))
             )
@@ -955,6 +965,8 @@ class CeilingLedger:
                 self._cur_reg_lvs,
                 self._role_has_unmaxed_normal,
                 self._rem_opt_lvs,
+                self.total_opt_gap,
+                self._best_owned_opt_donor_w,
             )
             if len(_INVENTORY_SUMMARY_LRU) > 256:
                 _INVENTORY_SUMMARY_LRU.popitem(last=False)
@@ -1625,21 +1637,51 @@ class CeilingLedger:
             else:
                 extra_donor = span
 
+            eff_must1_step = 0.25
             if extra_donor > 0:
-                # Pure 0-loss donor levels: valuable up to 5-pt edit room (transfers into cores or optionals)
-                useful_core_donor = extra_donor if extra_donor < self.rem_5pt_zero_loss_room else self.rem_5pt_zero_loss_room
-                recip_val = (
-                    self.p_core_needs_donor * (0.86 * self.avg_core_upg_val)
-                    + (1.0 - self.p_core_needs_donor) * (0.62 * self._best_opt_w)
-                )
-                rem_ed = extra_donor - useful_core_donor
-                val += useful_core_donor * recip_val + (rem_ed * 0.04 if rem_ed > 0 else 0.0)
+                core_ref = 0.86 * self.avg_core_upg_val
+                opt_ret_scale = 0.35 + 0.65 * self.opt_retention_prob
+                must1_direct_step = 0.22 * w * (0.25 + 0.75 * self.opt_retention_prob)
+
+                d_a_new = extra_donor if extra_donor < self.rem_5pt_total_room else self.rem_5pt_total_room
+                rem_a = extra_donor - d_a_new
+                disp_room = self.rem_5pt_zero_loss_room - self.rem_5pt_total_room
+                if disp_room < 0:
+                    disp_room = 0
+                d_a_disp = rem_a if rem_a < disp_room else disp_room
+                d_a_over = rem_a - d_a_disp
+
+                eff_opt_dw = self._best_opt_w * self.opt_retention_prob
+                if self._best_owned_opt_donor_w > eff_opt_dw:
+                    eff_opt_dw = self._best_owned_opt_donor_w
+                disp_core_step = 0.80 * eff_opt_dw * opt_ret_scale
+                if disp_core_step < must1_direct_step:
+                    disp_core_step = must1_direct_step
+                if disp_core_step > core_ref:
+                    disp_core_step = core_ref
+                branch_a = d_a_new * core_ref + d_a_disp * disp_core_step + d_a_over * must1_direct_step
+
+                tot_opt_gap = self.total_opt_gap
+                stage_b_room = self.rem_5pt_zero_loss_room if self.rem_5pt_zero_loss_room < tot_opt_gap else tot_opt_gap
+                d_b_opt = extra_donor if extra_donor < stage_b_room else stage_b_room
+                d_b_over = extra_donor - d_b_opt
+                b_opt_step = 0.62 * self._best_opt_w
+                if b_opt_step < must1_direct_step:
+                    b_opt_step = must1_direct_step
+                branch_b = d_b_opt * b_opt_step + d_b_over * must1_direct_step
+
+                p_c = self.p_core_needs_donor
+                donor_gain = p_c * branch_a + (1.0 - p_c) * branch_b
+                val += donor_gain
+                if not opens_new:
+                    eff_must1_step = donor_gain / float(span)
 
             # Dilution cost if card enters/stays unmaxed in enhance pool
             if opens_new and not finishes_6:
                 val -= self.enhance_pool_dilution_cost(+1, 0.25)
             elif not opens_new and finishes_6:
-                val -= self.enhance_pool_dilution_cost(-1, 0.25)
+                dil_step = (eff_must1_step if eff_must1_step > 0.25 else 0.25) if is_enhance else 0.25
+                val -= self.enhance_pool_dilution_cost(-1, dil_step)
 
             if opens_new or finishes_6:
                 val += self.role_slot_shift_value(r, opens_new, finishes_6, is_mandatory_target=opens_new)
@@ -1666,9 +1708,12 @@ class CeilingLedger:
             else:
                 useful_d = span if span < self.rem_5pt_total_room else self.rem_5pt_total_room
                 rem_lvs = span - useful_d
-                val += useful_d * transfer_step_val + rem_lvs * direct_step
+                upg_gain = useful_d * transfer_step_val + rem_lvs * direct_step
+                val += upg_gain
                 if finishes_6:
-                    val -= self.enhance_pool_dilution_cost(-1, direct_step)
+                    eff_opt_step = upg_gain / float(span)
+                    dil_step = (eff_opt_step if eff_opt_step > direct_step else direct_step) if is_enhance else direct_step
+                    val -= self.enhance_pool_dilution_cost(-1, dil_step)
 
             if opens_new or finishes_6:
                 val += self.role_slot_shift_value(r, opens_new, finishes_6, is_mandatory_target=False)
@@ -1688,9 +1733,12 @@ class CeilingLedger:
                 donor_room = self.rem_5pt_zero_loss_room if self._all_preset_done else self.rem_5pt_total_room
                 useful_d = (span if span < donor_room else donor_room) if self.shop_visits >= 3 else 0
                 recip_val = self.p_core_needs_donor * (self.avg_core_upg_val * 0.45) + 0.04
-                val += useful_d * recip_val + (span - useful_d) * 0.04
+                upg_gain = useful_d * recip_val + (span - useful_d) * 0.04
+                val += upg_gain
                 if finishes_6:
-                    val -= self.enhance_pool_dilution_cost(-1, direct_step)
+                    eff_j_step = upg_gain / float(span)
+                    dil_step = (eff_j_step if eff_j_step > direct_step else direct_step) if is_enhance else direct_step
+                    val -= self.enhance_pool_dilution_cost(-1, dil_step)
 
             if opens_new or finishes_6:
                 shift_v = self.role_slot_shift_value(r, opens_new, finishes_6, is_mandatory_target=False)
@@ -1708,11 +1756,12 @@ class CeilingLedger:
 
         # Enhance 5x +2 anti-waste adjustment on Lv.5 boundary while +2 charges remain
         if self._enh_lv5_bonus > 0.0:
-            w_scale = 1.0 if kind == "lv6" else 0.45
             if ol == 5 and nl == 6:
+                w_scale = 1.0 if kind == "lv6" else 0.45
                 val += self._enh_lv5_bonus * w_scale
             elif ol < 5 and nl == 5:
-                val -= self._enh_lv5_pen * w_scale
+                w_scale_pen = 1.0 if (kind == "lv6" or is_enhance) else 0.45
+                val -= self._enh_lv5_pen * w_scale_pen
 
         self._ctv_cache[ctv_key] = val
         return val
@@ -2016,7 +2065,8 @@ class PotentialEngine:
             L.enhance_plus2_used,
             L.enhance_streak_f,
             L.p_core_needs_donor,
-            L.opt_retention_prob if r.optionals else 0.0,
+            L.opt_retention_prob if (r.optionals or r.lv1_must) else 0.0,
+            (L.total_opt_gap, L._best_owned_opt_donor_w) if r.lv1_must else (0, 0.0),
             L.role_unopened_die_prob[s_idx] if has_unop_mand else 0.0,
             L.avg_core_upg_val,
             L._pot_lv_score_bonus,
@@ -2236,6 +2286,48 @@ class PotentialEngine:
         for off in offers:
             sc = self.score_offer(off, is_enhance=is_enhance)
             scored.append((sc, -off.index, off))
+
+        if is_enhance:
+            L_enh = self.ledger
+            core_floor_by_span: dict[int, float] = {}
+            for sc_c, _, off_c in scored:
+                if off_c.kind == "lv6" and not off_c.is_forbidden:
+                    for sp_k in (1, 2):
+                        if off_c.span >= sp_k:
+                            prev_f = core_floor_by_span.get(sp_k)
+                            if prev_f is None or sc_c < prev_f:
+                                core_floor_by_span[sp_k] = sc_c
+            if core_floor_by_span:
+                adjusted_scored: list[tuple[float, int, ScreenOffer]] = []
+                for sc_o, neg_idx, off_o in scored:
+                    if (
+                        off_o.kind in ("opt", "must1", "junk")
+                        and not off_o.is_core_pink
+                        and not off_o.is_forbidden
+                    ):
+                        r_o = (
+                            L_enh.roles[off_o.slot]
+                            if 0 <= off_o.slot < len(L_enh.roles)
+                            else L_enh.role_by_name.get(off_o.role)
+                        )
+                        is_heart_opt = (
+                            off_o.kind == "opt"
+                            and r_o is not None
+                            and off_o.name in r_o.heart_set
+                        )
+                        is_pad_unlock = (
+                            r_o is not None
+                            and off_o.new_lv >= 6
+                            and L_enh.role_slot_shift_value(r_o, False, True, is_mandatory_target=False) >= 0.50
+                        )
+                        if not is_heart_opt and not is_pad_unlock:
+                            sp_req = 1 if off_o.span <= 1 else 2
+                            c_floor = core_floor_by_span.get(sp_req)
+                            if c_floor is not None and sc_o >= c_floor:
+                                sc_o = c_floor - 0.02 + 0.015 * (sc_o / (abs(sc_o) + 4.0))
+                    adjusted_scored.append((sc_o, neg_idx, off_o))
+                scored = adjusted_scored
+
         scored.sort(key=lambda row: (row[0], row[1]), reverse=True)
         best_score, _, best_offer = scored[0]
 
@@ -2244,12 +2336,19 @@ class PotentialEngine:
         if best_offer.is_core_pink:
             return best_offer, best_score, "粉核兜底"
 
+        if is_enhance:
+            if best_offer.is_forbidden:
+                return None, best_score, "全屏禁抓卡"
+            if best_offer.kind == "lv6" and best_offer.span >= 2:
+                return best_offer, best_score, "高跨度核心直接拿取"
+            return best_offer, best_score, "同屏最优直接拿取"
+
         # Exact Jensen upper-bound dominance: a multi-level (0->2 / 0->3) Lv.6 core hit strictly exceeds
         # any discounted 3-card screen average minus 40c reroll cost; return immediately without shadow-price solve.
         if best_offer.kind == "lv6" and best_offer.span >= 2 and not best_offer.is_forbidden:
             return best_offer, best_score, "高跨度核心直接拿取"
 
-        if is_enhance or not can_refresh or refresh_cost <= 0 or coins_now < refresh_cost:
+        if not can_refresh or refresh_cost <= 0 or coins_now < refresh_cost:
             if best_offer.is_forbidden:
                 return None, best_score, "全屏禁抓卡"
             return best_offer, best_score, "同屏最优直接拿取"

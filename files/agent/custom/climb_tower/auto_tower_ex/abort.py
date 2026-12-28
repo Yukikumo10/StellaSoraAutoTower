@@ -18,6 +18,24 @@ from .state import U650_SHOP_ABORT_NODE, Universal650State, _lang_ocr
 
 logger = get_u650_logger()
 
+SAFE_POPUP_DISMISS_MIN_Y = 665
+
+
+def _safe_popup_dismiss_box(box) -> list[int]:
+    """将弹窗「点击空白处关闭/继续」点击钳位到结算页底部安全空白带（潜能网格下方、垃圾桶与保存按钮之间）."""
+    if box is None:
+        return [620, SAFE_POPUP_DISMISS_MIN_Y - 5, 40, 20]
+    try:
+        x, y, w, h = int(box[0]), int(box[1]), int(box[2]), int(box[3])
+    except (TypeError, IndexError, KeyError, ValueError):
+        return [620, SAFE_POPUP_DISMISS_MIN_Y - 5, 40, 20]
+    cy = y + h // 2
+    if cy >= SAFE_POPUP_DISMISS_MIN_Y:
+        return [x, y, w, h]
+    cx = x + w // 2
+    safe_x = max(540, min(740, cx))
+    return [safe_x - 20, SAFE_POPUP_DISMISS_MIN_Y - 5, 40, 20]
+
 def _evaluate_650_from_coins_u650(coins_now: int, *, after_popup: bool = False) -> tuple[bool | None, str]:
     """结合赌局前后金币差与塔8阶段1金币区间，判定 650 赌局胜负."""
     if not Universal650State.gamble_650_triggered or Universal650State.gamble_650_resolved or coins_now < 0:
@@ -60,7 +78,7 @@ class Universal650PopupClickAction(CustomAction):
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         if argv.box:
-            click_box_center(context, argv.box)
+            click_box_center(context, _safe_popup_dismiss_box(argv.box))
         if not Universal650State.gamble_650_triggered or Universal650State.gamble_650_resolved:
             return True
 
@@ -80,7 +98,7 @@ class Universal650PopupClickAction(CustomAction):
                     img2 = capture(context)
                     hit_blank = context.run_recognition("星塔_点击空白处关闭_agent", img2)
                     if hit_blank and hit_blank.hit and hit_blank.best_result:
-                        click_box_center(context, hit_blank.best_result.box)
+                        click_box_center(context, _safe_popup_dismiss_box(hit_blank.best_result.box))
                         continue
                     hit_tacit = context.run_recognition("星塔_默契提升_agent", img2)
                     if hit_tacit and hit_tacit.hit and hit_tacit.best_result:
@@ -224,7 +242,12 @@ class Universal650AbortAndDecomposeAction(CustomAction):
         for dismiss_node in ("星塔_点击空白处关闭_agent", "星塔_默契提升_agent"):
             d = context.run_recognition(dismiss_node, image)
             if d and d.hit and d.best_result:
-                click_box_center(context, d.best_result.box)
+                target_box = (
+                    _safe_popup_dismiss_box(d.best_result.box)
+                    if dismiss_node == "星塔_点击空白处关闭_agent"
+                    else d.best_result.box
+                )
+                click_box_center(context, target_box)
                 return True
         return False
 
