@@ -9,7 +9,7 @@
             "type": "OCR",
             "param": {
                 "expected": [
-                    "Ascension"
+                    "^[\\s+*>.\\-]*Ascension[\\s+*>.\\-]*$"
                 ]
             }
         }

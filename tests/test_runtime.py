@@ -3593,6 +3593,159 @@ def test_adb_discovery_registry_fallback_and_stale_win32_hwnd_recovery(
     assert captured["input_methods"] == 456
 
 
+def test_runtime_stall_fixes_dialogue_choice_and_explore_regex_and_decompose_cooldown(monkeypatch):
+    """Regression tests for both overnight BlueStacks stalls:
+    1) Main climb loop includes [JumpBack]星塔_节点_进入对话选择_agent (after shop).
+    2) 星塔_星塔探索按钮_agent regex matches real button text (incl. '星塔探索+') and rejects modal descriptions.
+    3) decompose_settlement_record enforces post-confirm cooldown so slow fade-outs never double-click trash
+       onto 研究预览, retries if confirm genuinely missed, and self-heals accidental 研究预览 popups.
+    """
+    from types import SimpleNamespace
+
+    setup_standalone_paths(PROJECT_ROOT)
+    from custom.climb_tower.auto_tower_ex import abort as abort_mod
+
+    # 1. Pipeline flow checks across override, task JSON, base JSON, and KR overlay JSON
+    choice_jump = "[JumpBack]星塔_节点_进入对话选择_agent"
+    override_next = build_pipeline_override(RunConfig(), project_root=PROJECT_ROOT)["星塔_爬塔流程_agent"]["next"]
+    assert choice_jump in override_next
+    assert override_next.index("星塔_节点_进入商店_agent") < override_next.index(choice_jump)
+
+    task_json = json.loads(
+        (PROJECT_ROOT / "files" / "interface" / "tasks" / "climb_tower_universal650.json").read_text(encoding="utf-8")
+    )
+    task_next = task_json["task"][0]["pipeline_override"]["星塔_爬塔流程_agent"]["next"]
+    assert choice_jump in task_next
+    assert task_next.index("星塔_节点_进入商店_agent") < task_next.index(choice_jump)
+
+    for rel_p in (
+        "resources/base/pipeline/climb_tower/climb_tower_agent.json",
+        "resources/kr/pipeline/climb_tower/climb_tower_agent.json",
+    ):
+        raw_txt = (PROJECT_ROOT / rel_p).read_text(encoding="utf-8")
+        # Strip // line comments present in upstream pipeline JSON
+        clean_txt = re.sub(r"(?m)^\s*//.*$", "", raw_txt)
+        flow_next = json.loads(clean_txt)["星塔_爬塔流程_agent"]["next"]
+        assert choice_jump in flow_next
+        assert flow_next.index("星塔_节点_进入商店_agent") < flow_next.index(choice_jump)
+
+    # 2. Anchored regex check across all 5 language overlays (rejects modal description sentences)
+    region_cases = [
+        ("base", ["星塔探索", "星塔探索+"], ["及以上的星塔探索中，「辉光的奇迹」强化为在实际选", "星塔探索获取征途票根数量增加200%"]),
+        ("tw", ["星塔探索", "星塔探索+"], ["難度8及以上的星塔探索中，強化效果"]),
+        ("en", ["Ascension", "Ascension+"], ["In Ascension Difficulty 8 or above, Miracle triggers"]),
+        ("jp", ["星ノ塔探索", "星ノ塔探索+"], ["難易度8以上の星ノ塔探索で効果が強化される"]),
+        ("kr", ["별의 탑 탐색", "별의탑탐색+"], ["난이도 8 이상의 별의 탑 탐색에서 효과가 강화됩니다"]),
+    ]
+    for region, good_texts, bad_texts in region_cases:
+        prep_json = json.loads(
+            (PROJECT_ROOT / "resources" / region / "pipeline" / "climb_tower" / "climb_tower_agent_preparation.json")
+            .read_text(encoding="utf-8")
+        )
+        patterns = prep_json["星塔_星塔探索按钮_agent"]["recognition"]["param"]["expected"]
+        assert patterns
+        for text in good_texts:
+            assert any(re.search(pat, text) for pat in patterns), f"{region} failed to match valid button {text!r}"
+        for text in bad_texts:
+            assert not any(re.search(pat, text) for pat in patterns), f"{region} false-matched modal text {text!r}"
+
+    # 3. Post-confirm cooldown in decompose_settlement_record (no trash re-click during slow fade-out)
+    clock = [100.0]
+
+    def _fake_sleep(sec: float) -> None:
+        clock[0] += float(sec)
+
+    monkeypatch.setattr(abort_mod.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(abort_mod.time, "sleep", _fake_sleep)
+
+    # Timeline:
+    # - phase="settlement" -> click trash -> phase="confirm1"
+    # - phase="confirm1" -> click confirm #1 -> phase="confirm2"
+    # - phase="confirm2" -> click confirm #2 -> phase="fading" (remains settlement for 2.3s!)
+    # - after 2.3s of fading -> phase="outside"
+    state = {"phase": "settlement", "fade_start": 0.0, "trash_clicks": 0, "confirm_clicks": 0, "modal_closes": 0}
+    clicks: list[list[int]] = []
+
+    def _fake_click(_ctx, box):
+        b = list(box)
+        clicks.append(b)
+        cx, cy = b[0] + b[2] // 2, b[1] + b[3] // 2
+        if 400 <= cx <= 500 and 615 <= cy <= 690:
+            state["trash_clicks"] += 1
+            if state["phase"] == "settlement":
+                state["phase"] = "confirm1"
+        elif 700 <= cx <= 860 and 450 <= cy <= 580:
+            state["confirm_clicks"] += 1
+            if state["phase"] == "confirm1":
+                state["phase"] = "confirm2"
+            elif state["phase"] == "confirm2":
+                state["phase"] = "fading"
+                state["fade_start"] = clock[0]
+        elif 995 <= cx <= 1060 and 100 <= cy <= 165:
+            state["modal_closes"] += 1
+            if state["phase"] == "research_modal":
+                state["phase"] = "outside"
+
+    class _FakeCtx:
+        tasker = SimpleNamespace(stopping=False)
+
+        def run_recognition(self, node_name: str, _img, _override=None):
+            if state["phase"] == "fading" and (clock[0] - state["fade_start"]) >= 2.3:
+                state["phase"] = "outside"
+            if node_name == "星塔_快速战斗按钮_agent" and state["phase"] == "outside":
+                return SimpleNamespace(hit=True, best_result=SimpleNamespace(box=[800, 630, 120, 40]))
+            if node_name == "星塔_确认_agent" and state["phase"] in ("confirm1", "confirm2"):
+                return SimpleNamespace(hit=True, best_result=SimpleNamespace(box=[723, 500, 113, 41]))
+            if node_name == "星塔_保存记录_agent" and state["phase"] in ("settlement", "fading"):
+                return SimpleNamespace(hit=True, best_result=SimpleNamespace(box=[1050, 635, 160, 45]))
+            return SimpleNamespace(hit=False, best_result=None)
+
+    def _fake_ocr(_ctx, _img, *, roi, expected=None, threshold=0.5, **_kw):
+        exp = expected or []
+        if state["phase"] == "research_modal" and roi == [220, 95, 280, 65]:
+            return [SimpleNamespace(text="研究预览", box=[288, 117, 90, 28])]
+        if state["phase"] in ("settlement", "fading") and roi == [190, 615, 185, 75] and any("偏" in e for e in exp):
+            return [SimpleNamespace(text="偏好", box=[259, 651, 56, 26])]
+        return []
+
+    monkeypatch.setattr(abort_mod, "capture", lambda _ctx: object())
+    monkeypatch.setattr(abort_mod, "click_box_center", _fake_click)
+    monkeypatch.setattr(abort_mod, "_ocr_region", _fake_ocr)
+
+    assert abort_mod.decompose_settlement_record(_FakeCtx()) is True
+    assert state["trash_clicks"] == 1
+    assert state["confirm_clicks"] == 2
+
+    # 4. Self-heal if 研究预览 modal is open when checking settlement exit
+    state.update({"phase": "research_modal", "trash_clicks": 0, "confirm_clicks": 0, "modal_closes": 0})
+    assert abort_mod.decompose_settlement_record(_FakeCtx()) is True
+    assert state["modal_closes"] == 1
+
+    # 5. Dropped confirm click safely retries after post-confirm cooldown expires
+    state.update({"phase": "settlement", "trash_clicks": 0, "confirm_clicks": 0, "modal_closes": 0})
+    dropped_once = {"flag": False}
+
+    def _fake_click_drop_confirm(_ctx, box):
+        b = list(box)
+        cx, cy = b[0] + b[2] // 2, b[1] + b[3] // 2
+        if 400 <= cx <= 500 and 615 <= cy <= 690:
+            state["trash_clicks"] += 1
+            state["phase"] = "confirm1"
+        elif 700 <= cx <= 860 and 450 <= cy <= 580:
+            state["confirm_clicks"] += 1
+            if not dropped_once["flag"]:
+                dropped_once["flag"] = True
+                state["phase"] = "settlement"  # simulated failed confirm back on settlement
+            else:
+                state["phase"] = "outside"
+
+    monkeypatch.setattr(abort_mod, "click_box_center", _fake_click_drop_confirm)
+    assert abort_mod.decompose_settlement_record(_FakeCtx()) is True
+    assert state["trash_clicks"] == 2
+    assert state["confirm_clicks"] == 2
+
+
+
 
 
 

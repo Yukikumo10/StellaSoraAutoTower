@@ -210,7 +210,7 @@ class Universal650AbortAndDecomposeAction(CustomAction):
 
         # 阶段 B: 结算页高分自动解锁 + 销毁/分解纪录
         if not exited_tower:
-            decompose_settlement_record(context, max_steps=25)
+            decompose_settlement_record(context)
             if context.tasker.stopping:
                 return False
 
@@ -355,6 +355,21 @@ class Universal650AbortAndDecomposeAction(CustomAction):
         return False
 
     @staticmethod
+    def _dismiss_research_preview_modal(context: Context, image) -> bool:
+        hits = _ocr_region(
+            context,
+            image,
+            roi=[220, 95, 280, 65],
+            expected=_lang_ocr("research_preview"),
+            threshold=0.55,
+        )
+        if hits:
+            logger.info(f"[通用650] 检测到误开「{hits[0].text}」弹窗，点击右上角关闭")
+            click_box_center(context, [1008, 113, 38, 39])
+            return True
+        return False
+
+    @staticmethod
     def _find_top_left_exit(context: Context, image) -> list[int] | None:
         detail = context.run_recognition(
             "星塔_背包_点击退出按钮_agent",
@@ -382,13 +397,21 @@ class Universal650AbortAndDecomposeAction(CustomAction):
         return None
 
 
-def decompose_settlement_record(context: Context, *, max_steps: int = 25) -> bool:
+def decompose_settlement_record(
+    context: Context,
+    *,
+    max_steps: int = 45,
+    post_confirm_cooldown_s: float = 3.5,
+) -> bool:
     """在结算页自动解锁高分系统锁并点击垃圾桶/分解按钮销毁当前纪录，确认退回塔外后返回 ``True``。
 
     早退分解与 20 层淘汰档自动销毁共用此流程；不修改 ``Universal650State.aborted_this_run``。
+    点击确认弹窗后进入短暂冷却，避免慢速模拟器切场淡出期间误重击垃圾桶坐标（与难度页「研究预览」重叠）。
     """
     act_cls = Universal650AbortAndDecomposeAction
     trash_clicks = 0
+    confirm_cooldown_until = 0.0
+    cooldown_sec = max(0.0, float(post_confirm_cooldown_s))
     for _ in range(max(5, int(max_steps))):
         if context.tasker.stopping:
             return False
@@ -404,7 +427,12 @@ def decompose_settlement_record(context: Context, *, max_steps: int = 25) -> boo
 
         if act_cls._click_confirm_if_present(context, img):
             trash_clicks = 0
+            confirm_cooldown_until = time.monotonic() + cooldown_sec
             time.sleep(0.35)
+            continue
+
+        if time.monotonic() < confirm_cooldown_until:
+            time.sleep(0.25)
             continue
 
         save_btn = context.run_recognition("星塔_保存记录_agent", img)
@@ -444,6 +472,10 @@ def decompose_settlement_record(context: Context, *, max_steps: int = 25) -> boo
             click_box_center(context, trash_box)
             trash_clicks += 1
             time.sleep(0.4)
+            continue
+
+        if act_cls._dismiss_research_preview_modal(context, img):
+            time.sleep(0.35)
             continue
 
         decomp = _ocr_region(

@@ -144,6 +144,7 @@ LANG_OCR: dict[str, dict[str, list[str]]] = {
         "auto_paused": [r"^自动前进$"],
         "bag_tip": [r"协奏技能可通过收集音符"],
         "next_skip": [r"下一条", r"跳过"],
+        "research_preview": [r"研究预览", r"研究預覽"],
     },
     "tw": {
         "party_title": [r"隊\s*伍\s*[1-6]", r"队\s*伍\s*[1-6]", r"[1-6]"],
@@ -159,6 +160,7 @@ LANG_OCR: dict[str, dict[str, list[str]]] = {
         "auto_paused": [r"^自動前進$"],
         "bag_tip": [r"協奏技能可透過收集音符"],
         "next_skip": [r"下一條", r"跳過"],
+        "research_preview": [r"研究預覽", r"研究预览"],
     },
     "en": {
         "party_title": [r"Squad\s*[1-6]", r"[1-6]"],
@@ -174,6 +176,7 @@ LANG_OCR: dict[str, dict[str, list[str]]] = {
         "auto_paused": [r"^Auto[- ]?advance$"],
         "bag_tip": [r"Harmony\s*Skills?"],
         "next_skip": [r"^Next$", r"^Skip$"],
+        "research_preview": [r"Research\s*Preview"],
     },
     "jp": {
         "party_title": [r"チーム\s*[1-6]", r"[1-6]"],
@@ -189,6 +192,7 @@ LANG_OCR: dict[str, dict[str, list[str]]] = {
         "auto_paused": [r"^自動前進$"],
         "bag_tip": [r"アシスト効果"],
         "next_skip": [r"次へ", r"SKIP", r"スキップ"],
+        "research_preview": [r"研究プレビュー"],
     },
     "kr": {
         "party_title": [r"팀\s*[1-6]", r"[1-6]"],
@@ -204,6 +208,7 @@ LANG_OCR: dict[str, dict[str, list[str]]] = {
         "auto_paused": [r"^자동\s*진행$"],
         "bag_tip": [r"협주\s*스킬"],
         "next_skip": [r"다음", r"스킵"],
+        "research_preview": [r"연구\s*미리보기"],
     },
 }
 

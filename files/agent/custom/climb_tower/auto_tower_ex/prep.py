@@ -193,6 +193,7 @@ class Universal650PreparationAction(CustomAction):
                     "星塔_节点_进入商店_agent",
                     "[JumpBack]星塔_节点_进入潜能选择_agent",
                     "[JumpBack]星塔_节点_进入对话_agent",
+                    "[JumpBack]星塔_节点_进入对话选择_agent",
                 ]
             )
             if "[JumpBack]星塔_韩服_开启自动前进_agent" not in flow_next:

@@ -452,6 +452,7 @@ def build_pipeline_override(config: RunConfig, project_root: Path | None = None)
                 "星塔_节点_进入商店_agent",
                 "[JumpBack]星塔_节点_进入潜能选择_agent",
                 "[JumpBack]星塔_节点_进入对话_agent",
+                "[JumpBack]星塔_节点_进入对话选择_agent",
             ],
         },
         "星塔_点击空白处关闭_agent": {
